@@ -76,10 +76,8 @@ impl PenTool {
             return ToolOutput::default();
         }
         let mut style = ctx.style;
-        if !draft.path.closed {
-            // Открытый контур не заливаем: заливка незамкнутой кривой неожиданна.
-            style.fill = None;
-        } else if style.fill.is_none() && style.stroke.is_none() {
+        // Открытый контур заливается как замкнутый прямой (как в Illustrator).
+        if style.fill.is_none() && style.stroke.is_none() {
             style.fill = Some(Paint::Solid(ud_model::Rgba::BLACK));
         }
         let node = Node::shape("Кривая", Geometry::Bezier(draft.path), style);

@@ -1,6 +1,6 @@
 //! Поиск фигур под курсором и в рамке.
 
-use kurbo::{BezPath, ParamCurveNearest, Point, Rect, Shape};
+use kurbo::{BezPath, ParamCurveNearest, PathEl, Point, Rect, Shape};
 use ud_model::{Document, NodeId};
 
 /// Фигуры документа сверху вниз (порядок попадания курсором).
@@ -28,7 +28,7 @@ pub fn hits_shape(doc: &Document, id: NodeId, pos: Point, tol: f64) -> bool {
     if !path.bounding_box().inflate(tol + stroke_half(style), tol + stroke_half(style)).contains(pos) {
         return false;
     }
-    if style.fill.is_some() && path.contains(pos) {
+    if style.fill.is_some() && closed_subpaths(&path).contains(pos) {
         return true;
     }
     let reach = stroke_half(style) + tol;
@@ -43,6 +43,44 @@ fn stroke_half(style: &ud_model::Style) -> f64 {
 #[must_use]
 pub fn shape_at(doc: &Document, pos: Point, tol: f64) -> Option<NodeId> {
     shapes_top_down(doc).into_iter().find(|&id| doc.is_editable(id) && hits_shape(doc, id, pos, tol))
+}
+
+/// Каждый подпуть замкнут прямой — так заливается открытый контур при отрисовке.
+/// `kurbo::Shape::contains` открытые подпути сам не замыкает.
+#[must_use]
+pub fn closed_subpaths(path: &BezPath) -> BezPath {
+    let mut out = BezPath::new();
+    let mut open = false;
+    for el in path.elements() {
+        match el {
+            PathEl::MoveTo(_) if open => {
+                out.close_path();
+                out.push(*el);
+            }
+            PathEl::ClosePath => {
+                out.close_path();
+                open = false;
+                continue;
+            }
+            _ => out.push(*el),
+        }
+        open = true;
+    }
+    if open {
+        out.close_path();
+    }
+    out
+}
+
+/// Верхняя редактируемая фигура, внутри контура которой (замкнутого прямой,
+/// если он открыт) или на обводке которой лежит точка — для инструмента «Заливка».
+#[must_use]
+pub fn shape_at_interior(doc: &Document, pos: Point, tol: f64) -> Option<NodeId> {
+    shapes_top_down(doc).into_iter().find(|&id| {
+        doc.is_editable(id)
+            && (doc.shape(id).is_some_and(|(g, _)| closed_subpaths(&g.to_bezpath()).contains(pos))
+                || hits_shape(doc, id, pos, tol))
+    })
 }
 
 /// Габариты фигуры с учётом обводки.

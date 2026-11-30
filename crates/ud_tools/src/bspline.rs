@@ -45,9 +45,7 @@ impl BSplineTool {
             return ToolOutput::default();
         }
         let mut style = ctx.style;
-        if !spline.closed {
-            style.fill = None;
-        } else if style.fill.is_none() && style.stroke.is_none() {
+        if style.fill.is_none() && style.stroke.is_none() {
             style.fill = Some(Paint::Solid(Rgba::BLACK));
         }
         let node = Node::shape("B-сплайн", Geometry::BSpline(spline), style);
@@ -107,10 +105,7 @@ impl Tool for BSplineTool {
 
     fn overlay(&self, ctx: &ToolCtx<'_>) -> Overlay {
         let (Some(preview), Some((_, spline))) = (self.preview(ctx), &self.draft) else { return Overlay::default() };
-        let mut style = ctx.style;
-        if !preview.closed {
-            style.fill = None;
-        }
+        let style = ctx.style;
         let mut polygon = BezPath::new();
         for (i, &p) in preview.ctrl.iter().enumerate() {
             if i == 0 { polygon.move_to(p) } else { polygon.line_to(p) }
