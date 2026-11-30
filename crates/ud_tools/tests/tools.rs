@@ -107,3 +107,26 @@ fn locked_layer_rejects_drawing() {
     let out = PencilTool::default().on_event(&InputEvent::Down(ev(0.0, 0.0)), &ctx(&doc));
     assert!(out.status.unwrap().contains("заблокирован"));
 }
+
+#[test]
+fn shape_tool_square_from_center() {
+    use ud_tools::{ShapeKind, ShapeTool};
+    let mut doc = Document::default();
+    let mods = Modifiers { shift: true, alt: true, ctrl: false };
+    let at = |x, y| PointerEvent { mods, ..ev(x, y) };
+    run(
+        &mut doc,
+        &mut ShapeTool::new(ShapeKind::Rectangle),
+        &[InputEvent::Down(at(10.0, 10.0)), InputEvent::Move { ev: at(30.0, 15.0), pressed: true }, InputEvent::Up(at(30.0, 15.0))],
+    );
+    let Geometry::Primitive(ud_model::Primitive::Rect { rect, .. }) = only_shape(&doc) else { panic!("ожидался прямоугольник") };
+    assert_eq!(rect, kurbo::Rect::new(-10.0, -10.0, 30.0, 30.0));
+}
+
+#[test]
+fn shape_tool_click_without_drag_adds_nothing() {
+    use ud_tools::{ShapeKind, ShapeTool};
+    let mut doc = Document::default();
+    run(&mut doc, &mut ShapeTool::new(ShapeKind::Ellipse), &[InputEvent::Down(ev(5.0, 5.0)), InputEvent::Up(ev(5.0, 5.0))]);
+    assert!(doc.children_of(doc.layers().first().copied()).is_empty());
+}

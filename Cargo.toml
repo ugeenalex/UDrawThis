@@ -17,6 +17,8 @@ ud_render_cpu = { path = "crates/ud_render_cpu" }
 ud_io = { path = "crates/ud_io" }
 ud_tools = { path = "crates/ud_tools" }
 ud_export = { path = "crates/ud_export" }
+ud_render_vello = { path = "crates/ud_render_vello" }
+ukey_format = { path = "crates/ukey_format" }
 
 kurbo = { version = "0.13", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
@@ -25,7 +27,11 @@ ron = "0.12"
 thiserror = "2"
 tiny-skia = "0.12"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"] }
+egui_dock = "0.22"
+vello = "0.12"
+wgpu = "30"
+peniko = "0.6"
 rfd = "0.18"
 egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
 log = "0.4"

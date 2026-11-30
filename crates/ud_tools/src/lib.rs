@@ -7,11 +7,13 @@
 mod input;
 mod pen;
 mod pencil;
+mod shape;
 mod tool;
 
 pub use input::{InputEvent, Modifiers, PointerEvent, ToolKey};
 pub use pen::PenTool;
 pub use pencil::PencilTool;
+pub use shape::{ShapeKind, ShapeTool};
 pub use tool::{Overlay, OverlayHandle, Tool, ToolCtx, ToolOutput};
 
 use ud_model::{Document, NodeId};

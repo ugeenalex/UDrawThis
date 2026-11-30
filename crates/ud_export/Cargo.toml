@@ -10,6 +10,7 @@ license.workspace = true
 ud_model.workspace = true
 ud_scene.workspace = true
 ud_render_cpu.workspace = true
+ukey_format.workspace = true
 kurbo.workspace = true
 serde.workspace = true
 serde_json.workspace = true

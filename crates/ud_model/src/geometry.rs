@@ -1,4 +1,4 @@
-use kurbo::{BezPath, CubicBez, Point, Vec2};
+use kurbo::{BezPath, CubicBez, Ellipse, Point, Rect, RoundedRect, Shape, Vec2};
 use serde::{Deserialize, Serialize};
 
 /// Тип узла контура: определяет, как ведут себя ручки при редактировании.
@@ -132,6 +132,42 @@ pub struct StrokeSample {
     pub t: f32,
 }
 
+/// Живой примитив: остаётся параметрическим, пока его не превратят в контур.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Primitive {
+    Ellipse { rect: Rect },
+    Rect { rect: Rect, radius: f64 },
+    /// Правильный многоугольник, вершина направлена вверх; треугольник — `sides = 3`.
+    Polygon { center: Point, radius: f64, sides: u8 },
+}
+
+/// Допуск аппроксимации эллипса и скруглений кривыми Безье.
+const PRIMITIVE_TOLERANCE: f64 = 0.01;
+
+impl Primitive {
+    #[must_use]
+    pub fn to_bezpath(&self) -> BezPath {
+        match *self {
+            Self::Ellipse { rect } => Ellipse::from_rect(rect).to_path(PRIMITIVE_TOLERANCE),
+            Self::Rect { rect, radius } if radius > 0.0 => {
+                RoundedRect::from_rect(rect, radius).to_path(PRIMITIVE_TOLERANCE)
+            }
+            Self::Rect { rect, .. } => rect.to_path(PRIMITIVE_TOLERANCE),
+            Self::Polygon { center, radius, sides } => {
+                let n = sides.max(3);
+                let mut path = BezPath::new();
+                for i in 0..n {
+                    let angle = std::f64::consts::TAU * f64::from(i) / f64::from(n) - std::f64::consts::FRAC_PI_2;
+                    let p = center + Vec2::from_angle(angle) * radius;
+                    if i == 0 { path.move_to(p) } else { path.line_to(p) }
+                }
+                path.close_path();
+                path
+            }
+        }
+    }
+}
+
 /// Исходная, редактируемая геометрия фигуры.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Geometry {
@@ -142,14 +178,16 @@ pub enum Geometry {
         smoothing: f32,
         fitted: BezierPath,
     },
+    Primitive(Primitive),
 }
 
 impl Geometry {
     /// Контур, который рисуется и экспортируется.
     #[must_use]
-    pub fn outline(&self) -> &BezierPath {
+    pub fn to_bezpath(&self) -> BezPath {
         match self {
-            Self::Bezier(path) | Self::Freehand { fitted: path, .. } => path,
+            Self::Bezier(path) | Self::Freehand { fitted: path, .. } => path.to_bezpath(),
+            Self::Primitive(p) => p.to_bezpath(),
         }
     }
 }
@@ -178,6 +216,14 @@ mod tests {
         assert_eq!(path.nodes[1].kind, NodeType::Smooth);
         let segs: Vec<_> = path.to_bezpath().segments().collect();
         assert_eq!(segs.len(), 2);
+    }
+
+    #[test]
+    fn triangle_points_up() {
+        let tri = Primitive::Polygon { center: Point::new(0.0, 0.0), radius: 10.0, sides: 3 }.to_bezpath();
+        let bbox = tri.bounding_box();
+        assert!((bbox.y0 + 10.0).abs() < 1e-9, "вершина сверху: {bbox:?}");
+        assert_eq!(tri.segments().count(), 3);
     }
 
     #[test]

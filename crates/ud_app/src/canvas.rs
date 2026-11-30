@@ -1,21 +1,19 @@
 //! Холст: вид (пан/зум), перевод ввода в события инструментов и отрисовка.
 //!
-//! Допущение v0.1: документ рисуется CPU-бэкендом (tiny-skia) в текстуру
-//! размером с область холста и перерисовывается только при смене ревизии
-//! документа или вида. GPU-бэкенд vello подключится через тот же
-//! `RenderBackend`, когда понадобится производительность на тысячах фигур.
+//! Документ рисуется в текстуру размером с область холста (vello на GPU,
+//! при сбое — tiny-skia на CPU) и перерисовывается только при смене ревизии
+//! документа или вида. Оверлей инструмента рисует egui поверх.
 
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
+use crate::canvas_render::{BackendKind, CanvasRenderer};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui_wgpu;
 use kurbo::{Affine, BezPath, PathEl, Point};
 use ud_model::{Document, Paint};
-use ud_render_cpu::render_to_pixmap;
-use ud_scene::{SceneOptions, build_document};
 use ud_tools::{InputEvent, Modifiers, Overlay, OverlayHandle, PointerEvent};
 
 const MIN_ZOOM: f64 = 0.05;
 const MAX_ZOOM: f64 = 64.0;
 const MAX_TEXTURE_SIDE: f32 = 8192.0;
-const WORKSPACE: Color32 = Color32::from_gray(58);
 const ACCENT: Color32 = Color32::from_rgb(64, 156, 255);
 
 /// Вид: масштаб и положение начала документа относительно левого верхнего угла холста.
@@ -84,7 +82,7 @@ struct CacheKey {
 pub struct CanvasView {
     pub view: View,
     pub fit_requested: bool,
-    texture: Option<TextureHandle>,
+    renderer: CanvasRenderer,
     cache_key: Option<CacheKey>,
     drawing: bool,
     panning: bool,
@@ -97,7 +95,7 @@ impl Default for CanvasView {
         Self {
             view: View::default(),
             fit_requested: true,
-            texture: None,
+            renderer: CanvasRenderer::default(),
             cache_key: None,
             drawing: false,
             panning: false,
@@ -208,31 +206,41 @@ impl CanvasView {
         self.fit_requested = false;
     }
 
-    /// Рисует документ, рамку холста и оверлей инструмента.
-    pub fn paint(&mut self, ui: &egui::Ui, rect: Rect, doc: &Document, overlay: &Overlay) {
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, WORKSPACE);
+    #[must_use]
+    pub const fn backend(&self) -> BackendKind {
+        self.renderer.backend()
+    }
 
+    /// Рисует документ, рамку холста и оверлей инструмента.
+    pub fn paint(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        doc: &Document,
+        overlay: &Overlay,
+        render_state: Option<&egui_wgpu::RenderState>,
+    ) {
+        let painter = ui.painter_at(rect);
+        self.update_texture(ui.ctx(), render_state, rect, doc);
+        if let Some(texture) = self.renderer.texture() {
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            painter.image(texture, rect, uv, Color32::WHITE);
+        }
         let canvas_rect = Rect::from_min_max(
             self.view.doc_to_screen(rect.min, Point::ZERO),
             self.view.doc_to_screen(rect.min, Point::new(f64::from(doc.canvas.width), f64::from(doc.canvas.height))),
         );
-        painter.rect_filled(canvas_rect.translate(Vec2::new(3.0, 4.0)), 0.0, Color32::from_black_alpha(70));
-        if doc.canvas.background.is_none_or(|bg| bg.a < 1.0) {
-            paint_checker(&painter, canvas_rect.intersect(rect));
-        }
-
-        self.update_texture(ui.ctx(), rect, doc);
-        if let Some(texture) = &self.texture {
-            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-            painter.image(texture.id(), rect, uv, Color32::WHITE);
-        }
         painter.rect_stroke(canvas_rect, 0.0, Stroke::new(1.0, Color32::from_gray(20)), egui::StrokeKind::Outside);
-
         self.paint_overlay(&painter, rect.min, overlay);
     }
 
-    fn update_texture(&mut self, ctx: &egui::Context, rect: Rect, doc: &Document) {
+    fn update_texture(
+        &mut self,
+        ctx: &egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        rect: Rect,
+        doc: &Document,
+    ) {
         let ppp = ctx.pixels_per_point();
         let px = (rect.size() * ppp).min(Vec2::splat(MAX_TEXTURE_SIDE));
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -241,17 +249,9 @@ impl CanvasView {
         if self.cache_key == Some(key) {
             return;
         }
-
-        let ops = build_document(doc, SceneOptions::default());
         #[allow(clippy::cast_possible_truncation)]
-        let Some(pixmap) = render_to_pixmap(&ops, size[0] as u32, size[1] as u32, self.view.to_pixels(ppp)) else {
-            return;
-        };
-        let image = egui::ColorImage::from_rgba_premultiplied(size, pixmap.data());
-        match &mut self.texture {
-            Some(texture) => texture.set(image, TextureOptions::NEAREST),
-            None => self.texture = Some(ctx.load_texture("udrawthis-canvas", image, TextureOptions::NEAREST)),
-        }
+        let size_px = [size[0] as u32, size[1] as u32];
+        self.renderer.render(ctx, render_state, doc, self.view.to_pixels(ppp), size_px);
         self.cache_key = Some(key);
     }
 
@@ -317,25 +317,6 @@ fn polylines(path: &BezPath, tolerance: f64) -> Vec<Vec<Point>> {
     });
     lines.retain(|l| l.len() > 1);
     lines
-}
-
-/// Шахматка под прозрачным холстом.
-fn paint_checker(painter: &egui::Painter, area: Rect) {
-    const CELL: f32 = 10.0;
-    painter.rect_filled(area, 0.0, Color32::from_gray(235));
-    let dark = Color32::from_gray(205);
-    let mut y = area.min.y;
-    let mut row = 0u32;
-    while y < area.max.y {
-        let mut x = area.min.x + if row.is_multiple_of(2) { 0.0 } else { CELL };
-        while x < area.max.x {
-            let cell = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(CELL)).intersect(area);
-            painter.rect_filled(cell, 0.0, dark);
-            x += CELL * 2.0;
-        }
-        y += CELL;
-        row += 1;
-    }
 }
 
 #[cfg(test)]

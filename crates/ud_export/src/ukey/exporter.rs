@@ -1,4 +1,4 @@
-use super::format::{self, Canvas, FORMAT_VERSION, Part, PartId, Project, Rig, Slot, Transform};
+use ukey_format::{self as format, Canvas, FORMAT_VERSION, Part, PartId, Project, Rig, Slot, Transform};
 use crate::slug::slug;
 use crate::{ExportError, ExportReport, Exporter, LayerRaster, rasterize_layer, write_atomic};
 use serde_json::{Map, Value, json};

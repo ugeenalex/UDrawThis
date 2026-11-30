@@ -18,7 +18,7 @@ pub use blend::BlendMode;
 pub use color::Rgba;
 pub use command::{Command, CommandError};
 pub use document::{Canvas, Document, DocumentError, ExportLinks, RemovedSubtree};
-pub use geometry::{BezierNode, BezierPath, Geometry, NodeType, StrokeSample};
+pub use geometry::{BezierNode, BezierPath, Geometry, NodeType, Primitive, StrokeSample};
 pub use history::History;
 pub use ids::NodeId;
 pub use node::{Node, NodeKind, NodeProps};

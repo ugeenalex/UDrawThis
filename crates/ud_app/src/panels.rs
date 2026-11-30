@@ -93,15 +93,7 @@ pub fn toolbar(app: &mut UDrawApp, ui: &mut egui::Ui) {
     });
 }
 
-pub fn side_panel(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        egui::CollapsingHeader::new(RichText::new("Инструмент").strong()).default_open(true).show(ui, |ui| tool_settings(app, ui));
-        egui::CollapsingHeader::new(RichText::new("Слои").strong()).default_open(true).show(ui, |ui| layers(app, ui));
-        egui::CollapsingHeader::new(RichText::new("Холст").strong()).default_open(false).show(ui, |ui| canvas_settings(app, ui));
-    });
-}
-
-fn tool_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
+pub fn tool_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let s = &mut app.settings;
     egui::Grid::new("tool-settings").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
         ui.checkbox(&mut s.stroke_enabled, "Обводка");
@@ -125,7 +117,7 @@ fn tool_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
 }
 
-fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
+pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let doc = &app.doc.doc;
     let layer_ids: Vec<NodeId> = doc.layers().iter().rev().copied().collect();
     let mut commands: Vec<Box<dyn ud_model::Command>> = Vec::new();
@@ -245,7 +237,7 @@ fn set_props(id: NodeId, current: &NodeProps, edit: impl FnOnce(&mut NodeProps))
     Box::new(SetNodeProps::new(id, props))
 }
 
-fn canvas_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
+pub fn canvas_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let canvas = app.doc.doc.canvas;
     let (mut w, mut h) = app.layers_panel.canvas_edit.unwrap_or((canvas.width, canvas.height));
     egui::Grid::new("canvas-props").num_columns(2).show(ui, |ui| {
@@ -283,6 +275,7 @@ pub fn status_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(format!("{:.0}%", app.canvas.view.zoom * 100.0));
+            ui.label(egui::RichText::new(app.canvas.backend().label()).weak()).on_hover_text("Чем рисуется холст");
             if let Some(p) = app.canvas.cursor_doc {
                 ui.label(format!("{:.0}, {:.0}", p.x, p.y));
             }

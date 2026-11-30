@@ -26,7 +26,7 @@ modules:
       - cargo --offline build --release --locked -p udrawthis
       - install -Dm755 target/release/udrawthis /app/bin/udrawthis
       - install -Dm644 flatpak/io.github.ugeenalex.UDrawThis.desktop /app/share/applications/io.github.ugeenalex.UDrawThis.desktop
-      - install -Dm644 flatpak/io.github.ugeenalex.UDrawThis.svg /app/share/icons/hicolor/scalable/apps/io.github.ugeenalex.UDrawThis.svg
+      - for size in 32 48 64 128 256 512; do install -Dm644 data/icons/${size}.png /app/share/icons/hicolor/${size}x${size}/apps/io.github.ugeenalex.UDrawThis.png; done
       - install -Dm644 flatpak/io.github.ugeenalex.UDrawThis.metainfo.xml /app/share/metainfo/io.github.ugeenalex.UDrawThis.metainfo.xml
       - install -Dm644 flatpak/io.github.ugeenalex.UDrawThis.mime.xml /app/share/mime/packages/io.github.ugeenalex.UDrawThis.xml
     sources:

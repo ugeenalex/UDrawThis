@@ -7,7 +7,6 @@
 //! сохраняются. Неизвестные поля файла переносятся без изменений.
 
 mod exporter;
-pub mod format;
 
 pub use exporter::UkeyExporter;
-pub use format::FORMAT_VERSION;
+pub use ukey_format::{self as format, FORMAT_VERSION};

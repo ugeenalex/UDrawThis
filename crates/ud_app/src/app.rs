@@ -5,6 +5,8 @@ use crate::panels::{self, LayersPanel};
 use crate::settings::ToolSettings;
 use crate::toolbox::{ToolBox, ToolKind};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
+use eframe::egui_wgpu;
+use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use std::path::PathBuf;
 use ud_model::{Command, NodeId};
 use ud_tools::{InputEvent, Overlay, ToolCtx, ToolKey, ToolOutput};
@@ -16,7 +18,18 @@ pub struct Status {
     pub is_error: bool,
 }
 
+/// Вкладки раскладки egui_dock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Canvas,
+    Tool,
+    Layers,
+    Document,
+}
+
 pub struct UDrawApp {
+    /// `Option`, чтобы на время отрисовки вкладок отдать `&mut self` их содержимому.
+    dock: Option<DockState<Tab>>,
     pub(crate) doc: DocState,
     pub(crate) canvas: CanvasView,
     pub(crate) tools: ToolBox,
@@ -33,6 +46,7 @@ impl UDrawApp {
     pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>) -> Self {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         let mut app = Self {
+            dock: Some(default_dock()),
             doc: DocState::default(),
             canvas: CanvasView::default(),
             tools: ToolBox::default(),
@@ -171,7 +185,14 @@ impl UDrawApp {
         }
 
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        for (k, kind) in [(Key::P, ToolKind::Pencil), (Key::B, ToolKind::Pen), (Key::H, ToolKind::Pan)] {
+        for (k, kind) in [
+            (Key::P, ToolKind::Pencil),
+            (Key::B, ToolKind::Pen),
+            (Key::M, ToolKind::Rectangle),
+            (Key::L, ToolKind::Ellipse),
+            (Key::Y, ToolKind::Triangle),
+            (Key::H, ToolKind::Pan),
+        ] {
             if key(k) {
                 self.set_tool(kind);
             }
@@ -209,8 +230,26 @@ fn tool_ctx<'a>(doc: &'a DocState, layer: Option<NodeId>, settings: &ToolSetting
     ToolCtx { doc: &doc.doc, layer, style: settings.style(), zoom, smoothing: settings.smoothing }
 }
 
+fn default_dock() -> DockState<Tab> {
+    let mut dock = DockState::new(vec![Tab::Canvas]);
+    let tree = dock.main_surface_mut();
+    let [_, side] = tree.split_right(NodeIndex::root(), 0.78, vec![Tab::Tool, Tab::Document]);
+    tree.split_below(side, 0.4, vec![Tab::Layers]);
+    dock
+}
+
+impl UDrawApp {
+    fn canvas_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
+        let pan_only = self.tools.kind() == ToolKind::Pan;
+        let (rect, events) = self.canvas.handle_input(ui, &self.doc.doc, pan_only);
+        self.dispatch_to_tool(&events);
+        let overlay = self.tools.current_ref().map_or_else(Overlay::default, |t| t.overlay(&self.tool_ctx()));
+        self.canvas.paint(ui, rect, &self.doc.doc, &overlay, render_state);
+    }
+}
+
 impl eframe::App for UDrawApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_close_request(&ctx);
         self.handle_shortcuts(&ctx);
@@ -219,20 +258,63 @@ impl eframe::App for UDrawApp {
         egui::Panel::top("menu").show(ui, |ui| panels::menu_bar(self, ui));
         egui::Panel::bottom("status").show(ui, |ui| panels::status_bar(self, ui));
         egui::Panel::left("tools").resizable(false).exact_size(44.0).show(ui, |ui| panels::toolbar(self, ui));
-        egui::Panel::right("side")
-            .resizable(true)
-            .default_size(280.0)
-            .min_size(220.0)
-            .show(ui, |ui| panels::side_panel(self, ui));
 
+        let render_state = frame.wgpu_render_state().cloned();
+        let mut dock = self.dock.take().unwrap_or_else(default_dock);
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            let pan_only = self.tools.kind() == ToolKind::Pan;
-            let (rect, events) = self.canvas.handle_input(ui, &self.doc.doc, pan_only);
-            self.dispatch_to_tool(&events);
-            let overlay = self.tools.current_ref().map_or_else(Overlay::default, |t| t.overlay(&self.tool_ctx()));
-            self.canvas.paint(ui, rect, &self.doc.doc, &overlay);
+            let mut viewer = Viewer { app: self, render_state: render_state.as_ref() };
+            DockArea::new(&mut dock)
+                .show_close_buttons(false)
+                .show_leaf_close_all_buttons(false)
+                .show_leaf_collapse_buttons(false)
+                .show_inside(ui, &mut viewer);
         });
+        self.dock = Some(dock);
 
         self.show_pending_dialog(&ctx);
+    }
+}
+
+struct Viewer<'a> {
+    app: &'a mut UDrawApp,
+    render_state: Option<&'a egui_wgpu::RenderState>,
+}
+
+impl TabViewer for Viewer<'_> {
+    type Tab = Tab;
+
+    fn id(&mut self, tab: &mut Tab) -> egui::Id {
+        egui::Id::unique(("udrawthis-tab", *tab as u8))
+    }
+
+    fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
+        match tab {
+            Tab::Canvas => "Холст",
+            Tab::Tool => "Инструмент",
+            Tab::Layers => "Слои",
+            Tab::Document => "Документ",
+        }
+        .into()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        match tab {
+            Tab::Canvas => self.app.canvas_ui(ui, self.render_state),
+            Tab::Tool => panels::tool_settings(self.app, ui),
+            Tab::Layers => panels::layers(self.app, ui),
+            Tab::Document => panels::canvas_settings(self.app, ui),
+        }
+    }
+
+    fn is_closeable(&self, _tab: &Tab) -> bool {
+        false
+    }
+
+    fn clear_background(&self, tab: &Tab) -> bool {
+        *tab != Tab::Canvas
+    }
+
+    fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
+        [false, *tab != Tab::Canvas]
     }
 }

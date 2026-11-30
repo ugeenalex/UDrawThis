@@ -86,7 +86,7 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
             }
         }
         NodeKind::Shape { geometry, style } => {
-            let path = geometry.outline().to_bezpath();
+            let path = geometry.to_bezpath();
             push_shape(&path, style, opacity, ops);
         }
     }

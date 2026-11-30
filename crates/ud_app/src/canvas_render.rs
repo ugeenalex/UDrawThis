@@ -1,0 +1,216 @@
+//! Вывод документа в текстуру холста: GPU (vello) с откатом на CPU (tiny-skia).
+//!
+//! Текстура непрозрачная: в неё рисуется и рабочая область, и фон/шахматка
+//! холста. Так не важно, в каком виде альфы бэкенд отдаёт пиксели
+//! (vello — без премультипликации, tiny-skia — с ней).
+
+use eframe::egui::{self, TextureHandle, TextureId, TextureOptions};
+use eframe::egui_wgpu;
+use kurbo::{Affine, Rect, Shape};
+use ud_model::{Document, FillRule, Rgba};
+use ud_render_cpu::render_to_pixmap;
+use ud_render_vello::{VelloBackend, VelloTarget};
+use ud_scene::{DrawOp, SceneOptions, build_document};
+
+const WORKSPACE: Rgba = Rgba::new(0.227, 0.227, 0.235, 1.0);
+const SHADOW: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.3);
+const CHECKER_LIGHT: Rgba = Rgba::new(0.92, 0.92, 0.92, 1.0);
+const CHECKER_DARK: Rgba = Rgba::new(0.80, 0.80, 0.80, 1.0);
+/// Клетка шахматки в экранных пикселях.
+const CHECKER_CELL_PX: f64 = 10.0;
+
+/// Какой бэкенд рисует холст.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendKind {
+    Gpu,
+    Cpu,
+}
+
+impl BackendKind {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Gpu => "GPU (vello)",
+            Self::Cpu => "CPU (tiny-skia)",
+        }
+    }
+}
+
+enum Gpu {
+    Untried,
+    Ready { backend: Box<VelloBackend>, target: VelloTarget, texture: Option<TextureId> },
+    Failed,
+}
+
+pub struct CanvasRenderer {
+    gpu: Gpu,
+    cpu_texture: Option<TextureHandle>,
+    shown: Option<TextureId>,
+    active: BackendKind,
+}
+
+impl Default for CanvasRenderer {
+    fn default() -> Self {
+        // UDRAWTHIS_RENDERER=cpu принудительно включает CPU-рендер (старые GPU, отладка).
+        let force_cpu = std::env::var("UDRAWTHIS_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu"));
+        Self {
+            gpu: if force_cpu { Gpu::Failed } else { Gpu::Untried },
+            cpu_texture: None,
+            shown: None,
+            active: BackendKind::Cpu,
+        }
+    }
+}
+
+impl CanvasRenderer {
+    #[must_use]
+    pub const fn texture(&self) -> Option<TextureId> {
+        self.shown
+    }
+
+    #[must_use]
+    pub const fn backend(&self) -> BackendKind {
+        self.active
+    }
+
+    /// Перерисовывает текстуру размером `size` физических пикселей.
+    /// `view` — документ → физические пиксели.
+    pub fn render(
+        &mut self,
+        ctx: &egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        doc: &Document,
+        view: Affine,
+        size: [u32; 2],
+    ) {
+        let mut ops = backdrop(doc, view, size);
+        ops.extend(build_document(doc, SceneOptions { background: false, ..SceneOptions::default() }));
+
+        if let Some(rs) = render_state
+            && self.render_gpu(rs, &ops, view, size)
+        {
+            self.active = BackendKind::Gpu;
+            return;
+        }
+        self.render_cpu(ctx, &ops, view, size);
+        self.active = BackendKind::Cpu;
+    }
+
+    fn render_gpu(&mut self, rs: &egui_wgpu::RenderState, ops: &[DrawOp], view: Affine, size: [u32; 2]) -> bool {
+        if matches!(self.gpu, Gpu::Untried) {
+            self.gpu = match VelloBackend::new(&rs.device, &rs.queue) {
+                Ok(backend) => Gpu::Ready {
+                    backend: Box::new(backend),
+                    target: VelloTarget::new(&rs.device, size[0], size[1]),
+                    texture: None,
+                },
+                Err(err) => {
+                    log::warn!("vello недоступен, холст рисуется на CPU: {err}");
+                    Gpu::Failed
+                }
+            };
+        }
+        let Gpu::Ready { backend, target, texture } = &mut self.gpu else { return false };
+
+        let resized = (target.width, target.height) != (size[0].max(1), size[1].max(1));
+        if resized {
+            *target = VelloTarget::new(&rs.device, size[0], size[1]);
+        }
+        if let Err(err) = backend.try_render(ops, view, target) {
+            log::warn!("ошибка vello, переключаюсь на CPU: {err}");
+            if let Some(id) = texture.take() {
+                rs.renderer.write().free_texture(&id);
+            }
+            self.gpu = Gpu::Failed;
+            return false;
+        }
+
+        let mut egui_renderer = rs.renderer.write();
+        let id = match *texture {
+            Some(id) => {
+                if resized {
+                    egui_renderer.update_egui_texture_from_wgpu_texture(&rs.device, &target.view, wgpu::FilterMode::Nearest, id);
+                }
+                id
+            }
+            None => {
+                let id = egui_renderer.register_native_texture(&rs.device, &target.view, wgpu::FilterMode::Nearest);
+                *texture = Some(id);
+                id
+            }
+        };
+        self.shown = Some(id);
+        true
+    }
+
+    fn render_cpu(&mut self, ctx: &egui::Context, ops: &[DrawOp], view: Affine, size: [u32; 2]) {
+        let Some(pixmap) = render_to_pixmap(ops, size[0], size[1], view) else { return };
+        let dims = [pixmap.width() as usize, pixmap.height() as usize];
+        let image = egui::ColorImage::from_rgba_premultiplied(dims, pixmap.data());
+        let texture = match &mut self.cpu_texture {
+            Some(texture) => {
+                texture.set(image, TextureOptions::NEAREST);
+                texture
+            }
+            None => self.cpu_texture.insert(ctx.load_texture("udrawthis-canvas", image, TextureOptions::NEAREST)),
+        };
+        self.shown = Some(texture.id());
+    }
+}
+
+/// Рабочая область, тень и фон (или шахматка) холста в координатах документа.
+fn backdrop(doc: &Document, view: Affine, size: [u32; 2]) -> Vec<DrawOp> {
+    let fill = |rect: Rect, color: Rgba| DrawOp::Fill { path: rect.to_path(0.1), rule: FillRule::NonZero, color };
+    let inverse = view.inverse();
+    let screen = Rect::new(0.0, 0.0, f64::from(size[0]), f64::from(size[1]));
+    let visible = inverse.transform_rect_bbox(screen);
+    let canvas = Rect::new(0.0, 0.0, f64::from(doc.canvas.width), f64::from(doc.canvas.height));
+    // Пикселей экрана на единицу документа.
+    let scale = view.as_coeffs()[0].abs().max(1e-6);
+
+    let mut ops = vec![fill(visible, WORKSPACE), fill(canvas + kurbo::Vec2::new(3.0, 4.0) / scale, SHADOW)];
+    match doc.canvas.background {
+        Some(bg) if bg.a >= 1.0 => ops.push(fill(canvas, bg)),
+        background => {
+            let area = canvas.intersect(visible);
+            if area.area() > 0.0 {
+                ops.push(fill(area, CHECKER_LIGHT));
+                ops.extend(checker_cells(canvas, area, CHECKER_CELL_PX / scale).map(|r| fill(r, CHECKER_DARK)));
+            }
+            if let Some(bg) = background {
+                ops.push(fill(canvas, bg));
+            }
+        }
+    }
+    ops
+}
+
+/// Тёмные клетки шахматки, привязанной к углу холста, только в видимой части.
+fn checker_cells(canvas: Rect, area: Rect, cell: f64) -> impl Iterator<Item = Rect> {
+    #[allow(clippy::cast_possible_truncation)]
+    let index = |v: f64| (v / cell).floor() as i64;
+    let (c0, c1) = (index(area.x0 - canvas.x0), index(area.x1 - canvas.x0) + 1);
+    let (r0, r1) = (index(area.y0 - canvas.y0), index(area.y1 - canvas.y0) + 1);
+    (r0..r1).flat_map(move |row| {
+        (c0..c1).filter(move |col| (row + col) % 2 != 0).filter_map(move |col| {
+            #[allow(clippy::cast_precision_loss)]
+            let (x, y) = (canvas.x0 + col as f64 * cell, canvas.y0 + row as f64 * cell);
+            let r = Rect::new(x, y, x + cell, y + cell).intersect(area);
+            (r.area() > 0.0).then_some(r)
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checker_covers_only_visible_area() {
+        let canvas = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let area = Rect::new(0.0, 0.0, 40.0, 20.0);
+        let cells: Vec<_> = checker_cells(canvas, area, 10.0).collect();
+        assert_eq!(cells.len(), 4);
+        assert!(cells.iter().all(|c| area.union(*c) == area));
+    }
+}
