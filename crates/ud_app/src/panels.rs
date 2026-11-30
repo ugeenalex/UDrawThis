@@ -3,9 +3,10 @@
 
 use crate::app::UDrawApp;
 use crate::file_actions::PendingAction;
+use crate::icons;
 use crate::toolbox::ToolKind;
 use eframe::egui::{self, Color32, RichText};
-use ud_model::command::{AddNode, MoveNode, RemoveNode, SetCanvas, SetNodeProps};
+use ud_model::command::{AddNode, MoveNode, RemoveNode, SetCanvas, SetNodeProps, SetStyle};
 use ud_model::{BlendMode, Canvas, Node, NodeId, NodeProps, Rgba};
 
 /// Состояние панели слоёв между кадрами.
@@ -55,14 +56,20 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
         ui.menu_button("Правка", |ui| {
             let undo = app.doc.history.undo_label().map(|l| format!("Отменить {l}"));
             if ui
-                .add_enabled(undo.is_some(), egui::Button::new(undo.unwrap_or_else(|| "Отменить".into())).shortcut_text("Ctrl+Z"))
+                .add_enabled(
+                    undo.is_some(),
+                    egui::Button::new(undo.unwrap_or_else(|| "Отменить".into())).shortcut_text("Ctrl+Z"),
+                )
                 .clicked()
             {
                 app.undo();
             }
             let redo = app.doc.history.redo_label().map(|l| format!("Повторить {l}"));
             if ui
-                .add_enabled(redo.is_some(), egui::Button::new(redo.unwrap_or_else(|| "Повторить".into())).shortcut_text("Ctrl+Shift+Z"))
+                .add_enabled(
+                    redo.is_some(),
+                    egui::Button::new(redo.unwrap_or_else(|| "Повторить".into())).shortcut_text("Ctrl+Shift+Z"),
+                )
                 .clicked()
             {
                 app.redo();
@@ -85,7 +92,8 @@ pub fn toolbar(app: &mut UDrawApp, ui: &mut egui::Ui) {
     ui.vertical_centered(|ui| {
         for kind in ToolKind::ALL {
             let selected = app.tools.kind() == kind;
-            let button = egui::Button::selectable(selected, RichText::new(kind.icon()).size(20.0)).min_size(egui::vec2(34.0, 34.0));
+            let image = icons::image(ui, kind.icon(), 20.0);
+            let button = egui::Button::selectable(selected, image).min_size(egui::vec2(34.0, 34.0));
             if ui.add(button).on_hover_text(kind.title()).clicked() {
                 app.set_tool(kind);
             }
@@ -109,11 +117,44 @@ pub fn tool_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
         ui.end_row();
 
         ui.label("Сглаживание");
-        ui.add(egui::Slider::new(&mut s.smoothing, 0.0..=1.0)).on_hover_text("Для карандаша: 0 — как есть, 1 — максимально плавно");
+        ui.add(egui::Slider::new(&mut s.smoothing, 0.0..=1.0))
+            .on_hover_text("Для карандаша: 0 — как есть, 1 — максимально плавно");
         ui.end_row();
     });
-    if app.tools.kind() == ToolKind::Pen {
+    ui.horizontal(|ui| {
+        ui.add(icons::image(ui, icons::BRUSH, 16.0));
+        ui.label("Кисть");
+        let doc = &app.doc.doc;
+        let name = |id: Option<ud_model::BrushId>| {
+            id.and_then(|id| doc.brush(id)).map_or_else(|| "Простая обводка".to_owned(), |b| b.name.clone())
+        };
+        egui::ComboBox::from_id_salt("stroke-brush").selected_text(name(s.brush)).show_ui(ui, |ui| {
+            ui.selectable_value(&mut s.brush, None, "Простая обводка");
+            for (id, def) in doc.brushes() {
+                ui.selectable_value(&mut s.brush, Some(id), &def.name);
+            }
+        });
+    });
+    if matches!(app.tools.kind(), ToolKind::Pen | ToolKind::BSpline) {
         ui.label(RichText::new("Заливка применяется к замкнутым кривым.").small().weak());
+    }
+    if app.tools.kind() == ToolKind::Fill {
+        ui.label(RichText::new("Заливка берёт цвет заливки, Shift+клик — цвет обводки.").small().weak());
+    }
+
+    let selected: Vec<NodeId> = app.selection.iter().copied().filter(|&id| app.doc.doc.is_editable(id)).collect();
+    if !selected.is_empty() {
+        ui.separator();
+        let text = format!("Применить к выделенному ({})", selected.len());
+        if ui.button(text).on_hover_text("Задать выделенным фигурам обводку, заливку и кисть отсюда").clicked()
+        {
+            let style = app.settings.style(&app.doc.doc);
+            let commands: Vec<Box<dyn ud_model::Command>> = selected
+                .into_iter()
+                .map(|id| Box::new(SetStyle::new(id, style)) as Box<dyn ud_model::Command>)
+                .collect();
+            app.execute_all(commands, None);
+        }
     }
 }
 
@@ -124,25 +165,37 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let panel = &mut app.layers_panel;
 
     ui.horizontal(|ui| {
-        if ui.button("+ Слой").on_hover_text("Новый слой над активным").clicked() {
+        if icons::button(ui, icons::PLUS, false, "Новый слой над активным").clicked() {
             let index = app.active_layer.and_then(|a| doc.layers().iter().position(|&l| l == a)).map(|i| i + 1);
             let name = doc.unique_layer_name("Слой");
             commands.push(Box::new(AddNode::new("новый слой", Node::layer(name), None, index)));
         }
         let can_delete = app.active_layer.is_some() && doc.layers().len() > 1;
-        if ui.add_enabled(can_delete, egui::Button::new("🗑")).on_hover_text("Удалить слой").clicked()
+        if ui
+            .add_enabled(can_delete, egui::Button::image(icons::image(ui, icons::TRASH, 16.0)))
+            .on_hover_text("Удалить слой")
+            .clicked()
             && let Some(id) = app.active_layer
         {
             commands.push(Box::new(RemoveNode::new(id)));
         }
         let position = app.active_layer.and_then(|a| doc.layers().iter().position(|&l| l == a));
         let count = doc.layers().len();
-        if ui.add_enabled(position.is_some_and(|p| p + 1 < count), egui::Button::new("⏶")).on_hover_text("Выше").clicked()
+        if ui
+            .add_enabled(
+                position.is_some_and(|p| p + 1 < count),
+                egui::Button::image(icons::image(ui, icons::UP, 16.0)),
+            )
+            .on_hover_text("Выше")
+            .clicked()
             && let (Some(id), Some(p)) = (app.active_layer, position)
         {
             commands.push(Box::new(MoveNode::new(id, p + 1)));
         }
-        if ui.add_enabled(position.is_some_and(|p| p > 0), egui::Button::new("⏷")).on_hover_text("Ниже").clicked()
+        if ui
+            .add_enabled(position.is_some_and(|p| p > 0), egui::Button::image(icons::image(ui, icons::DOWN, 16.0)))
+            .on_hover_text("Ниже")
+            .clicked()
             && let (Some(id), Some(p)) = (app.active_layer, position)
         {
             commands.push(Box::new(MoveNode::new(id, p - 1)));
@@ -155,15 +208,15 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
         let props = node.props();
         let active = app.active_layer == Some(id);
         ui.horizontal(|ui| {
-            let mut visible = props.visible;
-            let icon = if visible { "👁" } else { "–" };
-            if ui.toggle_value(&mut visible, icon).on_hover_text("Видимость").changed() {
-                commands.push(set_props(id, &props, |p| p.visible = visible));
+            let visible = props.visible;
+            if icons::button(ui, if visible { icons::EYE } else { icons::EYE_OFF }, false, "Видимость").clicked()
+            {
+                commands.push(set_props(id, &props, |p| p.visible = !visible));
             }
-            let mut locked = props.locked;
-            let icon = if locked { "🔒" } else { "🔓" };
-            if ui.toggle_value(&mut locked, icon).on_hover_text("Блокировка").changed() {
-                commands.push(set_props(id, &props, |p| p.locked = locked));
+            let locked = props.locked;
+            if icons::button(ui, if locked { icons::LOCK } else { icons::LOCK_OPEN }, locked, "Блокировка").clicked()
+            {
+                commands.push(set_props(id, &props, |p| p.locked = !locked));
             }
             match &mut panel.renaming {
                 Some((rid, text)) if *rid == id => {
@@ -279,7 +332,8 @@ pub fn status_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if let Some(p) = app.canvas.cursor_doc {
                 ui.label(format!("{:.0}, {:.0}", p.x, p.y));
             }
-            if !app.status.text.is_empty() && ui.small_button("✕").on_hover_text("Скрыть сообщение").clicked() {
+            if !app.status.text.is_empty() && ui.small_button("✕").on_hover_text("Скрыть сообщение").clicked()
+            {
                 app.status.text.clear();
             }
         });

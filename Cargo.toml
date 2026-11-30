@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -12,6 +12,7 @@ repository = "https://github.com/ugeenalex/udrawthis"
 [workspace.dependencies]
 ud_model = { path = "crates/ud_model" }
 ud_geom = { path = "crates/ud_geom" }
+ud_brush = { path = "crates/ud_brush" }
 ud_scene = { path = "crates/ud_scene" }
 ud_render_cpu = { path = "crates/ud_render_cpu" }
 ud_io = { path = "crates/ud_io" }
@@ -33,6 +34,7 @@ vello = "0.12"
 wgpu = "30"
 peniko = "0.6"
 rfd = "0.18"
+egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
 log = "0.4"
 env_logger = "0.11"

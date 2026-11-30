@@ -1,3 +1,4 @@
+use crate::brushes::BrushesPanel;
 use crate::canvas::CanvasView;
 use crate::doc_state::DocState;
 use crate::file_actions::PendingAction;
@@ -8,7 +9,7 @@ use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use eframe::egui_wgpu;
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use std::path::PathBuf;
-use ud_model::{Command, NodeId};
+use ud_model::{Command, GroupKey, NodeId, Paint, Rgba};
 use ud_tools::{InputEvent, Overlay, ToolCtx, ToolKey, ToolOutput};
 
 /// Сообщение в строке состояния.
@@ -24,6 +25,7 @@ enum Tab {
     Canvas,
     Tool,
     Layers,
+    Brushes,
     Document,
 }
 
@@ -35,7 +37,10 @@ pub struct UDrawApp {
     pub(crate) tools: ToolBox,
     pub(crate) settings: ToolSettings,
     pub(crate) active_layer: Option<NodeId>,
+    /// Выделенные фигуры; меняются инструментами выбора и узлов.
+    pub(crate) selection: Vec<NodeId>,
     pub(crate) layers_panel: LayersPanel,
+    pub(crate) brushes_panel: BrushesPanel,
     pub(crate) status: Status,
     pub(crate) pending: Option<PendingAction>,
     pub(crate) allow_close: bool,
@@ -45,6 +50,7 @@ pub struct UDrawApp {
 impl UDrawApp {
     pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>) -> Self {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         let mut app = Self {
             dock: Some(default_dock()),
             doc: DocState::default(),
@@ -52,7 +58,9 @@ impl UDrawApp {
             tools: ToolBox::default(),
             settings: ToolSettings::default(),
             active_layer: None,
+            selection: Vec::new(),
             layers_panel: LayersPanel::default(),
+            brushes_panel: BrushesPanel::default(),
             status: Status::default(),
             pending: None,
             allow_close: false,
@@ -61,7 +69,7 @@ impl UDrawApp {
         if let Some(path) = file {
             app.open_path(&path);
         }
-        app.ensure_active_layer();
+        app.after_change();
         app
     }
 
@@ -76,48 +84,76 @@ impl UDrawApp {
     }
 
     pub(crate) fn execute(&mut self, cmd: Box<dyn Command>) {
-        if let Err(err) = self.doc.execute(cmd) {
-            self.error(format!("Не удалось выполнить действие: {err}"));
-        }
-        self.ensure_active_layer();
+        self.execute_all(vec![cmd], None);
     }
 
-    /// Активный слой всегда существует, если в документе есть слои.
-    pub(crate) fn ensure_active_layer(&mut self) {
-        let layers = self.doc.doc.layers();
+    /// Команды одним шагом истории; одинаковый `group` подряд — один шаг на весь жест.
+    pub(crate) fn execute_all(&mut self, commands: Vec<Box<dyn Command>>, group: Option<GroupKey>) {
+        if let Err(err) = self.doc.history.execute_all(&mut self.doc.doc, commands, group) {
+            self.error(format!("Не удалось выполнить действие: {err}"));
+        }
+        self.after_change();
+    }
+
+    /// Поддерживает ссылки на узлы после любой правки, отмены или смены документа.
+    pub(crate) fn after_change(&mut self) {
+        let doc = &self.doc.doc;
+        let layers = doc.layers();
         if self.active_layer.is_none_or(|id| !layers.contains(&id)) {
             self.active_layer = layers.last().copied();
         }
+        self.selection.retain(|&id| doc.shape(id).is_some());
+    }
+
+    /// Новый документ: старые ключи узлов в выделении и черновиках инструментов недействительны.
+    pub(crate) fn reset_document_refs(&mut self) {
+        self.selection.clear();
+        if let Some(tool) = self.tools.current() {
+            tool.cancel();
+        }
+        self.after_change();
     }
 
     fn tool_ctx(&self) -> ToolCtx<'_> {
-        tool_ctx(&self.doc, self.active_layer, &self.settings, self.canvas.view.zoom)
+        tool_ctx(self, self.tools.kind())
     }
 
     fn apply_tool_output(&mut self, out: ToolOutput) {
         if let Some(status) = out.status {
             self.error(status);
         }
-        for cmd in out.commands {
-            self.execute(cmd);
+        if let Some(selection) = out.select {
+            self.selection = selection;
+            if let Some(layer) = self.selection.last().and_then(|&id| self.doc.doc.root_layer_of(id)) {
+                self.active_layer = Some(layer);
+            }
         }
+        self.execute_all(out.commands, out.group);
     }
 
     fn dispatch_to_tool(&mut self, events: &[InputEvent]) {
+        let kind = self.tools.kind();
         for ev in events {
-            // Контекст и инструмент заимствуют разные поля приложения.
-            let ctx = tool_ctx(&self.doc, self.active_layer, &self.settings, self.canvas.view.zoom);
-            let Some(tool) = self.tools.current() else { return };
-            let out = tool.on_event(ev, &ctx);
+            // Инструмент живёт в `self.tools`, контекст — в остальных полях: временно забираем ящик.
+            let mut tools = std::mem::take(&mut self.tools);
+            let out = tools.current().map(|tool| tool.on_event(ev, &tool_ctx(self, kind)));
+            self.tools = tools;
+            let Some(out) = out else { return };
             self.apply_tool_output(out);
+            if matches!(ev, InputEvent::Up(_)) {
+                self.doc.history.seal();
+            }
         }
     }
 
     /// Завершает незаконченное построение (перед сменой инструмента, сохранением).
     pub(crate) fn finish_tool(&mut self) {
-        let ctx = tool_ctx(&self.doc, self.active_layer, &self.settings, self.canvas.view.zoom);
-        let out = self.tools.current().map(|t| t.finish(&ctx)).unwrap_or_default();
+        let kind = self.tools.kind();
+        let mut tools = std::mem::take(&mut self.tools);
+        let out = tools.current().map(|t| t.finish(&tool_ctx(self, kind))).unwrap_or_default();
+        self.tools = tools;
         self.apply_tool_output(out);
+        self.doc.history.seal();
     }
 
     pub(crate) fn set_tool(&mut self, kind: ToolKind) {
@@ -139,7 +175,7 @@ impl UDrawApp {
             Ok(false) => self.info("Нечего отменять"),
             Err(err) => self.error(format!("Отмена не удалась: {err}")),
         }
-        self.ensure_active_layer();
+        self.after_change();
     }
 
     pub(crate) fn redo(&mut self) {
@@ -148,7 +184,7 @@ impl UDrawApp {
             Ok(false) => self.info("Нечего повторять"),
             Err(err) => self.error(format!("Повтор не удался: {err}")),
         }
-        self.ensure_active_layer();
+        self.after_change();
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -185,22 +221,20 @@ impl UDrawApp {
         }
 
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        for (k, kind) in [
-            (Key::P, ToolKind::Pencil),
-            (Key::B, ToolKind::Pen),
-            (Key::M, ToolKind::Rectangle),
-            (Key::L, ToolKind::Ellipse),
-            (Key::Y, ToolKind::Triangle),
-            (Key::H, ToolKind::Pan),
-        ] {
-            if key(k) {
+        for kind in ToolKind::ALL {
+            if key(kind.key()) {
                 self.set_tool(kind);
             }
         }
-        let tool_active = self.tools.current_ref().is_some_and(ud_tools::Tool::is_active);
-        if tool_active {
+        let wants_keys = self.tools.current_ref().is_some_and(ud_tools::Tool::wants_keys);
+        if wants_keys {
             let mut events = Vec::new();
-            for (k, tk) in [(Key::Enter, ToolKey::Enter), (Key::Escape, ToolKey::Escape), (Key::Backspace, ToolKey::Backspace)] {
+            for (k, tk) in [
+                (Key::Enter, ToolKey::Enter),
+                (Key::Escape, ToolKey::Escape),
+                (Key::Backspace, ToolKey::Backspace),
+                (Key::Delete, ToolKey::Delete),
+            ] {
                 if key(k) {
                     events.push(InputEvent::Key(tk));
                 }
@@ -226,14 +260,28 @@ impl UDrawApp {
     }
 }
 
-fn tool_ctx<'a>(doc: &'a DocState, layer: Option<NodeId>, settings: &ToolSettings, zoom: f64) -> ToolCtx<'a> {
-    ToolCtx { doc: &doc.doc, layer, style: settings.style(), zoom, smoothing: settings.smoothing }
+fn tool_ctx(app: &UDrawApp, kind: ToolKind) -> ToolCtx<'_> {
+    let doc = &app.doc.doc;
+    let mut style = app.settings.style(doc);
+    if kind == ToolKind::Fill {
+        // Заливка как инструмент всегда несёт цвет, даже если для новых фигур она выключена.
+        let [r, g, b, a] = app.settings.fill_color;
+        style.fill = Some(Paint::Solid(Rgba::new(r, g, b, a)));
+    }
+    ToolCtx {
+        doc,
+        layer: app.active_layer,
+        style,
+        zoom: app.canvas.view.zoom,
+        smoothing: app.settings.smoothing,
+        selection: &app.selection,
+    }
 }
 
 fn default_dock() -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::Canvas]);
     let tree = dock.main_surface_mut();
-    let [_, side] = tree.split_right(NodeIndex::root(), 0.78, vec![Tab::Tool, Tab::Document]);
+    let [_, side] = tree.split_right(NodeIndex::root(), 0.78, vec![Tab::Tool, Tab::Brushes, Tab::Document]);
     tree.split_below(side, 0.4, vec![Tab::Layers]);
     dock
 }
@@ -292,6 +340,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Canvas => "Холст",
             Tab::Tool => "Инструмент",
             Tab::Layers => "Слои",
+            Tab::Brushes => "Кисти",
             Tab::Document => "Документ",
         }
         .into()
@@ -302,6 +351,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Canvas => self.app.canvas_ui(ui, self.render_state),
             Tab::Tool => panels::tool_settings(self.app, ui),
             Tab::Layers => panels::layers(self.app, ui),
+            Tab::Brushes => crate::brushes::panel(self.app, ui),
             Tab::Document => panels::canvas_settings(self.app, ui),
         }
     }

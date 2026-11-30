@@ -24,7 +24,8 @@ impl LayerRaster {
     #[must_use]
     pub fn content_center(&self) -> [f32; 2] {
         #[allow(clippy::cast_precision_loss)]
-        let [x0, y0, x1, y1] = self.content.unwrap_or([0, 0, self.pixmap.width(), self.pixmap.height()]).map(|v| v as f32);
+        let [x0, y0, x1, y1] =
+            self.content.unwrap_or([0, 0, self.pixmap.width(), self.pixmap.height()]).map(|v| v as f32);
         [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
     }
 }

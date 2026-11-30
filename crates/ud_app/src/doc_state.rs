@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use ud_model::{Command, CommandError, Document, History};
+use ud_model::{Document, History};
 
 /// Открытый документ вместе с историей и путём файла.
 #[derive(Debug, Default)]
@@ -15,10 +15,6 @@ impl DocState {
     #[must_use]
     pub fn opened(doc: Document, path: PathBuf) -> Self {
         Self { doc, history: History::default(), path: Some(path), meta_dirty: false }
-    }
-
-    pub fn execute(&mut self, cmd: Box<dyn Command>) -> Result<(), CommandError> {
-        self.history.execute(&mut self.doc, cmd)
     }
 
     #[must_use]

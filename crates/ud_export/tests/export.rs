@@ -17,12 +17,28 @@ fn sample_doc() -> (Document, History) {
         })
     };
     history
-        .execute(&mut doc, Box::new(AddNode::new("", Node::shape("a", line((10.0, 10.0), (50.0, 50.0)), Style::default()), Some(body), None)))
+        .execute(
+            &mut doc,
+            Box::new(AddNode::new(
+                "",
+                Node::shape("a", line((10.0, 10.0), (50.0, 50.0)), Style::default()),
+                Some(body),
+                None,
+            )),
+        )
         .unwrap();
     history.execute(&mut doc, Box::new(AddNode::new("", Node::layer("Голова"), None, None))).unwrap();
     let head = doc.layers()[1];
     history
-        .execute(&mut doc, Box::new(AddNode::new("", Node::shape("b", line((150.0, 20.0), (170.0, 40.0)), Style::default()), Some(head), None)))
+        .execute(
+            &mut doc,
+            Box::new(AddNode::new(
+                "",
+                Node::shape("b", line((150.0, 20.0), (170.0, 40.0)), Style::default()),
+                Some(head),
+                None,
+            )),
+        )
         .unwrap();
     (doc, history)
 }

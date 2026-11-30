@@ -1,4 +1,4 @@
-use ud_model::{LineCap, LineJoin, Paint, Rgba, StrokeStyle, Style};
+use ud_model::{BrushId, Document, LineCap, LineJoin, Paint, Rgba, StrokeStyle, Style};
 
 /// Параметры новых фигур из панели «Инструмент».
 #[derive(Clone, Copy, Debug)]
@@ -9,6 +9,8 @@ pub struct ToolSettings {
     pub fill_enabled: bool,
     pub fill_color: [f32; 4],
     pub smoothing: f64,
+    /// Кисть обводки; `None` — простая обводка.
+    pub brush: Option<BrushId>,
 }
 
 impl Default for ToolSettings {
@@ -20,13 +22,15 @@ impl Default for ToolSettings {
             fill_enabled: false,
             fill_color: [0.95, 0.55, 0.25, 1.0],
             smoothing: 0.5,
+            brush: None,
         }
     }
 }
 
 impl ToolSettings {
+    /// Стиль новых фигур; кисть, которой уже нет в документе, не используется.
     #[must_use]
-    pub fn style(&self) -> Style {
+    pub fn style(&self, doc: &Document) -> Style {
         let rgba = |[r, g, b, a]: [f32; 4]| Paint::Solid(Rgba::new(r, g, b, a));
         Style {
             fill: self.fill_enabled.then(|| rgba(self.fill_color)),
@@ -35,6 +39,7 @@ impl ToolSettings {
                 width: self.stroke_width,
                 cap: LineCap::Round,
                 join: LineJoin::Round,
+                brush: self.brush.filter(|&id| doc.brush(id).is_some()),
             }),
             ..Style::default()
         }

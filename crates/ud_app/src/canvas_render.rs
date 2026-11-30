@@ -129,7 +129,12 @@ impl CanvasRenderer {
         let id = match *texture {
             Some(id) => {
                 if resized {
-                    egui_renderer.update_egui_texture_from_wgpu_texture(&rs.device, &target.view, wgpu::FilterMode::Nearest, id);
+                    egui_renderer.update_egui_texture_from_wgpu_texture(
+                        &rs.device,
+                        &target.view,
+                        wgpu::FilterMode::Nearest,
+                        id,
+                    );
                 }
                 id
             }

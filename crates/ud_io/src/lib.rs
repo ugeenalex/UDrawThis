@@ -125,7 +125,10 @@ mod tests {
             fitted,
         };
         History::default()
-            .execute(&mut doc, Box::new(AddNode::new("", Node::shape("Штрих", geom, Style::default()), Some(layer), None)))
+            .execute(
+                &mut doc,
+                Box::new(AddNode::new("", Node::shape("Штрих", geom, Style::default()), Some(layer), None)),
+            )
             .unwrap();
 
         let dir = tempfile::tempdir().unwrap();

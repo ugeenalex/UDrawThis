@@ -7,7 +7,14 @@ fn ev(x: f64, y: f64) -> PointerEvent {
 }
 
 fn ctx(doc: &Document) -> ToolCtx<'_> {
-    ToolCtx { doc, layer: doc.layers().first().copied(), style: Style::default(), zoom: 1.0, smoothing: 0.5 }
+    ToolCtx {
+        doc,
+        layer: doc.layers().first().copied(),
+        style: Style::default(),
+        zoom: 1.0,
+        smoothing: 0.5,
+        selection: &[],
+    }
 }
 
 fn run(doc: &mut Document, tool: &mut dyn Tool, events: &[InputEvent]) {
@@ -117,9 +124,15 @@ fn shape_tool_square_from_center() {
     run(
         &mut doc,
         &mut ShapeTool::new(ShapeKind::Rectangle),
-        &[InputEvent::Down(at(10.0, 10.0)), InputEvent::Move { ev: at(30.0, 15.0), pressed: true }, InputEvent::Up(at(30.0, 15.0))],
+        &[
+            InputEvent::Down(at(10.0, 10.0)),
+            InputEvent::Move { ev: at(30.0, 15.0), pressed: true },
+            InputEvent::Up(at(30.0, 15.0)),
+        ],
     );
-    let Geometry::Primitive(ud_model::Primitive::Rect { rect, .. }) = only_shape(&doc) else { panic!("ожидался прямоугольник") };
+    let Geometry::Primitive(ud_model::Primitive::Rect { rect, .. }) = only_shape(&doc) else {
+        panic!("ожидался прямоугольник")
+    };
     assert_eq!(rect, kurbo::Rect::new(-10.0, -10.0, 30.0, 30.0));
 }
 
@@ -127,6 +140,10 @@ fn shape_tool_square_from_center() {
 fn shape_tool_click_without_drag_adds_nothing() {
     use ud_tools::{ShapeKind, ShapeTool};
     let mut doc = Document::default();
-    run(&mut doc, &mut ShapeTool::new(ShapeKind::Ellipse), &[InputEvent::Down(ev(5.0, 5.0)), InputEvent::Up(ev(5.0, 5.0))]);
+    run(
+        &mut doc,
+        &mut ShapeTool::new(ShapeKind::Ellipse),
+        &[InputEvent::Down(ev(5.0, 5.0)), InputEvent::Up(ev(5.0, 5.0))],
+    );
     assert!(doc.children_of(doc.layers().first().copied()).is_empty());
 }

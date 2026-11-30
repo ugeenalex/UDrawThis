@@ -1,4 +1,4 @@
-use crate::{Node, NodeId, NodeKind, Rgba};
+use crate::{BrushDef, BrushId, Geometry, Node, NodeId, NodeKind, Rgba, Style};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -36,6 +36,10 @@ pub enum DocumentError {
     BrokenLink(NodeId),
     #[error("узел {0} не принадлежит дереву")]
     Orphan(NodeId),
+    #[error("{0} не найдена")]
+    MissingBrush(BrushId),
+    #[error("узел {0} не фигура")]
+    NotAShape(NodeId),
 }
 
 /// Поддерево, вынутое из документа; возвращается на то же место через
@@ -69,6 +73,9 @@ pub struct Document {
     /// Слои верхнего уровня снизу вверх.
     root_layers: Vec<NodeId>,
     next_id: u64,
+    /// Кисти документа (общий счётчик ключей с узлами).
+    #[serde(default)]
+    brushes: BTreeMap<BrushId, BrushDef>,
     #[serde(default)]
     pub export: ExportLinks,
     /// Глобально уникальная ревизия: ключ кэшей рендера. Меняется при любой правке.
@@ -91,11 +98,14 @@ impl Document {
             nodes: BTreeMap::new(),
             root_layers: Vec::new(),
             next_id: 1,
+            brushes: BTreeMap::new(),
             export: ExportLinks::default(),
             revision: next_revision(),
         };
-        doc.insert_node(Node::layer("Слой 1"), None, None)
-            .expect("вставка слоя в корень не может упасть");
+        doc.insert_node(Node::layer("Слой 1"), None, None).expect("вставка слоя в корень не может упасть");
+        for brush in BrushDef::defaults() {
+            doc.insert_brush(brush);
+        }
         doc
     }
 
@@ -115,6 +125,90 @@ impl Document {
 
     pub(crate) fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, DocumentError> {
         self.nodes.get_mut(&id).ok_or(DocumentError::MissingNode(id))
+    }
+
+    /// Геометрия и стиль фигуры.
+    #[must_use]
+    pub fn shape(&self, id: NodeId) -> Option<(&Geometry, &Style)> {
+        match &self.nodes.get(&id)?.kind {
+            NodeKind::Shape { geometry, style } => Some((geometry, style)),
+            NodeKind::Layer { .. } => None,
+        }
+    }
+
+    pub(crate) fn shape_mut(&mut self, id: NodeId) -> Result<(&mut Geometry, &mut Style), DocumentError> {
+        match &mut self.node_mut(id)?.kind {
+            NodeKind::Shape { geometry, style } => Ok((geometry, style)),
+            NodeKind::Layer { .. } => Err(DocumentError::NotAShape(id)),
+        }
+    }
+
+    /// Все фигуры поддерева (узел сам может быть фигурой).
+    #[must_use]
+    pub fn shapes_in(&self, root: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        self.visit_shapes(root, &mut |id, _| out.push(id));
+        out
+    }
+
+    /// Слой верхнего уровня, которому принадлежит узел.
+    #[must_use]
+    pub fn root_layer_of(&self, mut id: NodeId) -> Option<NodeId> {
+        loop {
+            match self.nodes.get(&id)?.parent {
+                Some(parent) => id = parent,
+                None => return Some(id),
+            }
+        }
+    }
+
+    /// Узел и все его предки видимы и не заблокированы.
+    #[must_use]
+    pub fn is_editable(&self, mut id: NodeId) -> bool {
+        loop {
+            let Some(node) = self.nodes.get(&id) else {
+                return false;
+            };
+            if !node.visible || node.locked {
+                return false;
+            }
+            match node.parent {
+                Some(parent) => id = parent,
+                None => return true,
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn brush(&self, id: BrushId) -> Option<&BrushDef> {
+        self.brushes.get(&id)
+    }
+
+    pub fn brushes(&self) -> impl Iterator<Item = (BrushId, &BrushDef)> {
+        self.brushes.iter().map(|(&id, b)| (id, b))
+    }
+
+    pub(crate) fn insert_brush(&mut self, brush: BrushDef) -> BrushId {
+        let id = BrushId::from_raw(self.next_id);
+        self.next_id += 1;
+        self.brushes.insert(id, brush);
+        self.touch();
+        id
+    }
+
+    pub(crate) fn restore_brush(&mut self, id: BrushId, brush: BrushDef) {
+        self.brushes.insert(id, brush);
+        self.touch();
+    }
+
+    pub(crate) fn take_brush(&mut self, id: BrushId) -> Result<BrushDef, DocumentError> {
+        let brush = self.brushes.remove(&id).ok_or(DocumentError::MissingBrush(id))?;
+        self.touch();
+        Ok(brush)
+    }
+
+    pub(crate) fn brush_mut(&mut self, id: BrushId) -> Result<&mut BrushDef, DocumentError> {
+        self.brushes.get_mut(&id).ok_or(DocumentError::MissingBrush(id))
     }
 
     /// Слои верхнего уровня снизу вверх.
@@ -215,8 +309,7 @@ impl Document {
     /// Проверка целостности дерева после загрузки файла.
     pub fn validate(&self) -> Result<(), DocumentError> {
         let mut reachable = 0usize;
-        let mut stack: Vec<(Option<NodeId>, NodeId)> =
-            self.root_layers.iter().map(|&id| (None, id)).collect();
+        let mut stack: Vec<(Option<NodeId>, NodeId)> = self.root_layers.iter().map(|&id| (None, id)).collect();
         while let Some((parent, id)) = stack.pop() {
             let node = self.nodes.get(&id).ok_or(DocumentError::MissingNode(id))?;
             if node.parent != parent {
@@ -225,19 +318,18 @@ impl Document {
             if parent.is_none() && !node.is_layer() {
                 return Err(DocumentError::NotAContainer(id));
             }
-            if id.raw() >= self.next_id {
+            if id.raw() >= self.next_id || self.brushes.keys().any(|b| b.raw() == id.raw()) {
                 return Err(DocumentError::BrokenLink(id));
             }
             reachable += 1;
             stack.extend(node.children().iter().map(|&c| (Some(id), c)));
         }
+        if let Some(b) = self.brushes.keys().find(|b| b.raw() >= self.next_id) {
+            return Err(DocumentError::MissingBrush(*b));
+        }
         if reachable != self.nodes.len() {
-            let orphan = self
-                .nodes
-                .keys()
-                .copied()
-                .find(|id| !self.is_reachable(*id))
-                .unwrap_or_else(|| NodeId::from_raw(0));
+            let orphan =
+                self.nodes.keys().copied().find(|id| !self.is_reachable(*id)).unwrap_or_else(|| NodeId::from_raw(0));
             return Err(DocumentError::Orphan(orphan));
         }
         Ok(())
@@ -254,7 +346,9 @@ impl Document {
 
     /// Обход фигур слоя в порядке отрисовки (снизу вверх), с учётом вложенности.
     pub fn visit_shapes(&self, root: NodeId, f: &mut impl FnMut(NodeId, &Node)) {
-        let Some(node) = self.nodes.get(&root) else { return };
+        let Some(node) = self.nodes.get(&root) else {
+            return;
+        };
         match node.kind {
             NodeKind::Shape { .. } => f(root, node),
             NodeKind::Layer { ref children } => {

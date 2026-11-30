@@ -1,4 +1,4 @@
-use crate::Rgba;
+use crate::{BrushId, Rgba};
 use serde::{Deserialize, Serialize};
 
 /// Краска. Градиенты и текстуры добавятся на этапе «Заливки и структура».
@@ -30,18 +30,21 @@ pub enum LineJoin {
     Bevel,
 }
 
-/// Простая обводка. Кисти по контуру появятся отдельным вариантом стиля.
+/// Обводка: простая или кистью по контуру (`brush`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StrokeStyle {
     pub paint: Paint,
     pub width: f64,
     pub cap: LineCap,
     pub join: LineJoin,
+    /// Кисть документа; `None` — простая обводка.
+    #[serde(default)]
+    pub brush: Option<BrushId>,
 }
 
 impl Default for StrokeStyle {
     fn default() -> Self {
-        Self { paint: Paint::Solid(Rgba::BLACK), width: 3.0, cap: LineCap::Round, join: LineJoin::Round }
+        Self { paint: Paint::Solid(Rgba::BLACK), width: 3.0, cap: LineCap::Round, join: LineJoin::Round, brush: None }
     }
 }
 

@@ -1,10 +1,10 @@
-use ukey_format::{self as format, Canvas, FORMAT_VERSION, Part, PartId, Project, Rig, Slot, Transform};
 use crate::slug::slug;
 use crate::{ExportError, ExportReport, Exporter, LayerRaster, rasterize_layer, write_atomic};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::Path;
 use ud_model::{BlendMode, Document, NodeId};
+use ukey_format::{self as format, Canvas, FORMAT_VERSION, Part, PartId, Project, Rig, Slot, Transform};
 
 /// Экспорт/обновление `.ukey`.
 #[derive(Debug, Clone)]
@@ -148,7 +148,12 @@ fn layer_key(sprite: &str, sprite_dir: &str) -> Option<u64> {
 }
 
 /// Вносит слои в проект. Возвращает пути спрайтов, которые больше не нужны.
-fn merge(project: &mut Project, layers: &[PreparedLayer<'_>], sprite_dir: &str, report: &mut ExportReport) -> Vec<String> {
+fn merge(
+    project: &mut Project,
+    layers: &[PreparedLayer<'_>],
+    sprite_dir: &str,
+    report: &mut ExportReport,
+) -> Vec<String> {
     let origin = project.canvas.origin;
     let mut stale = Vec::new();
     let mut next_z = project.rig.iter().map(|(_, p)| p.z + 1).max().unwrap_or(0);

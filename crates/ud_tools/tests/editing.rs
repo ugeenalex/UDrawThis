@@ -1,0 +1,218 @@
+//! Инструменты правки: выбор, узлы, заливка, B-сплайн.
+
+use kurbo::{Point, Rect, Vec2};
+use ud_model::command::AddNode;
+use ud_model::{
+    BezierNode, BezierPath, Document, Geometry, History, Node, NodeId, NodeType, Paint, Primitive, Rgba, Style,
+};
+use ud_tools::{
+    BSplineTool, FillTool, InputEvent, Modifiers, NodeTool, PointerEvent, SelectTool, Tool, ToolCtx, ToolKey,
+};
+
+/// Документ, история и выделение — как их держит приложение.
+struct Harness {
+    doc: Document,
+    history: History,
+    selection: Vec<NodeId>,
+    style: Style,
+}
+
+impl Harness {
+    fn new() -> Self {
+        Self { doc: Document::default(), history: History::default(), selection: Vec::new(), style: Style::default() }
+    }
+
+    fn add(&mut self, geometry: Geometry, style: Style) -> NodeId {
+        let layer = self.doc.layers()[0];
+        let cmd = AddNode::new("", Node::shape("f", geometry, style), Some(layer), None);
+        self.history.execute(&mut self.doc, Box::new(cmd)).unwrap();
+        *self.doc.children_of(Some(layer)).last().unwrap()
+    }
+
+    fn send(&mut self, tool: &mut dyn Tool, ev: InputEvent) {
+        let ctx = ToolCtx {
+            doc: &self.doc,
+            layer: self.doc.layers().first().copied(),
+            style: self.style,
+            zoom: 1.0,
+            smoothing: 0.5,
+            selection: &self.selection,
+        };
+        let out = tool.on_event(&ev, &ctx);
+        self.history.execute_all(&mut self.doc, out.commands, out.group).unwrap();
+        if let Some(sel) = out.select {
+            self.selection = sel;
+        }
+        if matches!(ev, InputEvent::Up(_)) {
+            self.history.seal();
+        }
+    }
+
+    fn drag(&mut self, tool: &mut dyn Tool, from: Point, to: Point, mods: Modifiers) {
+        self.send(tool, InputEvent::Down(at(from, mods)));
+        for i in 1..=4 {
+            let p = from.lerp(to, f64::from(i) / 4.0);
+            self.send(tool, InputEvent::Move { ev: at(p, mods), pressed: true });
+        }
+        self.send(tool, InputEvent::Up(at(to, mods)));
+    }
+
+    fn click(&mut self, tool: &mut dyn Tool, pos: Point, mods: Modifiers) {
+        self.send(tool, InputEvent::Down(at(pos, mods)));
+        self.send(tool, InputEvent::Up(at(pos, mods)));
+    }
+
+    fn geometry(&self, id: NodeId) -> Geometry {
+        self.doc.shape(id).unwrap().0.clone()
+    }
+}
+
+fn at(pos: Point, mods: Modifiers) -> PointerEvent {
+    PointerEvent { pos, pressure: 1.0, time: 0.0, mods }
+}
+
+const NONE: Modifiers = Modifiers { shift: false, alt: false, ctrl: false };
+
+fn filled() -> Style {
+    Style { fill: Some(Paint::Solid(Rgba::BLACK)), ..Style::default() }
+}
+
+fn rect(x: f64, y: f64) -> Geometry {
+    Geometry::Primitive(Primitive::Rect { rect: Rect::new(x, y, x + 20.0, y + 20.0), radius: 0.0 })
+}
+
+#[test]
+fn select_click_drag_moves_and_undoes_in_one_step() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), filled());
+    let mut tool = SelectTool::default();
+    h.drag(&mut tool, Point::new(10.0, 10.0), Point::new(40.0, 50.0), NONE);
+    assert_eq!(h.selection, vec![a]);
+    assert_eq!(h.geometry(a), rect(30.0, 40.0));
+    h.history.undo(&mut h.doc).unwrap();
+    assert_eq!(h.geometry(a), rect(0.0, 0.0));
+}
+
+#[test]
+fn select_marquee_and_shift_toggle() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), filled());
+    let b = h.add(rect(100.0, 0.0), filled());
+    let mut tool = SelectTool::default();
+    h.drag(&mut tool, Point::new(-5.0, -5.0), Point::new(200.0, 30.0), NONE);
+    assert_eq!(h.selection, vec![a, b]);
+    h.click(&mut tool, Point::new(110.0, 10.0), Modifiers { shift: true, ..NONE });
+    assert_eq!(h.selection, vec![a]);
+    h.click(&mut tool, Point::new(500.0, 500.0), NONE);
+    h.send(&mut tool, InputEvent::Key(ToolKey::Escape));
+    assert!(h.selection.is_empty());
+}
+
+#[test]
+fn select_delete_removes_selection() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), filled());
+    let mut tool = SelectTool::default();
+    h.click(&mut tool, Point::new(5.0, 5.0), NONE);
+    h.send(&mut tool, InputEvent::Key(ToolKey::Delete));
+    assert!(h.doc.node(a).is_none());
+    assert!(h.selection.is_empty());
+}
+
+#[test]
+fn stroke_only_shape_is_hit_near_outline_only() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), Style::default());
+    let mut tool = SelectTool::default();
+    h.click(&mut tool, Point::new(10.0, 10.0), NONE);
+    assert!(h.selection.is_empty(), "внутри незалитой фигуры пусто");
+    h.click(&mut tool, Point::new(10.0, 1.0), NONE);
+    assert_eq!(h.selection, vec![a]);
+}
+
+fn line_path() -> Geometry {
+    Geometry::Bezier(BezierPath {
+        nodes: vec![BezierNode::corner(Point::new(0.0, 0.0)), BezierNode::corner(Point::new(100.0, 0.0))],
+        closed: false,
+    })
+}
+
+#[test]
+fn node_tool_drags_node_and_converts_primitive() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), filled());
+    h.selection = vec![a];
+    let mut tool = NodeTool::default();
+    h.drag(&mut tool, Point::new(20.0, 20.0), Point::new(30.0, 25.0), NONE);
+    let Geometry::Bezier(path) = h.geometry(a) else { panic!("примитив стал контуром") };
+    assert!(path.nodes.iter().any(|n| n.pos == Point::new(30.0, 25.0)));
+    h.history.undo(&mut h.doc).unwrap();
+    assert_eq!(h.geometry(a), rect(0.0, 0.0), "одна отмена возвращает примитив");
+}
+
+#[test]
+fn node_tool_inserts_deletes_and_toggles() {
+    let mut h = Harness::new();
+    let a = h.add(line_path(), Style::default());
+    h.selection = vec![a];
+    let mut tool = NodeTool::default();
+    h.click(&mut tool, Point::new(50.0, 0.5), Modifiers { ctrl: true, ..NONE });
+    let Geometry::Bezier(path) = h.geometry(a) else { panic!() };
+    assert_eq!(path.nodes.len(), 3);
+    assert!((path.nodes[1].pos - Point::new(50.0, 0.0)).hypot() < 0.1);
+
+    h.click(&mut tool, Point::new(50.0, 0.0), Modifiers { alt: true, ..NONE });
+    let Geometry::Bezier(path) = h.geometry(a) else { panic!() };
+    assert_eq!(path.nodes[1].kind, NodeType::Smooth);
+    assert!(path.nodes[1].handle_out.x > 0.0);
+
+    h.send(&mut tool, InputEvent::Key(ToolKey::Delete));
+    let Geometry::Bezier(path) = h.geometry(a) else { panic!() };
+    assert_eq!(path.nodes.len(), 2);
+}
+
+#[test]
+fn smooth_handle_drag_keeps_opposite_collinear() {
+    let mut h = Harness::new();
+    let node = BezierNode::smooth(Point::new(50.0, 0.0), Vec2::new(10.0, 0.0));
+    let geom = Geometry::Bezier(BezierPath {
+        nodes: vec![BezierNode::corner(Point::ZERO), node, BezierNode::corner(Point::new(100.0, 0.0))],
+        closed: false,
+    });
+    let a = h.add(geom, Style::default());
+    h.selection = vec![a];
+    let mut tool = NodeTool::default();
+    h.click(&mut tool, Point::new(50.0, 0.0), NONE);
+    h.drag(&mut tool, Point::new(60.0, 0.0), Point::new(50.0, 10.0), NONE);
+    let Geometry::Bezier(path) = h.geometry(a) else { panic!() };
+    let n = path.nodes[1];
+    assert!((n.handle_out - Vec2::new(0.0, 10.0)).hypot() < 1e-9);
+    assert!((n.handle_in - Vec2::new(0.0, -10.0)).hypot() < 1e-9);
+}
+
+#[test]
+fn fill_tool_sets_fill_of_clicked_shape() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), Style::default());
+    let red = Paint::Solid(Rgba::new(1.0, 0.0, 0.0, 1.0));
+    h.style.fill = Some(red);
+    let mut tool = FillTool;
+    h.click(&mut tool, Point::new(10.0, 0.5), NONE);
+    assert_eq!(h.doc.shape(a).unwrap().1.fill, Some(red));
+    h.click(&mut tool, Point::new(10.0, 10.0), Modifiers { alt: true, ..NONE });
+    assert_eq!(h.doc.shape(a).unwrap().1.fill, None);
+}
+
+#[test]
+fn bspline_tool_builds_closed_spline() {
+    let mut h = Harness::new();
+    let mut tool = BSplineTool::default();
+    for p in [Point::new(0.0, 0.0), Point::new(50.0, 0.0), Point::new(25.0, 40.0), Point::new(0.5, 0.5)] {
+        h.click(&mut tool, p, NONE);
+    }
+    let layer = h.doc.layers()[0];
+    let id = h.doc.children_of(Some(layer))[0];
+    let Geometry::BSpline(spline) = h.geometry(id) else { panic!() };
+    assert!(spline.closed);
+    assert_eq!(spline.ctrl.len(), 3);
+}

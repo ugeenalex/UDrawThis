@@ -18,8 +18,13 @@ pub struct Node {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum NodeKind {
     /// Слой: экспортируется в UKeyAnimate отдельной частью.
-    Layer { children: Vec<NodeId> },
-    Shape { geometry: Geometry, style: Style },
+    Layer {
+        children: Vec<NodeId>,
+    },
+    Shape {
+        geometry: Geometry,
+        style: Style,
+    },
 }
 
 impl Node {

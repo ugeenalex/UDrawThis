@@ -27,13 +27,18 @@ pub enum ToolKey {
     Escape,
     /// Удалить последний узел.
     Backspace,
+    /// Удалить выделенное.
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InputEvent {
     Down(PointerEvent),
     /// `pressed` — основная кнопка зажата (иначе это наведение).
-    Move { ev: PointerEvent, pressed: bool },
+    Move {
+        ev: PointerEvent,
+        pressed: bool,
+    },
     Up(PointerEvent),
     Key(ToolKey),
 }

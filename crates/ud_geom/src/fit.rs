@@ -119,11 +119,8 @@ fn generate_bezier(pts: &[Point], u: &[f64], t1: Vec2, t2: Vec2) -> CubicBez {
     }
 
     let det = c00 * c11 - c01 * c01;
-    let (mut alpha_l, mut alpha_r) = if det.abs() > 1e-12 {
-        ((x0 * c11 - x1 * c01) / det, (c00 * x1 - c01 * x0) / det)
-    } else {
-        (0.0, 0.0)
-    };
+    let (mut alpha_l, mut alpha_r) =
+        if det.abs() > 1e-12 { ((x0 * c11 - x1 * c01) / det, (c00 * x1 - c01 * x0) / det) } else { (0.0, 0.0) };
 
     // Вырожденное решение — эвристика Вупа: треть длины хорды.
     let seg_len = first.distance(last);
@@ -172,12 +169,7 @@ mod tests {
     fn max_deviation(points: &[Point], curves: &[CubicBez]) -> f64 {
         points
             .iter()
-            .map(|&p| {
-                curves
-                    .iter()
-                    .map(|c| c.nearest(p, 1e-6).distance_sq.sqrt())
-                    .fold(f64::INFINITY, f64::min)
-            })
+            .map(|&p| curves.iter().map(|c| c.nearest(p, 1e-6).distance_sq.sqrt()).fold(f64::INFINITY, f64::min))
             .fold(0.0, f64::max)
     }
 

@@ -150,7 +150,10 @@ impl CanvasView {
                         }
                     } else if self.drawing || rect.contains(pos) {
                         let mods = ui.input(|i| i.modifiers);
-                        out.push(InputEvent::Move { ev: self.pointer_event(origin, pos, time, mods), pressed: self.drawing });
+                        out.push(InputEvent::Move {
+                            ev: self.pointer_event(origin, pos, time, mods),
+                            pressed: self.drawing,
+                        });
                     }
                     self.last_pointer = Some(pos);
                     self.cursor_doc = rect.contains(pos).then(|| self.view.screen_to_doc(origin, pos));
@@ -272,6 +275,20 @@ impl CanvasView {
                 painter.add(egui::Shape::line(points, Stroke::new(width, color)));
             }
         }
+        for outline in &overlay.outlines {
+            for line in polylines(outline, tolerance) {
+                let points: Vec<Pos2> = line.into_iter().map(to_screen).collect();
+                painter.add(egui::Shape::line(points, Stroke::new(1.5, ACCENT)));
+            }
+        }
+        for bounds in &overlay.boxes {
+            let r = Rect::from_two_pos(to_screen(bounds.origin()), to_screen(Point::new(bounds.x1, bounds.y1)));
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.6)), egui::StrokeKind::Outside);
+        }
+        if let Some(m) = overlay.marquee {
+            let r = Rect::from_two_pos(to_screen(m.origin()), to_screen(Point::new(m.x1, m.y1)));
+            painter.rect(r, 0.0, ACCENT.gamma_multiply(0.12), Stroke::new(1.0, ACCENT), egui::StrokeKind::Middle);
+        }
         for guide in &overlay.guides {
             for line in polylines(guide, tolerance) {
                 let points: Vec<Pos2> = line.into_iter().map(to_screen).collect();
@@ -283,6 +300,10 @@ impl CanvasView {
                 OverlayHandle::Handle { anchor, pos } => {
                     painter.line_segment([to_screen(anchor), to_screen(pos)], Stroke::new(1.0, ACCENT));
                     painter.circle(to_screen(pos), 3.5, Color32::WHITE, Stroke::new(1.0, ACCENT));
+                }
+                OverlayHandle::Control { pos, highlighted } => {
+                    let fill = if highlighted { ACCENT } else { Color32::WHITE };
+                    painter.circle(to_screen(pos), if highlighted { 5.5 } else { 4.5 }, fill, Stroke::new(1.0, ACCENT));
                 }
                 OverlayHandle::Node { pos, highlighted } => {
                     let fill = if highlighted { ACCENT } else { Color32::WHITE };

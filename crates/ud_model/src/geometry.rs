@@ -1,4 +1,4 @@
-use kurbo::{BezPath, CubicBez, Ellipse, Point, Rect, RoundedRect, Shape, Vec2};
+use kurbo::{BezPath, CubicBez, Ellipse, PathEl, Point, Rect, RoundedRect, Shape, Vec2};
 use serde::{Deserialize, Serialize};
 
 /// Тип узла контура: определяет, как ведут себя ручки при редактировании.
@@ -73,15 +73,72 @@ impl BezierPath {
             node.handle_in = c.p2 - c.p3;
             if let Some(next) = cubics.get(i + 1) {
                 node.handle_out = next.p1 - next.p0;
-                node.kind = if is_collinear(node.handle_in, node.handle_out) {
-                    NodeType::Smooth
-                } else {
-                    NodeType::Corner
-                };
+                node.kind =
+                    if is_collinear(node.handle_in, node.handle_out) { NodeType::Smooth } else { NodeType::Corner };
             }
             nodes.push(node);
         }
         Self { nodes, closed: false }
+    }
+
+    /// Редактируемый контур из готовой кривой (первый подпуть).
+    /// Квадратичные сегменты повышаются до кубических.
+    #[must_use]
+    pub fn from_bezpath(path: &BezPath) -> Self {
+        let mut out = Self::default();
+        let mut start = None;
+        for el in path.elements() {
+            match *el {
+                PathEl::MoveTo(p) => {
+                    if start.is_some() {
+                        break;
+                    }
+                    start = Some(p);
+                    out.nodes.push(BezierNode::corner(p));
+                }
+                PathEl::LineTo(p) => out.nodes.push(BezierNode::corner(p)),
+                PathEl::QuadTo(c, p) => {
+                    let from = out.nodes.last().map_or(p, |n| n.pos);
+                    let c1 = from + (c - from) * (2.0 / 3.0);
+                    let c2 = p + (c - p) * (2.0 / 3.0);
+                    out.push_curve(c1, c2, p);
+                }
+                PathEl::CurveTo(c1, c2, p) => out.push_curve(c1, c2, p),
+                PathEl::ClosePath => {
+                    out.closed = true;
+                    // Замыкающий узел совпадает с первым — сливаем их.
+                    if out.nodes.len() > 1
+                        && let (Some(first), Some(last)) = (out.nodes.first().copied(), out.nodes.last().copied())
+                        && first.pos.distance(last.pos) < 1e-6
+                    {
+                        out.nodes.pop();
+                        out.nodes[0].handle_in = last.handle_in;
+                    }
+                }
+            }
+        }
+        out.update_kinds();
+        out
+    }
+
+    fn push_curve(&mut self, c1: Point, c2: Point, p: Point) {
+        if let Some(last) = self.nodes.last_mut() {
+            last.handle_out = c1 - last.pos;
+        }
+        let mut node = BezierNode::corner(p);
+        node.handle_in = c2 - p;
+        self.nodes.push(node);
+    }
+
+    /// Узлы с противоположными ручками становятся гладкими.
+    fn update_kinds(&mut self) {
+        for node in &mut self.nodes {
+            node.kind = if is_collinear(node.handle_in, node.handle_out) { NodeType::Smooth } else { NodeType::Corner };
+        }
+    }
+
+    pub fn translate(&mut self, delta: Vec2) {
+        self.nodes.iter_mut().for_each(|n| n.pos += delta);
     }
 
     /// Кривая для рендера и хит-теста.
@@ -135,16 +192,32 @@ pub struct StrokeSample {
 /// Живой примитив: остаётся параметрическим, пока его не превратят в контур.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Primitive {
-    Ellipse { rect: Rect },
-    Rect { rect: Rect, radius: f64 },
+    Ellipse {
+        rect: Rect,
+    },
+    Rect {
+        rect: Rect,
+        radius: f64,
+    },
     /// Правильный многоугольник, вершина направлена вверх; треугольник — `sides = 3`.
-    Polygon { center: Point, radius: f64, sides: u8 },
+    Polygon {
+        center: Point,
+        radius: f64,
+        sides: u8,
+    },
 }
 
 /// Допуск аппроксимации эллипса и скруглений кривыми Безье.
 const PRIMITIVE_TOLERANCE: f64 = 0.01;
 
 impl Primitive {
+    pub fn translate(&mut self, delta: Vec2) {
+        match self {
+            Self::Ellipse { rect } | Self::Rect { rect, .. } => *rect = *rect + delta,
+            Self::Polygon { center, .. } => *center += delta,
+        }
+    }
+
     #[must_use]
     pub fn to_bezpath(&self) -> BezPath {
         match *self {
@@ -168,6 +241,70 @@ impl Primitive {
     }
 }
 
+/// Равномерный кубический B-сплайн по контрольным точкам.
+/// Открытый сплайн проходит через крайние точки (они повторяются трижды).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BSpline {
+    pub ctrl: Vec<Point>,
+    pub closed: bool,
+}
+
+impl BSpline {
+    /// Точки с учётом закрепления концов или замыкания.
+    fn padded(&self) -> Vec<Point> {
+        let n = self.ctrl.len();
+        if self.closed && n >= 3 {
+            let mut pts = self.ctrl.clone();
+            pts.extend_from_slice(&self.ctrl[..3]);
+            pts
+        } else {
+            let (first, last) = (self.ctrl[0], self.ctrl[n - 1]);
+            let mut pts = vec![first, first];
+            pts.extend_from_slice(&self.ctrl);
+            pts.extend([last, last]);
+            pts
+        }
+    }
+
+    /// Кусочно-кубическая Безье: каждый участок из четырёх соседних точек
+    /// переводится матрицей перехода B-сплайн → Безье.
+    #[must_use]
+    pub fn to_cubics(&self) -> Vec<CubicBez> {
+        if self.ctrl.len() < 2 {
+            return Vec::new();
+        }
+        let pts = self.padded();
+        pts.windows(4)
+            .map(|w| {
+                let [p0, p1, p2, p3] = [w[0].to_vec2(), w[1].to_vec2(), w[2].to_vec2(), w[3].to_vec2()];
+                CubicBez::new(
+                    ((p0 + p1 * 4.0 + p2) / 6.0).to_point(),
+                    ((p1 * 2.0 + p2) / 3.0).to_point(),
+                    ((p1 + p2 * 2.0) / 3.0).to_point(),
+                    ((p1 + p2 * 4.0 + p3) / 6.0).to_point(),
+                )
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn to_bezpath(&self) -> BezPath {
+        let mut path = BezPath::new();
+        let cubics = self.to_cubics();
+        let Some(first) = cubics.first() else {
+            return path;
+        };
+        path.move_to(first.p0);
+        for c in &cubics {
+            path.curve_to(c.p1, c.p2, c.p3);
+        }
+        if self.closed {
+            path.close_path();
+        }
+        path
+    }
+}
+
 /// Исходная, редактируемая геометрия фигуры.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Geometry {
@@ -179,6 +316,7 @@ pub enum Geometry {
         fitted: BezierPath,
     },
     Primitive(Primitive),
+    BSpline(BSpline),
 }
 
 impl Geometry {
@@ -188,6 +326,45 @@ impl Geometry {
         match self {
             Self::Bezier(path) | Self::Freehand { fitted: path, .. } => path.to_bezpath(),
             Self::Primitive(p) => p.to_bezpath(),
+            Self::BSpline(s) => s.to_bezpath(),
+        }
+    }
+
+    /// Сдвиг без потери вида геометрии.
+    pub fn translate(&mut self, delta: Vec2) {
+        match self {
+            Self::Bezier(path) => path.translate(delta),
+            Self::Freehand { samples, fitted, .. } => {
+                fitted.translate(delta);
+                samples.iter_mut().for_each(|s| s.pos += delta);
+            }
+            Self::Primitive(p) => p.translate(delta),
+            Self::BSpline(s) => s.ctrl.iter_mut().for_each(|p| *p += delta),
+        }
+    }
+
+    /// Можно ли править узлы напрямую. Остальные виды при правке узлов
+    /// превращаются в контур Безье ([`Self::to_editable`]).
+    #[must_use]
+    pub const fn is_node_editable(&self) -> bool {
+        matches!(self, Self::Bezier(_) | Self::BSpline(_))
+    }
+
+    /// Геометрия для редактора точек: B-сплайн и Безье как есть,
+    /// штрих карандаша и примитив — контуром Безье.
+    #[must_use]
+    pub fn to_editable(&self) -> Self {
+        match self {
+            Self::Bezier(_) | Self::BSpline(_) => self.clone(),
+            Self::Freehand { fitted, .. } => Self::Bezier(fitted.clone()),
+            Self::Primitive(p) => {
+                // kurbo не всегда закрывает путь эллипса — примитив замкнут по определению.
+                let mut path = p.to_bezpath();
+                if !matches!(path.elements().last(), Some(PathEl::ClosePath)) {
+                    path.close_path();
+                }
+                Self::Bezier(BezierPath::from_bezpath(&path))
+            }
         }
     }
 }
@@ -216,6 +393,38 @@ mod tests {
         assert_eq!(path.nodes[1].kind, NodeType::Smooth);
         let segs: Vec<_> = path.to_bezpath().segments().collect();
         assert_eq!(segs.len(), 2);
+    }
+
+    #[test]
+    fn bspline_open_interpolates_ends_and_is_continuous() {
+        let s = BSpline {
+            ctrl: vec![Point::new(0.0, 0.0), Point::new(10.0, 20.0), Point::new(30.0, 20.0), Point::new(40.0, 0.0)],
+            closed: false,
+        };
+        let cubics = s.to_cubics();
+        assert_eq!(cubics.first().unwrap().p0, Point::new(0.0, 0.0));
+        assert!((cubics.last().unwrap().p3 - Point::new(40.0, 0.0)).hypot() < 1e-9);
+        assert!(cubics.windows(2).all(|w| (w[0].p3 - w[1].p0).hypot() < 1e-9));
+    }
+
+    #[test]
+    fn bspline_closed_has_one_segment_per_point() {
+        let s = BSpline { ctrl: vec![Point::ZERO, Point::new(10.0, 0.0), Point::new(5.0, 10.0)], closed: true };
+        let c = s.to_cubics();
+        assert_eq!(c.len(), 3);
+        assert!((c[0].p0 - c[2].p3).hypot() < 1e-9);
+    }
+
+    #[test]
+    fn bezpath_roundtrip_through_editable_path() {
+        let ellipse = Primitive::Ellipse { rect: Rect::new(0.0, 0.0, 20.0, 10.0) };
+        let Geometry::Bezier(editable) = Geometry::Primitive(ellipse).to_editable() else { panic!() };
+        assert!(editable.closed);
+        assert_eq!(editable.nodes.len(), 4);
+        assert!(editable.nodes.iter().all(|n| n.kind == NodeType::Smooth));
+        let a = ellipse.to_bezpath().bounding_box();
+        let b = editable.to_bezpath().bounding_box();
+        assert!((a.x0 - b.x0).abs() < 1e-6 && (a.y1 - b.y1).abs() < 1e-6);
     }
 
     #[test]

@@ -5,14 +5,23 @@
 //! бэкенды умеют только заливать пути.
 
 use kurbo::{Affine, BezPath, Rect, Shape};
-use ud_model::{BlendMode, Document, FillRule, LineCap, LineJoin, NodeId, NodeKind, Paint, Rgba, Style};
+use ud_model::{
+    BlendMode, BrushKind, Document, FillRule, LineCap, LineJoin, NodeId, NodeKind, Paint, Rgba, StrokeStyle, Style,
+};
 
 /// Операция отрисовки, независимая от бэкенда.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawOp {
     /// Начать изолированный слой; закрывается [`DrawOp::PopLayer`].
-    PushLayer { blend: BlendMode, opacity: f32 },
-    Fill { path: BezPath, rule: FillRule, color: Rgba },
+    PushLayer {
+        blend: BlendMode,
+        opacity: f32,
+    },
+    Fill {
+        path: BezPath,
+        rule: FillRule,
+        color: Rgba,
+    },
     PopLayer,
 }
 
@@ -87,13 +96,15 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
         }
         NodeKind::Shape { geometry, style } => {
             let path = geometry.to_bezpath();
-            push_shape(&path, style, opacity, ops);
+            // Удалённая кисть не ломает фигуру: рисуется простая обводка.
+            let brush = style.stroke.and_then(|s| s.brush).and_then(|id| doc.brush(id)).map(|b| &b.kind);
+            push_shape(&path, style, brush, opacity, ops);
         }
     }
 }
 
-/// Операции для одной фигуры: заливка, затем обводка.
-pub fn push_shape(path: &BezPath, style: &Style, opacity: f32, ops: &mut Vec<DrawOp>) {
+/// Операции для одной фигуры: заливка, затем обводка (простая или кистью).
+pub fn push_shape(path: &BezPath, style: &Style, brush: Option<&BrushKind>, opacity: f32, ops: &mut Vec<DrawOp>) {
     if let Some(Paint::Solid(color)) = style.fill {
         ops.push(DrawOp::Fill { path: path.clone(), rule: style.fill_rule, color: color.with_alpha_factor(opacity) });
     }
@@ -101,17 +112,24 @@ pub fn push_shape(path: &BezPath, style: &Style, opacity: f32, ops: &mut Vec<Dra
         && stroke.width > 0.0
     {
         let Paint::Solid(color) = stroke.paint;
-        let outline = kurbo::stroke(
-            path.iter(),
-            &kurbo::Stroke::new(stroke.width)
-                .with_join(map_join(stroke.join))
-                .with_start_cap(map_cap(stroke.cap))
-                .with_end_cap(map_cap(stroke.cap)),
-            &kurbo::StrokeOpts::default(),
-            STROKE_TOLERANCE,
+        let outline = brush.map_or_else(
+            || stroke_outline(path, stroke),
+            |kind| ud_brush::outline(path, stroke.width, kind, STROKE_TOLERANCE),
         );
         ops.push(DrawOp::Fill { path: outline, rule: FillRule::NonZero, color: color.with_alpha_factor(opacity) });
     }
+}
+
+fn stroke_outline(path: &BezPath, stroke: StrokeStyle) -> BezPath {
+    kurbo::stroke(
+        path.iter(),
+        &kurbo::Stroke::new(stroke.width)
+            .with_join(map_join(stroke.join))
+            .with_start_cap(map_cap(stroke.cap))
+            .with_end_cap(map_cap(stroke.cap)),
+        &kurbo::StrokeOpts::default(),
+        STROKE_TOLERANCE,
+    )
 }
 
 const fn map_cap(cap: LineCap) -> kurbo::Cap {
@@ -155,7 +173,10 @@ mod tests {
             closed: false,
         });
         History::default()
-            .execute(&mut doc, Box::new(AddNode::new("", Node::shape("линия", geom, Style::default()), Some(layer), None)))
+            .execute(
+                &mut doc,
+                Box::new(AddNode::new("", Node::shape("линия", geom, Style::default()), Some(layer), None)),
+            )
             .unwrap();
         doc
     }

@@ -121,7 +121,7 @@ impl Tool for PenTool {
                 self.cancel();
                 ToolOutput::default()
             }
-            InputEvent::Key(ToolKey::Backspace) => {
+            InputEvent::Key(ToolKey::Backspace | ToolKey::Delete) => {
                 if let Some(draft) = &mut self.draft {
                     draft.path.nodes.pop();
                     if draft.path.nodes.is_empty() {

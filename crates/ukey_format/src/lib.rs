@@ -78,10 +78,7 @@ pub struct Rig {
 impl Rig {
     #[must_use]
     pub fn get(&self, id: PartId) -> Option<&Part> {
-        self.parts
-            .get(id.idx as usize)
-            .filter(|slot| slot.version == id.version)
-            .and_then(|slot| slot.value.as_ref())
+        self.parts.get(id.idx as usize).filter(|slot| slot.version == id.version).and_then(|slot| slot.value.as_ref())
     }
 
     /// Занимает свободный слот (версия +1) или дописывает новый с версией 1.

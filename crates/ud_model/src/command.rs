@@ -1,16 +1,26 @@
 //! Команды — единственный способ изменить документ.
 
-use crate::{Canvas, Document, DocumentError, Node, NodeId, NodeProps, RemovedSubtree};
+use crate::{
+    BrushDef, BrushId, Canvas, Document, DocumentError, Geometry, Node, NodeId, NodeProps, RemovedSubtree, Style,
+};
+use kurbo::Vec2;
+use std::any::Any;
 use std::fmt::Debug;
 
 pub type CommandError = DocumentError;
 
 /// Обратимое изменение документа.
-pub trait Command: Debug + Send {
+pub trait Command: Debug + Send + Any {
     /// Подпись для меню «Отменить …».
     fn label(&self) -> &str;
     fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError>;
     fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError>;
+    /// Поглотить следующую, уже применённую команду того же жеста
+    /// (перетаскивание), чтобы история не росла на каждое движение мыши.
+    /// `true` — `next` больше не нужна.
+    fn absorb(&mut self, _next: &dyn Command) -> bool {
+        false
+    }
 }
 
 #[derive(Debug)]
@@ -207,5 +217,254 @@ impl Command for SetCanvas {
     fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
         self.swap(doc);
         Ok(())
+    }
+}
+
+/// Заменить геометрию фигуры. Применение и отмена — обмен значениями.
+#[derive(Debug)]
+pub struct SetGeometry {
+    id: NodeId,
+    geometry: Geometry,
+}
+
+impl SetGeometry {
+    #[must_use]
+    pub const fn new(id: NodeId, geometry: Geometry) -> Self {
+        Self { id, geometry }
+    }
+
+    fn swap(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        std::mem::swap(doc.shape_mut(self.id)?.0, &mut self.geometry);
+        doc.touch();
+        Ok(())
+    }
+}
+
+impl Command for SetGeometry {
+    fn label(&self) -> &str {
+        "правка узлов"
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+
+    /// Первая команда жеста хранит исходную геометрию — её и достаточно.
+    fn absorb(&mut self, next: &dyn Command) -> bool {
+        (next as &dyn Any).downcast_ref::<Self>().is_some_and(|n| n.id == self.id)
+    }
+}
+
+/// Заменить стиль фигуры.
+#[derive(Debug)]
+pub struct SetStyle {
+    id: NodeId,
+    style: Style,
+}
+
+impl SetStyle {
+    #[must_use]
+    pub const fn new(id: NodeId, style: Style) -> Self {
+        Self { id, style }
+    }
+
+    fn swap(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        std::mem::swap(doc.shape_mut(self.id)?.1, &mut self.style);
+        doc.touch();
+        Ok(())
+    }
+}
+
+impl Command for SetStyle {
+    fn label(&self) -> &str {
+        "стиль"
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+}
+
+/// Сдвинуть фигуры (для слоя — все фигуры внутри).
+#[derive(Debug)]
+pub struct TranslateNodes {
+    ids: Vec<NodeId>,
+    delta: Vec2,
+}
+
+impl TranslateNodes {
+    #[must_use]
+    pub fn new(ids: Vec<NodeId>, delta: Vec2) -> Self {
+        Self { ids, delta }
+    }
+
+    fn shift(&self, doc: &mut Document, delta: Vec2) -> Result<(), CommandError> {
+        let mut shapes: Vec<NodeId> = self.ids.iter().flat_map(|&id| doc.shapes_in(id)).collect();
+        // Слой и фигура внутри него могут быть выделены вместе — двигаем один раз.
+        shapes.sort_unstable();
+        shapes.dedup();
+        for id in shapes {
+            doc.shape_mut(id)?.0.translate(delta);
+        }
+        doc.touch();
+        Ok(())
+    }
+}
+
+impl Command for TranslateNodes {
+    fn label(&self) -> &str {
+        "перемещение"
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.shift(doc, self.delta)
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.shift(doc, -self.delta)
+    }
+
+    fn absorb(&mut self, next: &dyn Command) -> bool {
+        let Some(n) = (next as &dyn Any).downcast_ref::<Self>() else {
+            return false;
+        };
+        if n.ids != self.ids {
+            return false;
+        }
+        self.delta += n.delta;
+        true
+    }
+}
+
+#[derive(Debug)]
+enum BrushSlot {
+    Pending(BrushDef),
+    Present(BrushId),
+    Absent(BrushId, BrushDef),
+    Empty,
+}
+
+/// Добавить кисть в документ.
+#[derive(Debug)]
+pub struct AddBrush {
+    slot: BrushSlot,
+}
+
+impl AddBrush {
+    #[must_use]
+    pub const fn new(brush: BrushDef) -> Self {
+        Self { slot: BrushSlot::Pending(brush) }
+    }
+
+    /// Ключ созданной кисти (после первого `apply`).
+    #[must_use]
+    pub const fn created(&self) -> Option<BrushId> {
+        match self.slot {
+            BrushSlot::Present(id) | BrushSlot::Absent(id, _) => Some(id),
+            BrushSlot::Pending(_) | BrushSlot::Empty => None,
+        }
+    }
+}
+
+impl Command for AddBrush {
+    fn label(&self) -> &str {
+        "новая кисть"
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.slot = match std::mem::replace(&mut self.slot, BrushSlot::Empty) {
+            BrushSlot::Pending(def) => BrushSlot::Present(doc.insert_brush(def)),
+            BrushSlot::Absent(id, def) => {
+                doc.restore_brush(id, def);
+                BrushSlot::Present(id)
+            }
+            other => other,
+        };
+        Ok(())
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        if let BrushSlot::Present(id) = self.slot {
+            self.slot = BrushSlot::Absent(id, doc.take_brush(id)?);
+        }
+        Ok(())
+    }
+}
+
+/// Удалить кисть. Фигуры с ней рисуются простой обводкой, пока кисть не вернут.
+#[derive(Debug)]
+pub struct RemoveBrush {
+    id: BrushId,
+    removed: Option<BrushDef>,
+}
+
+impl RemoveBrush {
+    #[must_use]
+    pub const fn new(id: BrushId) -> Self {
+        Self { id, removed: None }
+    }
+}
+
+impl Command for RemoveBrush {
+    fn label(&self) -> &str {
+        "удаление кисти"
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.removed = Some(doc.take_brush(self.id)?);
+        Ok(())
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        if let Some(def) = self.removed.take() {
+            doc.restore_brush(self.id, def);
+        }
+        Ok(())
+    }
+}
+
+/// Изменить параметры кисти.
+#[derive(Debug)]
+pub struct SetBrush {
+    id: BrushId,
+    def: BrushDef,
+}
+
+impl SetBrush {
+    #[must_use]
+    pub const fn new(id: BrushId, def: BrushDef) -> Self {
+        Self { id, def }
+    }
+
+    fn swap(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        std::mem::swap(doc.brush_mut(self.id)?, &mut self.def);
+        doc.touch();
+        Ok(())
+    }
+}
+
+impl Command for SetBrush {
+    fn label(&self) -> &str {
+        "параметры кисти"
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+
+    fn absorb(&mut self, next: &dyn Command) -> bool {
+        (next as &dyn Any).downcast_ref::<Self>().is_some_and(|n| n.id == self.id)
     }
 }

@@ -35,7 +35,7 @@ impl UDrawApp {
             PendingAction::New => {
                 self.doc = DocState::default();
                 self.active_layer = None;
-                self.ensure_active_layer();
+                self.reset_document_refs();
                 self.canvas.fit_requested = true;
                 self.info("Новый документ");
             }
@@ -53,7 +53,7 @@ impl UDrawApp {
             Ok(doc) => {
                 self.doc = DocState::opened(doc, path.to_owned());
                 self.active_layer = None;
-                self.ensure_active_layer();
+                self.reset_document_refs();
                 self.canvas.fit_requested = true;
                 self.info(format!("Открыт {}", path.display()));
             }

@@ -63,11 +63,9 @@ impl ShapeTool {
         Some(match self.kind {
             ShapeKind::Rectangle => Primitive::Rect { rect, radius: 0.0 },
             ShapeKind::Ellipse => Primitive::Ellipse { rect },
-            ShapeKind::Triangle => Primitive::Polygon {
-                center: rect.center(),
-                radius: rect.width().min(rect.height()) / 2.0,
-                sides: 3,
-            },
+            ShapeKind::Triangle => {
+                Primitive::Polygon { center: rect.center(), radius: rect.width().min(rect.height()) / 2.0, sides: 3 }
+            }
         })
     }
 

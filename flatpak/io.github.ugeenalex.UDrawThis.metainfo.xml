@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.2.0" date="2026-11-30">
+      <description>
+        <p>Selection and moving, node editor, fill tool, B-spline curves, brushes with an editor, Tabler icons.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-11-30">
       <description>
         <p>First test build: canvas, pencil, Bezier, layers, .udt files, export to .ukey and PNG.</p>
