@@ -54,7 +54,7 @@ impl ExportReport {
             text += &format!(", частей новых: {}, обновлённых: {}", self.created, self.updated);
         }
         for w in &self.warnings {
-            text += &format!(". ⚠ {w}");
+            text += &format!(". {w}");
         }
         text
     }

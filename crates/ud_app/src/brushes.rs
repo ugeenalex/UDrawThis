@@ -1,119 +1,162 @@
-//! Вкладка «Кисти»: список кистей документа, редактор параметров и превью мазка.
-//! Изменения — командами; протяжка ползунка складывается в один шаг отмены.
+//! Секция «Кисти» в панели «Свойства», как палитра кистей в Illustrator:
+//! список с миниатюрами мазка; клик по кисти применяет её к выделенным фигурам
+//! и делает кистью новых обводок. Ниже — параметры выбранной кисти.
 
 use crate::app::UDrawApp;
+use crate::i18n::{tf, tr};
 use crate::icons;
-use eframe::egui::{self, RichText, TextureHandle, TextureOptions};
+use crate::theme::{self, Palette};
+use crate::widgets;
+use eframe::egui::{self, Color32, TextureHandle, TextureOptions, Vec2};
 use kurbo::{Affine, BezPath};
-use ud_model::command::{AddBrush, RemoveBrush, SetBrush};
-use ud_model::{BrushDef, BrushKind, Command, GroupKey, Paint, Rgba, Style};
+use std::collections::HashMap;
+use ud_model::command::{AddBrush, RemoveBrush, SetBrush, SetStyle};
+use ud_model::{BrushDef, BrushId, BrushKind, Command, Paint, Rgba, StrokeStyle, Style};
 use ud_render_cpu::render_to_pixmap;
 use ud_scene::push_shape;
 
-/// Размер превью в точках интерфейса.
-const PREVIEW_SIZE: egui::Vec2 = egui::vec2(240.0, 90.0);
+/// Миниатюра в строке списка и большое превью, в точках интерфейса.
+const THUMB: Vec2 = Vec2::new(96.0, 24.0);
+const PREVIEW: Vec2 = Vec2::new(240.0, 72.0);
+const THUMB_WIDTH: f64 = 7.0;
 
+/// Что нарисовано в текстуре: при любом отличии текстура пересоздаётся.
 #[derive(Clone, Debug, PartialEq)]
 struct PreviewKey {
-    kind: BrushKind,
+    kind: Option<BrushKind>,
     width: f64,
-    color: [f32; 4],
+    color: Color32,
+    size: Vec2,
     ppp: f32,
 }
 
+/// Кэш миниатюр. `TextureHandle` освобождает текстуру при замене или удалении
+/// записи, поэтому перерисовка не копит текстуры.
 #[derive(Default)]
 pub struct BrushesPanel {
-    /// Ключ жеста правки параметров (пока тянут ползунок или печатают имя).
-    edit_group: Option<GroupKey>,
-    /// Текстура освобождается при замене `TextureHandle` — утечки при перерисовке нет.
+    thumbs: HashMap<Option<BrushId>, (PreviewKey, TextureHandle)>,
     preview: Option<(PreviewKey, TextureHandle)>,
 }
 
 impl std::fmt::Debug for BrushesPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BrushesPanel").field("edit_group", &self.edit_group).finish_non_exhaustive()
+        f.debug_struct("BrushesPanel").field("thumbs", &self.thumbs.len()).finish_non_exhaustive()
     }
 }
 
-pub fn panel(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    let mut commands: Vec<Box<dyn Command>> = Vec::new();
-    let mut grouped: Option<Box<dyn Command>> = None;
-    let mut added = false;
+/// Кисть выделения (если у всех выделенных фигур одна) или кисть новых обводок.
+fn current_brush(app: &UDrawApp) -> Option<BrushId> {
     let doc = &app.doc.doc;
-    let current = app.settings.brush.filter(|&id| doc.brush(id).is_some());
+    let mut brushes = app.selection.iter().filter_map(|&id| doc.shape(id)).map(|(_, s)| s.stroke.and_then(|s| s.brush));
+    match brushes.next() {
+        Some(first) if brushes.all(|b| b == first) => first,
+        Some(_) => None,
+        None => app.settings.brush.filter(|&id| doc.brush(id).is_some()),
+    }
+}
 
-    ui.horizontal(|ui| {
-        let add = |ui: &mut egui::Ui, text: &str| {
-            ui.add(egui::Button::image_and_text(icons::image(ui, icons::PLUS, 14.0), text)).clicked()
-        };
-        if add(ui, "Профиль") {
-            commands
-                .push(Box::new(AddBrush::new(BrushDef {
-                    name: "Профиль".into(), kind: BrushKind::default_profile()
-                })));
-            added = true;
-        }
-        if add(ui, "Перо") {
-            let def = BrushDef { name: "Перо".into(), kind: BrushKind::default_calligraphic() };
-            commands.push(Box::new(AddBrush::new(def)));
-            added = true;
-        }
+pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    let mut commands: Vec<Box<dyn Command>> = Vec::new();
+    let mut added = false;
+    let mut chosen: Option<Option<BrushId>> = None;
+    let current = current_brush(app);
+    let doc = &app.doc.doc;
+    let p = theme::palette(ui.ctx());
+
+    let buttons = |ui: &mut egui::Ui| {
         if let Some(id) = current
             && let Some(def) = doc.brush(id)
         {
-            if icons::button(ui, icons::COPY, false, "Дублировать").clicked() {
-                let copy = BrushDef { name: format!("{} копия", def.name), kind: def.kind.clone() };
-                commands.push(Box::new(AddBrush::new(copy)));
-                added = true;
-            }
-            if icons::button(ui, icons::TRASH, false, "Удалить кисть (фигуры с ней получат простую обводку)").clicked()
+            if widgets::icon_button(ui, icons::TRASH, true, tr("Удалить кисть (фигуры с ней получат простую обводку)"))
+                .clicked()
             {
                 commands.push(Box::new(RemoveBrush::new(id)));
             }
+            if widgets::icon_button(ui, icons::COPY, true, tr("Дублировать кисть")).clicked() {
+                let copy = BrushDef { name: tf("{} копия", &[&def.name]), kind: def.kind.clone() };
+                commands.push(Box::new(AddBrush::new(copy)));
+                added = true;
+            }
+        }
+        if widgets::icon_button(ui, icons::FEATHER, true, tr("Новая каллиграфическая кисть")).clicked()
+        {
+            let def = BrushDef { name: tr("Перо").to_owned(), kind: BrushKind::default_calligraphic() };
+            commands.push(Box::new(AddBrush::new(def)));
+            added = true;
+        }
+        if widgets::icon_button(ui, icons::PLUS, true, tr("Новая профильная кисть")).clicked() {
+            let def = BrushDef { name: tr("Профиль").to_owned(), kind: BrushKind::default_profile() };
+            commands.push(Box::new(AddBrush::new(def)));
+            added = true;
+        }
+    };
+
+    let width = app.settings.stroke_width;
+    let panel = &mut app.brushes_panel;
+    let mut edited: Option<(BrushId, BrushDef)> = None;
+    widgets::section(ui, "brushes", tr("Кисти"), buttons, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let entries: Vec<(Option<BrushId>, String, Option<BrushKind>)> =
+            std::iter::once((None, tr("Простая обводка").to_owned(), None))
+                .chain(doc.brushes().map(|(id, b)| (Some(id), b.name.clone(), Some(b.kind.clone()))))
+                .collect();
+        for (id, name, kind) in entries {
+            let (rect, response) = widgets::list_row(ui);
+            let selected = current == id;
+            widgets::paint_list_row(
+                ui,
+                rect,
+                response.hovered(),
+                selected,
+                if selected { p.accent } else { p.separator },
+            );
+            let thumb = panel.thumb(ui.ctx(), id, kind.as_ref(), p);
+            let thumb_rect = egui::Rect::from_min_size(rect.left_center() + Vec2::new(12.0, -THUMB.y / 2.0), THUMB);
+            egui::Image::new((thumb.id(), THUMB)).paint_at(ui, thumb_rect);
+            ui.painter().text(
+                rect.left_center() + Vec2::new(12.0 + THUMB.x + 10.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                &name,
+                egui::FontId::proportional(theme::TEXT_SIZE),
+                p.text,
+            );
+            let action = if app.selection.is_empty() {
+                tr("Кисть новых обводок")
+            } else {
+                tr("Применить к выделенному")
+            };
+            let tip = kind.as_ref().map_or_else(|| action.to_owned(), |k| format!("{}. {action}", tr(k.label())));
+            if response.on_hover_text(tip).clicked() {
+                chosen = Some(id);
+            }
+        }
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.add_space(8.0);
+
+        if let Some(id) = current
+            && let Some(def) = doc.brush(id)
+        {
+            let mut edit = def.clone();
+            egui::Frame::new().fill(p.faint).corner_radius(6).inner_margin(8).show(ui, |ui| {
+                brush_editor(ui, &mut edit);
+                let texture = panel.big_preview(ui.ctx(), &edit.kind, width, p);
+                ui.add(egui::Image::new((texture.id(), PREVIEW)));
+            });
+            if edit != *def {
+                edited = Some((id, edit));
+            }
+        } else {
+            widgets::hint(ui, tr("Выберите кисть, чтобы настроить её. Ширина мазка — «Толщина» обводки."));
         }
     });
-    ui.add_space(4.0);
 
-    let mut chosen = current;
-    if ui.add(egui::Button::selectable(current.is_none(), "Простая обводка")).clicked() {
-        chosen = None;
+    if let Some(brush) = chosen {
+        app.settings.brush = brush;
+        let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
+        commands.extend(apply_brush(app, brush, template));
     }
-    for (id, def) in doc.brushes() {
-        let label = egui::Button::selectable(current == Some(id), format!("{}  ", def.name))
-            .right_text(RichText::new(def.kind.label()).weak().small())
-            .min_size(egui::vec2(ui.available_width(), 0.0));
-        if ui.add(label).on_hover_text("Рисовать этой кистью и редактировать её").clicked()
-        {
-            chosen = Some(id);
-        }
-    }
-
-    if let Some(id) = current
-        && let Some(def) = doc.brush(id)
-    {
-        ui.separator();
-        let mut edited = def.clone();
-        brush_editor(ui, &mut edited);
-        preview(&mut app.brushes_panel, ui, &edited.kind, app.settings.stroke_width, app.settings.stroke_color);
-        if edited != *def {
-            grouped = Some(Box::new(SetBrush::new(id, edited)));
-        }
-    } else {
-        ui.label(RichText::new("Выберите кисть, чтобы рисовать ей и настроить её.").small().weak());
-    }
-    ui.label(
-        RichText::new("Ширина мазка — «Толщина» во вкладке «Инструмент». Кисть хранится в документе.").small().weak(),
-    );
-
-    app.settings.brush = chosen;
-    let panel = &mut app.brushes_panel;
-    if let Some(cmd) = grouped {
-        let group = *panel.edit_group.get_or_insert_with(ud_tools::next_group);
-        app.execute_all(vec![cmd], Some(group));
-    }
-    let editing = ui.input(|i| i.pointer.any_down()) || ui.memory(|m| m.focused().is_some());
-    if !editing && app.brushes_panel.edit_group.take().is_some() {
-        app.doc.history.seal();
+    if let Some((id, def)) = edited {
+        app.execute_ui_edit(vec![Box::new(SetBrush::new(id, def))]);
     }
     if !commands.is_empty() {
         app.execute_all(commands, None);
@@ -124,76 +167,119 @@ pub fn panel(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
 }
 
+/// Команды, задающие кисть выделенным фигурам; фигура без обводки её получает.
+fn apply_brush(app: &UDrawApp, brush: Option<BrushId>, template: StrokeStyle) -> Vec<Box<dyn Command>> {
+    let doc = &app.doc.doc;
+    app.selection
+        .iter()
+        .filter(|&&id| doc.is_editable(id))
+        .filter_map(|&id| {
+            let mut style = *doc.shape(id)?.1;
+            let stroke = style.stroke.get_or_insert(template);
+            if stroke.brush == brush {
+                return None;
+            }
+            stroke.brush = brush;
+            Some(Box::new(SetStyle::new(id, style)) as Box<dyn Command>)
+        })
+        .collect()
+}
+
+fn percent(v: &mut f32, max: f32) -> egui::Slider<'_> {
+    egui::Slider::new(v, 0.0..=max).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
+}
+
 fn brush_editor(ui: &mut egui::Ui, def: &mut BrushDef) {
-    egui::Grid::new("brush-editor").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-        ui.label("Имя");
+    widgets::prop_row(ui, tr("Имя"), |ui| {
         ui.add(egui::TextEdit::singleline(&mut def.name).desired_width(f32::INFINITY));
-        ui.end_row();
-        match &mut def.kind {
-            BrushKind::Profile { taper_start, taper_end, taper_min } => {
-                ui.label("Сужение в начале");
-                ui.add(egui::Slider::new(taper_start, 0.0..=0.5).custom_formatter(percent));
-                ui.end_row();
-                ui.label("Сужение в конце");
-                ui.add(egui::Slider::new(taper_end, 0.0..=0.5).custom_formatter(percent));
-                ui.end_row();
-                ui.label("Ширина на концах");
-                ui.add(egui::Slider::new(taper_min, 0.0..=1.0).custom_formatter(percent));
-                ui.end_row();
-            }
-            BrushKind::Calligraphic { angle, roundness } => {
-                ui.label("Угол пера");
-                ui.add(egui::Slider::new(angle, -90.0..=90.0).suffix("°"));
-                ui.end_row();
-                ui.label("Округлость");
-                ui.add(egui::Slider::new(roundness, 0.05..=1.0).custom_formatter(percent));
-                ui.end_row();
-            }
-        }
     });
+
+    match &mut def.kind {
+        BrushKind::Profile { taper_start, taper_end, taper_min } => {
+            widgets::prop_row(ui, tr("Сужение в начале"), |ui| ui.add(percent(taper_start, 0.5)));
+            widgets::prop_row(ui, tr("Сужение в конце"), |ui| ui.add(percent(taper_end, 0.5)));
+            widgets::prop_row(ui, tr("Ширина на концах"), |ui| ui.add(percent(taper_min, 1.0)));
+        }
+        BrushKind::Calligraphic { angle, roundness } => {
+            widgets::prop_row(ui, tr("Угол пера"), |ui| {
+                ui.add(egui::Slider::new(angle, -90.0..=90.0).suffix(" °"))
+            });
+            widgets::prop_row(ui, tr("Округлость"), |ui| {
+                ui.add(egui::Slider::new(roundness, 0.05..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)))
+            });
+        }
+    }
 }
 
-fn percent(v: f64, _: std::ops::RangeInclusive<usize>) -> String {
-    format!("{:.0}%", v * 100.0)
-}
-
-/// S-образный мазок для превью, в точках интерфейса.
-fn sample_stroke() -> BezPath {
-    let (w, h) = (f64::from(PREVIEW_SIZE.x), f64::from(PREVIEW_SIZE.y));
+/// S-образный мазок, вписанный в `size`.
+fn sample_stroke(size: Vec2) -> BezPath {
+    let (w, h) = (f64::from(size.x), f64::from(size.y));
     let mut path = BezPath::new();
-    path.move_to((w * 0.08, h * 0.7));
-    path.curve_to((w * 0.3, h * -0.1), (w * 0.5, h * 1.1), (w * 0.7, h * 0.4));
-    path.quad_to((w * 0.82, h * 0.1), (w * 0.92, h * 0.3));
+    path.move_to((w * 0.06, h * 0.68));
+    path.curve_to((w * 0.3, h * -0.1), (w * 0.5, h * 1.1), (w * 0.72, h * 0.4));
+    path.quad_to((w * 0.84, h * 0.12), (w * 0.94, h * 0.32));
     path
 }
 
-fn preview(panel: &mut BrushesPanel, ui: &mut egui::Ui, kind: &BrushKind, width: f64, color: [f32; 4]) {
-    let ppp = ui.ctx().pixels_per_point();
-    let key = PreviewKey { kind: kind.clone(), width, color, ppp };
-    if panel.preview.as_ref().is_none_or(|(k, _)| *k != key) {
-        let [r, g, b, a] = color;
-        let style = Style {
-            fill: None,
-            stroke: Some(ud_model::StrokeStyle {
-                paint: Paint::Solid(Rgba::new(r, g, b, a)),
-                width: width.min(f64::from(PREVIEW_SIZE.y) * 0.4),
-                ..ud_model::StrokeStyle::default()
-            }),
-            ..Style::default()
+impl BrushesPanel {
+    fn thumb(
+        &mut self,
+        ctx: &egui::Context,
+        id: Option<BrushId>,
+        kind: Option<&BrushKind>,
+        p: &Palette,
+    ) -> &TextureHandle {
+        // Миниатюра показывает форму кисти, поэтому ширина постоянная.
+        let key = PreviewKey {
+            kind: kind.cloned(),
+            width: THUMB_WIDTH,
+            color: p.text,
+            size: THUMB,
+            ppp: ctx.pixels_per_point(),
         };
-        let mut ops = Vec::new();
-        push_shape(&sample_stroke(), &style, Some(kind), 1.0, &mut ops);
-        // Размер превью — десятки-сотни пикселей, приведение безопасно.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let size = [(PREVIEW_SIZE.x * ppp).round() as u32, (PREVIEW_SIZE.y * ppp).round() as u32];
-        let Some(pixmap) = render_to_pixmap(&ops, size[0], size[1], Affine::scale(f64::from(ppp))) else { return };
-        let image = egui::ColorImage::from_rgba_premultiplied([size[0] as usize, size[1] as usize], pixmap.data());
-        let texture = ui.ctx().load_texture("brush-preview", image, TextureOptions::LINEAR);
-        panel.preview = Some((key, texture));
+        let entry = self.thumbs.entry(id);
+        let slot = entry.or_insert_with(|| (key.clone(), render(ctx, &key)));
+        if slot.0 != key {
+            *slot = (key.clone(), render(ctx, &key));
+        }
+        &slot.1
     }
-    if let Some((_, texture)) = &panel.preview {
-        egui::Frame::canvas(ui.style()).fill(egui::Color32::from_gray(235)).show(ui, |ui| {
-            ui.add(egui::Image::new((texture.id(), PREVIEW_SIZE)));
-        });
+
+    fn big_preview(&mut self, ctx: &egui::Context, kind: &BrushKind, width: f64, p: &Palette) -> &TextureHandle {
+        let key = PreviewKey {
+            kind: Some(kind.clone()),
+            width: width.min(f64::from(PREVIEW.y) * 0.4),
+            color: p.text,
+            size: PREVIEW,
+            ppp: ctx.pixels_per_point(),
+        };
+        if self.preview.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.preview = Some((key.clone(), render(ctx, &key)));
+        }
+        &self.preview.as_ref().expect("только что заполнено").1
     }
+}
+
+/// Рисует мазок на прозрачном фоне цветом текста темы.
+fn render(ctx: &egui::Context, key: &PreviewKey) -> TextureHandle {
+    let [r, g, b, a] = key.color.to_normalized_gamma_f32();
+    let style = Style {
+        fill: None,
+        stroke: Some(StrokeStyle {
+            paint: Paint::Solid(Rgba::new(r, g, b, a)),
+            width: key.width,
+            ..StrokeStyle::default()
+        }),
+        ..Style::default()
+    };
+    let mut ops = Vec::new();
+    push_shape(&sample_stroke(key.size), &style, key.kind.as_ref(), 1.0, &mut ops);
+    // Размеры превью — сотни пикселей, приведение безопасно.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let size = [(key.size.x * key.ppp).round() as u32, (key.size.y * key.ppp).round() as u32];
+    let image = render_to_pixmap(&ops, size[0], size[1], Affine::scale(f64::from(key.ppp))).map_or_else(
+        || egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]),
+        |pixmap| egui::ColorImage::from_rgba_premultiplied([size[0] as usize, size[1] as usize], pixmap.data()),
+    );
+    ctx.load_texture("brush-preview", image, TextureOptions::LINEAR)
 }

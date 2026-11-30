@@ -14,6 +14,9 @@ finish-args:
   # Экспорт пишет PNG-спрайты рядом с выбранным .ukey, а портал выбора файла
   # даёт доступ только к самому файлу, поэтому нужен доступ к домашней папке.
   - --filesystem=home
+  # Тема, язык и масштаб берутся из настроек UKeyAnimate (~/.config/ukeyanimate);
+  # `home` не открывает ~/.config, поэтому каталог разрешён отдельно, только чтение.
+  - --filesystem=xdg-config/ukeyanimate:ro
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:

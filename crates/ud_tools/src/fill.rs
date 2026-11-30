@@ -1,4 +1,4 @@
-use crate::hit::shape_at;
+use crate::hit::shape_at_interior;
 use crate::select::HIT_TOLERANCE_PX;
 use crate::{InputEvent, Overlay, Tool, ToolCtx, ToolOutput};
 use ud_model::FillRule;
@@ -11,7 +11,7 @@ pub struct FillTool;
 
 impl FillTool {
     fn apply(ctx: &ToolCtx<'_>, ev: &crate::PointerEvent) -> ToolOutput {
-        let Some(id) = shape_at(ctx.doc, ev.pos, ctx.screen_px(HIT_TOLERANCE_PX)) else {
+        let Some(id) = shape_at_interior(ctx.doc, ev.pos, ctx.screen_px(HIT_TOLERANCE_PX)) else {
             return ToolOutput::status("Под курсором нет фигуры");
         };
         let Some((_, current)) = ctx.doc.shape(id) else { return ToolOutput::default() };

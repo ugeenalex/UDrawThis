@@ -204,6 +204,24 @@ fn fill_tool_sets_fill_of_clicked_shape() {
 }
 
 #[test]
+fn fill_tool_fills_open_path_by_clicking_inside() {
+    let mut h = Harness::new();
+    let open = Geometry::Bezier(BezierPath {
+        nodes: vec![
+            BezierNode::corner(Point::new(0.0, 0.0)),
+            BezierNode::corner(Point::new(100.0, 0.0)),
+            BezierNode::corner(Point::new(100.0, 100.0)),
+        ],
+        closed: false,
+    });
+    let a = h.add(open, Style::default());
+    let red = Paint::Solid(Rgba::new(1.0, 0.0, 0.0, 1.0));
+    h.style.fill = Some(red);
+    h.click(&mut FillTool, Point::new(80.0, 30.0), NONE);
+    assert_eq!(h.doc.shape(a).unwrap().1.fill, Some(red), "клик внутри незамкнутого контура");
+}
+
+#[test]
 fn bspline_tool_builds_closed_spline() {
     let mut h = Harness::new();
     let mut tool = BSplineTool::default();

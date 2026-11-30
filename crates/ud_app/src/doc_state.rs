@@ -1,5 +1,6 @@
+use crate::i18n::tr;
 use std::path::{Path, PathBuf};
-use ud_model::{Document, History};
+use ud_model::{BrushDef, Canvas, Document, History};
 
 /// Открытый документ вместе с историей и путём файла.
 #[derive(Debug, Default)]
@@ -12,6 +13,14 @@ pub struct DocState {
 }
 
 impl DocState {
+    /// Новый документ: имена слоя и кистей на языке интерфейса.
+    #[must_use]
+    pub fn new_document() -> Self {
+        let brushes = BrushDef::defaults_named(tr("Сужение"), tr("Каллиграфия"));
+        let doc = Document::with_defaults(Canvas::default(), &format!("{} 1", tr("Слой")), brushes);
+        Self { doc, ..Self::default() }
+    }
+
     #[must_use]
     pub fn opened(doc: Document, path: PathBuf) -> Self {
         Self { doc, history: History::default(), path: Some(path), meta_dirty: false }

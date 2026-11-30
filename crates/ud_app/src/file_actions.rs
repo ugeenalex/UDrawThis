@@ -3,6 +3,7 @@
 
 use crate::app::UDrawApp;
 use crate::doc_state::DocState;
+use crate::i18n::{tf, tr};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use ud_export::{Exporter, PngLayersExporter, UkeyExporter};
@@ -16,7 +17,7 @@ pub enum PendingAction {
 }
 
 fn udt_dialog() -> rfd::FileDialog {
-    rfd::FileDialog::new().add_filter("Рисунок UDrawThis", &[ud_io::EXTENSION])
+    rfd::FileDialog::new().add_filter(tr("Рисунок UDrawThis"), &[ud_io::EXTENSION])
 }
 
 impl UDrawApp {
@@ -33,7 +34,7 @@ impl UDrawApp {
     fn perform(&mut self, action: PendingAction) {
         match action {
             PendingAction::New => {
-                self.doc = DocState::default();
+                self.doc = DocState::new_document();
                 self.active_layer = None;
                 self.reset_document_refs();
                 self.canvas.fit_requested = true;
@@ -93,7 +94,7 @@ impl UDrawApp {
     /// Экспорт в .ukey с выбором файла.
     pub(crate) fn export_ukey_as(&mut self) {
         let name = format!("{}.ukey", self.doc.display_name());
-        let dialog = rfd::FileDialog::new().add_filter("Проект UKeyAnimate", &["ukey"]).set_file_name(name);
+        let dialog = rfd::FileDialog::new().add_filter(tr("Проект UKeyAnimate"), &["ukey"]).set_file_name(name);
         let dialog = match self.doc.doc.export.ukey.as_deref().and_then(Path::parent) {
             Some(dir) => dialog.set_directory(dir),
             None => dialog,
@@ -151,17 +152,17 @@ impl UDrawApp {
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("unsaved-changes")).show(ctx, |ui| {
             ui.set_max_width(360.0);
-            ui.heading("Несохранённые изменения");
-            ui.label(format!("Сохранить изменения в «{name}»?"));
+            ui.heading(tr("Несохранённые изменения"));
+            ui.label(tf("Сохранить изменения в «{}»?", &[&name]));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Сохранить").clicked() {
+                if ui.button(tr("Сохранить")).clicked() {
                     choice = Some(Choice::Save);
                 }
-                if ui.button("Не сохранять").clicked() {
+                if ui.button(tr("Не сохранять")).clicked() {
                     choice = Some(Choice::Discard);
                 }
-                if ui.button("Отмена").clicked() {
+                if ui.button(tr("Отмена")).clicked() {
                     choice = Some(Choice::Cancel);
                 }
             });
