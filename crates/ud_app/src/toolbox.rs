@@ -48,18 +48,50 @@ impl ToolKind {
     }
 
     #[must_use]
-    pub const fn title(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
-            Self::Select => "Выбор (V)",
-            Self::Nodes => "Редактор точек (A)",
-            Self::Pencil => "Карандаш (P)",
-            Self::Pen => "Безье (B)",
-            Self::BSpline => "B-spline (S)",
-            Self::Rectangle => "Прямоугольник (M)",
-            Self::Ellipse => "Эллипс (L)",
-            Self::Triangle => "Треугольник (Y)",
-            Self::Fill => "Заливка (K)",
-            Self::Pan => "Рука (H, или пробел / средняя кнопка)",
+            Self::Select => "Выбор",
+            Self::Nodes => "Редактор точек",
+            Self::Pencil => "Карандаш",
+            Self::Pen => "Безье",
+            Self::BSpline => "B-spline",
+            Self::Rectangle => "Прямоугольник",
+            Self::Ellipse => "Эллипс",
+            Self::Triangle => "Треугольник",
+            Self::Fill => "Заливка",
+            Self::Pan => "Рука",
+        }
+    }
+
+    /// Подсказка кнопки: «Карандаш (P)».
+    #[must_use]
+    pub fn tooltip(self) -> String {
+        let key = format!("{:?}", self.key());
+        match self {
+            Self::Pan => {
+                crate::i18n::tf("{} ({}, или пробел / средняя кнопка)", &[&crate::i18n::tr(self.name()), &key])
+            }
+            _ => format!("{} ({key})", crate::i18n::tr(self.name())),
+        }
+    }
+
+    /// Системный курсор над холстом.
+    #[must_use]
+    pub const fn cursor(self) -> egui::CursorIcon {
+        match self {
+            Self::Select | Self::Nodes => egui::CursorIcon::Default,
+            Self::Fill => egui::CursorIcon::Cell,
+            Self::Pan => egui::CursorIcon::Grab,
+            _ => egui::CursorIcon::Crosshair,
+        }
+    }
+
+    /// Значок инструмента у курсора: видно, чем сейчас рисуешь.
+    #[must_use]
+    pub const fn badge(self) -> Option<egui::ImageSource<'static>> {
+        match self {
+            Self::Select | Self::Pan => None,
+            _ => Some(self.icon()),
         }
     }
 

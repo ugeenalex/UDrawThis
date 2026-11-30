@@ -1,16 +1,21 @@
 use crate::brushes::BrushesPanel;
 use crate::canvas::CanvasView;
+use crate::config::AppConfig;
 use crate::doc_state::DocState;
 use crate::file_actions::PendingAction;
+use crate::i18n::{self, tr};
 use crate::panels::{self, LayersPanel};
 use crate::settings::ToolSettings;
+use crate::theme;
 use crate::toolbox::{ToolBox, ToolKind};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use eframe::egui_wgpu;
-use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use std::path::PathBuf;
 use ud_model::{Command, GroupKey, NodeId, Paint, Rgba};
 use ud_tools::{InputEvent, Overlay, ToolCtx, ToolKey, ToolOutput};
+
+/// Шаг масштаба холста по Ctrl+/Ctrl−.
+const ZOOM_STEP: f64 = 1.25;
 
 /// Сообщение в строке состояния.
 #[derive(Debug, Default)]
@@ -19,23 +24,12 @@ pub struct Status {
     pub is_error: bool,
 }
 
-/// Вкладки раскладки egui_dock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tab {
-    Canvas,
-    Tool,
-    Layers,
-    Brushes,
-    Document,
-}
-
 pub struct UDrawApp {
-    /// `Option`, чтобы на время отрисовки вкладок отдать `&mut self` их содержимому.
-    dock: Option<DockState<Tab>>,
     pub(crate) doc: DocState,
     pub(crate) canvas: CanvasView,
     pub(crate) tools: ToolBox,
     pub(crate) settings: ToolSettings,
+    pub(crate) config: AppConfig,
     pub(crate) active_layer: Option<NodeId>,
     /// Выделенные фигуры; меняются инструментами выбора и узлов.
     pub(crate) selection: Vec<NodeId>,
@@ -44,19 +38,25 @@ pub struct UDrawApp {
     pub(crate) status: Status,
     pub(crate) pending: Option<PendingAction>,
     pub(crate) allow_close: bool,
+    /// Жест правки из панели (ползунок, цвет, поле): один шаг истории до отпускания.
+    ui_group: Option<GroupKey>,
     title: String,
 }
 
 impl UDrawApp {
     pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>) -> Self {
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        // Ctrl+/Ctrl− масштабируют холст; масштаб интерфейса — в меню «Настройки».
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let config = AppConfig::load();
+        // Язык нужен до создания документа: имена слоя и кистей по умолчанию переводятся.
+        i18n::set_language(config.language);
         let mut app = Self {
-            dock: Some(default_dock()),
-            doc: DocState::default(),
+            doc: DocState::new_document(),
             canvas: CanvasView::default(),
             tools: ToolBox::default(),
             settings: ToolSettings::default(),
+            config,
             active_layer: None,
             selection: Vec::new(),
             layers_panel: LayersPanel::default(),
@@ -64,13 +64,33 @@ impl UDrawApp {
             status: Status::default(),
             pending: None,
             allow_close: false,
+            ui_group: None,
             title: String::new(),
         };
+        app.apply_config(&cc.egui_ctx);
         if let Some(path) = file {
             app.open_path(&path);
         }
         app.after_change();
         app
+    }
+
+    pub(crate) fn apply_config(&self, ctx: &egui::Context) {
+        i18n::set_language(self.config.language);
+        theme::apply(ctx, self.config.theme, self.config.ui_scale);
+    }
+
+    /// Меняет настройки программы и сохраняет их в свой файл.
+    pub(crate) fn update_config(&mut self, ctx: &egui::Context, edit: impl FnOnce(&mut AppConfig)) {
+        let before = self.config;
+        edit(&mut self.config);
+        if self.config == before {
+            return;
+        }
+        self.apply_config(ctx);
+        if let Err(err) = self.config.save() {
+            self.error(format!("Не удалось сохранить настройки: {err}"));
+        }
     }
 
     pub(crate) fn info(&mut self, text: impl Into<String>) {
@@ -93,6 +113,20 @@ impl UDrawApp {
             self.error(format!("Не удалось выполнить действие: {err}"));
         }
         self.after_change();
+    }
+
+    /// Правка из панели: пока тянут ползунок или открыт выбор цвета — один шаг истории.
+    pub(crate) fn execute_ui_edit(&mut self, commands: Vec<Box<dyn Command>>) {
+        let group = *self.ui_group.get_or_insert_with(ud_tools::next_group);
+        self.execute_all(commands, Some(group));
+    }
+
+    /// Закрывает жест правки из панели, когда кнопка отпущена и ничего не в фокусе.
+    fn seal_ui_edit(&mut self, ctx: &egui::Context) {
+        let editing = ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some());
+        if !editing && self.ui_group.take().is_some() {
+            self.doc.history.seal();
+        }
     }
 
     /// Поддерживает ссылки на узлы после любой правки, отмены или смены документа.
@@ -187,6 +221,10 @@ impl UDrawApp {
         self.after_change();
     }
 
+    pub(crate) fn zoom_canvas(&mut self, factor: f64) {
+        self.canvas.zoom_center(factor);
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
         let cmd = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
@@ -215,6 +253,16 @@ impl UDrawApp {
         }
         if pressed(cmd(Key::Num0)) {
             self.canvas.fit_requested = true;
+        }
+        if pressed(cmd(Key::Num1)) {
+            self.zoom_canvas(1.0 / self.canvas.view.zoom);
+        }
+        // «+» на основной клавиатуре — это «=» без Shift.
+        if pressed(cmd(Key::Plus)) || pressed(cmd(Key::Equals)) {
+            self.zoom_canvas(ZOOM_STEP);
+        }
+        if pressed(cmd(Key::Minus)) {
+            self.zoom_canvas(1.0 / ZOOM_STEP);
         }
         if typing {
             return;
@@ -245,7 +293,9 @@ impl UDrawApp {
 
     fn update_title(&mut self, ctx: &egui::Context) {
         let dirty = if self.doc.is_dirty() { "*" } else { "" };
-        let title = format!("{}{dirty} — UDrawThis", self.doc.display_name());
+        let name = self.doc.display_name();
+        let name = if self.doc.path.is_none() { tr(&name).to_owned() } else { name };
+        let title = format!("{name}{dirty} — UDrawThis");
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
@@ -257,6 +307,16 @@ impl UDrawApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(PendingAction::Quit);
         }
+    }
+
+    fn canvas_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
+        let pan_only = self.tools.kind() == ToolKind::Pan;
+        let (rect, events) = self.canvas.handle_input(ui, &self.doc.doc, pan_only);
+        self.dispatch_to_tool(&events);
+        let overlay = self.tools.current_ref().map_or_else(Overlay::default, |t| t.overlay(&self.tool_ctx()));
+        self.canvas.paint(ui, rect, &self.doc.doc, &overlay, render_state);
+        let kind = self.tools.kind();
+        self.canvas.paint_tool_cursor(ui, rect, kind.cursor(), kind.badge());
     }
 }
 
@@ -278,93 +338,41 @@ fn tool_ctx(app: &UDrawApp, kind: ToolKind) -> ToolCtx<'_> {
     }
 }
 
-fn default_dock() -> DockState<Tab> {
-    let mut dock = DockState::new(vec![Tab::Canvas]);
-    let tree = dock.main_surface_mut();
-    let [_, side] = tree.split_right(NodeIndex::root(), 0.78, vec![Tab::Tool, Tab::Brushes, Tab::Document]);
-    tree.split_below(side, 0.4, vec![Tab::Layers]);
-    dock
-}
-
-impl UDrawApp {
-    fn canvas_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
-        let pan_only = self.tools.kind() == ToolKind::Pan;
-        let (rect, events) = self.canvas.handle_input(ui, &self.doc.doc, pan_only);
-        self.dispatch_to_tool(&events);
-        let overlay = self.tools.current_ref().map_or_else(Overlay::default, |t| t.overlay(&self.tool_ctx()));
-        self.canvas.paint(ui, rect, &self.doc.doc, &overlay, render_state);
-    }
-}
-
 impl eframe::App for UDrawApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let palette = theme::palette(&ctx);
         self.handle_close_request(&ctx);
         self.handle_shortcuts(&ctx);
         self.update_title(&ctx);
 
-        egui::Panel::top("menu").show(ui, |ui| panels::menu_bar(self, ui));
-        egui::Panel::bottom("status").show(ui, |ui| panels::status_bar(self, ui));
-        egui::Panel::left("tools").resizable(false).exact_size(44.0).show(ui, |ui| panels::toolbar(self, ui));
+        let bar = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(6, 2));
+        egui::Panel::top("menu").frame(bar(palette.bg)).show(ui, |ui| panels::menu_bar(self, ui));
+        egui::Panel::bottom("status").frame(bar(palette.bg)).show(ui, |ui| panels::status_bar(self, ui));
+
+        let side = egui::Frame::new().fill(palette.panel);
+        egui::Panel::left("layers")
+            .frame(side)
+            .resizable(true)
+            .default_size(280.0)
+            .min_size(220.0)
+            .show(ui, |ui| panels::layers(self, ui));
+        egui::Panel::right("properties")
+            .frame(side)
+            .resizable(true)
+            .default_size(320.0)
+            .min_size(280.0)
+            .show(ui, |ui| panels::properties(self, ui));
+        egui::Panel::left("toolstrip")
+            .frame(egui::Frame::new().fill(palette.panel).inner_margin(egui::Margin::symmetric(6, 8)))
+            .resizable(false)
+            .exact_size(44.0)
+            .show(ui, |ui| panels::toolbar(self, ui));
 
         let render_state = frame.wgpu_render_state().cloned();
-        let mut dock = self.dock.take().unwrap_or_else(default_dock);
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            let mut viewer = Viewer { app: self, render_state: render_state.as_ref() };
-            DockArea::new(&mut dock)
-                .show_close_buttons(false)
-                .show_leaf_close_all_buttons(false)
-                .show_leaf_collapse_buttons(false)
-                .show_inside(ui, &mut viewer);
-        });
-        self.dock = Some(dock);
+        egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_ui(ui, render_state.as_ref()));
 
         self.show_pending_dialog(&ctx);
-    }
-}
-
-struct Viewer<'a> {
-    app: &'a mut UDrawApp,
-    render_state: Option<&'a egui_wgpu::RenderState>,
-}
-
-impl TabViewer for Viewer<'_> {
-    type Tab = Tab;
-
-    fn id(&mut self, tab: &mut Tab) -> egui::Id {
-        egui::Id::unique(("udrawthis-tab", *tab as u8))
-    }
-
-    fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
-        match tab {
-            Tab::Canvas => "Холст",
-            Tab::Tool => "Инструмент",
-            Tab::Layers => "Слои",
-            Tab::Brushes => "Кисти",
-            Tab::Document => "Документ",
-        }
-        .into()
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
-        match tab {
-            Tab::Canvas => self.app.canvas_ui(ui, self.render_state),
-            Tab::Tool => panels::tool_settings(self.app, ui),
-            Tab::Layers => panels::layers(self.app, ui),
-            Tab::Brushes => crate::brushes::panel(self.app, ui),
-            Tab::Document => panels::canvas_settings(self.app, ui),
-        }
-    }
-
-    fn is_closeable(&self, _tab: &Tab) -> bool {
-        false
-    }
-
-    fn clear_background(&self, tab: &Tab) -> bool {
-        *tab != Tab::Canvas
-    }
-
-    fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
-        [false, *tab != Tab::Canvas]
+        self.seal_ui_edit(&ctx);
     }
 }

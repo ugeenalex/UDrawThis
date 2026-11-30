@@ -73,9 +73,15 @@ impl BrushDef {
     /// Кисти нового документа.
     #[must_use]
     pub fn defaults() -> Vec<Self> {
+        Self::defaults_named("Сужение", "Каллиграфия")
+    }
+
+    /// Кисти нового документа с именами на языке интерфейса.
+    #[must_use]
+    pub fn defaults_named(profile: &str, calligraphic: &str) -> Vec<Self> {
         vec![
-            Self { name: "Сужение".into(), kind: BrushKind::default_profile() },
-            Self { name: "Каллиграфия".into(), kind: BrushKind::default_calligraphic() },
+            Self { name: profile.into(), kind: BrushKind::default_profile() },
+            Self { name: calligraphic.into(), kind: BrushKind::default_calligraphic() },
         ]
     }
 }

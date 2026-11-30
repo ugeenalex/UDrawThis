@@ -4,12 +4,16 @@ mod app;
 mod brushes;
 mod canvas;
 mod canvas_render;
+mod config;
 mod doc_state;
 mod file_actions;
+mod i18n;
 mod icons;
 mod panels;
 mod settings;
+mod theme;
 mod toolbox;
+mod widgets;
 
 use eframe::egui;
 

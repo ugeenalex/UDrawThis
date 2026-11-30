@@ -12,7 +12,6 @@ use ud_render_cpu::render_to_pixmap;
 use ud_render_vello::{VelloBackend, VelloTarget};
 use ud_scene::{DrawOp, SceneOptions, build_document};
 
-const WORKSPACE: Rgba = Rgba::new(0.227, 0.227, 0.235, 1.0);
 const SHADOW: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.3);
 const CHECKER_LIGHT: Rgba = Rgba::new(0.92, 0.92, 0.92, 1.0);
 const CHECKER_DARK: Rgba = Rgba::new(0.80, 0.80, 0.80, 1.0);
@@ -82,8 +81,10 @@ impl CanvasRenderer {
         doc: &Document,
         view: Affine,
         size: [u32; 2],
+        workspace: egui::Color32,
     ) {
-        let mut ops = backdrop(doc, view, size);
+        let [r, g, b, a] = workspace.to_normalized_gamma_f32();
+        let mut ops = backdrop(doc, view, size, Rgba::new(r, g, b, a));
         ops.extend(build_document(doc, SceneOptions { background: false, ..SceneOptions::default() }));
 
         if let Some(rs) = render_state
@@ -164,7 +165,7 @@ impl CanvasRenderer {
 }
 
 /// Рабочая область, тень и фон (или шахматка) холста в координатах документа.
-fn backdrop(doc: &Document, view: Affine, size: [u32; 2]) -> Vec<DrawOp> {
+fn backdrop(doc: &Document, view: Affine, size: [u32; 2], workspace: Rgba) -> Vec<DrawOp> {
     let fill = |rect: Rect, color: Rgba| DrawOp::Fill { path: rect.to_path(0.1), rule: FillRule::NonZero, color };
     let inverse = view.inverse();
     let screen = Rect::new(0.0, 0.0, f64::from(size[0]), f64::from(size[1]));
@@ -173,7 +174,7 @@ fn backdrop(doc: &Document, view: Affine, size: [u32; 2]) -> Vec<DrawOp> {
     // Пикселей экрана на единицу документа.
     let scale = view.as_coeffs()[0].abs().max(1e-6);
 
-    let mut ops = vec![fill(visible, WORKSPACE), fill(canvas + kurbo::Vec2::new(3.0, 4.0) / scale, SHADOW)];
+    let mut ops = vec![fill(visible, workspace), fill(canvas + kurbo::Vec2::new(3.0, 4.0) / scale, SHADOW)];
     match doc.canvas.background {
         Some(bg) if bg.a >= 1.0 => ops.push(fill(canvas, bg)),
         background => {

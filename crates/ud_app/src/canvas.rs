@@ -5,6 +5,7 @@
 //! документа или вида. Оверлей инструмента рисует egui поверх.
 
 use crate::canvas_render::{BackendKind, CanvasRenderer};
+use crate::theme;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use eframe::egui_wgpu;
 use kurbo::{Affine, BezPath, PathEl, Point};
@@ -14,7 +15,6 @@ use ud_tools::{InputEvent, Modifiers, Overlay, OverlayHandle, PointerEvent};
 const MIN_ZOOM: f64 = 0.05;
 const MAX_ZOOM: f64 = 64.0;
 const MAX_TEXTURE_SIDE: f32 = 8192.0;
-const ACCENT: Color32 = Color32::from_rgb(64, 156, 255);
 
 /// Вид: масштаб и положение начала документа относительно левого верхнего угла холста.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,6 +74,7 @@ impl View {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CacheKey {
     revision: u64,
+    workspace: Color32,
     view: View,
     size: [usize; 2],
     ppp: f32,
@@ -86,8 +87,12 @@ pub struct CanvasView {
     cache_key: Option<CacheKey>,
     drawing: bool,
     panning: bool,
+    /// Курсор сейчас «рука» (пробел, средняя кнопка, инструмент «Рука»).
+    pan_cursor: bool,
     last_pointer: Option<Pos2>,
     pub cursor_doc: Option<Point>,
+    /// Размер области холста в прошлом кадре: центр для Ctrl+/Ctrl−.
+    area: Vec2,
 }
 
 impl Default for CanvasView {
@@ -99,8 +104,10 @@ impl Default for CanvasView {
             cache_key: None,
             drawing: false,
             panning: false,
+            pan_cursor: false,
             last_pointer: None,
             cursor_doc: None,
+            area: Vec2::ZERO,
         }
     }
 }
@@ -111,6 +118,7 @@ impl CanvasView {
     pub fn handle_input(&mut self, ui: &mut egui::Ui, doc: &Document, pan_only: bool) -> (Rect, Vec<InputEvent>) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let origin = rect.min;
+        self.area = rect.size();
         if self.fit_requested && rect.width() > 1.0 {
             self.fit(doc, rect.size());
         }
@@ -180,16 +188,44 @@ impl CanvasView {
                     self.view.offset += scroll;
                 }
             }
-            let icon = if self.panning {
-                egui::CursorIcon::Grabbing
+            if self.panning {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             } else if pan_mode {
-                egui::CursorIcon::Grab
-            } else {
-                egui::CursorIcon::Crosshair
-            };
-            ui.ctx().set_cursor_icon(icon);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
         }
+        self.pan_cursor = hovered && (pan_mode || self.panning);
         (rect, out)
+    }
+
+    /// Масштаб вокруг центра области холста (Ctrl+/Ctrl−, меню «Вид»).
+    pub fn zoom_center(&mut self, factor: f64) {
+        self.view.zoom_at(factor, self.area / 2.0);
+    }
+
+    /// Курсор инструмента: системный курсор и значок инструмента рядом с ним.
+    pub fn paint_tool_cursor(
+        &self,
+        ui: &egui::Ui,
+        rect: Rect,
+        cursor: egui::CursorIcon,
+        badge: Option<egui::ImageSource<'static>>,
+    ) {
+        if self.pan_cursor {
+            return;
+        }
+        let Some(pos) = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p)) else { return };
+        // Над холстом открыто меню или окно — их курсор главнее.
+        if ui.ctx().layer_id_at(pos) != Some(ui.layer_id()) {
+            return;
+        }
+        ui.ctx().set_cursor_icon(cursor);
+        let Some(badge) = badge else { return };
+        let p = theme::palette(ui.ctx());
+        let at = Rect::from_min_size(pos + Vec2::new(12.0, 12.0), Vec2::splat(20.0));
+        let painter = ui.painter_at(rect);
+        painter.rect(at, 4.0, p.panel.gamma_multiply(0.9), Stroke::new(1.0, p.separator), egui::StrokeKind::Inside);
+        egui::Image::new(badge).tint(p.text).paint_at(ui, at.shrink(2.0));
     }
 
     fn pointer_event(&self, origin: Pos2, pos: Pos2, time: f64, m: egui::Modifiers) -> PointerEvent {
@@ -233,7 +269,12 @@ impl CanvasView {
             self.view.doc_to_screen(rect.min, Point::ZERO),
             self.view.doc_to_screen(rect.min, Point::new(f64::from(doc.canvas.width), f64::from(doc.canvas.height))),
         );
-        painter.rect_stroke(canvas_rect, 0.0, Stroke::new(1.0, Color32::from_gray(20)), egui::StrokeKind::Outside);
+        painter.rect_stroke(
+            canvas_rect,
+            0.0,
+            Stroke::new(1.0, theme::palette(ui.ctx()).canvas_stroke),
+            egui::StrokeKind::Outside,
+        );
         self.paint_overlay(&painter, rect.min, overlay);
     }
 
@@ -248,22 +289,27 @@ impl CanvasView {
         let px = (rect.size() * ppp).min(Vec2::splat(MAX_TEXTURE_SIDE));
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let size = [px.x.round().max(1.0) as usize, px.y.round().max(1.0) as usize];
-        let key = CacheKey { revision: doc.revision(), view: self.view, size, ppp };
+        let workspace = theme::palette(ctx).viewport;
+        let key = CacheKey { revision: doc.revision(), workspace, view: self.view, size, ppp };
         if self.cache_key == Some(key) {
             return;
         }
         #[allow(clippy::cast_possible_truncation)]
         let size_px = [size[0] as u32, size[1] as u32];
-        self.renderer.render(ctx, render_state, doc, self.view.to_pixels(ppp), size_px);
+        self.renderer.render(ctx, render_state, doc, self.view.to_pixels(ppp), size_px, workspace);
         self.cache_key = Some(key);
     }
 
     fn paint_overlay(&self, painter: &egui::Painter, origin: Pos2, overlay: &Overlay) {
         let to_screen = |p: Point| self.view.doc_to_screen(origin, p);
+        let palette = theme::palette(painter.ctx());
+        let accent = palette.accent;
+        let handle_fill = palette.handle_fill;
+        let active = palette.gizmo;
         let tolerance = 0.25 / self.view.zoom;
 
         if let Some((path, style)) = &overlay.preview {
-            let (color, width) = style.stroke.map_or((ACCENT, 1.0), |s| {
+            let (color, width) = style.stroke.map_or((accent, 1.0), |s| {
                 let Paint::Solid(c) = s.paint;
                 let [r, g, b, a] = c.to_rgba8();
                 #[allow(clippy::cast_possible_truncation)]
@@ -278,37 +324,37 @@ impl CanvasView {
         for outline in &overlay.outlines {
             for line in polylines(outline, tolerance) {
                 let points: Vec<Pos2> = line.into_iter().map(to_screen).collect();
-                painter.add(egui::Shape::line(points, Stroke::new(1.5, ACCENT)));
+                painter.add(egui::Shape::line(points, Stroke::new(1.5, accent)));
             }
         }
         for bounds in &overlay.boxes {
             let r = Rect::from_two_pos(to_screen(bounds.origin()), to_screen(Point::new(bounds.x1, bounds.y1)));
-            painter.rect_stroke(r, 0.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.6)), egui::StrokeKind::Outside);
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, accent.gamma_multiply(0.6)), egui::StrokeKind::Outside);
         }
         if let Some(m) = overlay.marquee {
             let r = Rect::from_two_pos(to_screen(m.origin()), to_screen(Point::new(m.x1, m.y1)));
-            painter.rect(r, 0.0, ACCENT.gamma_multiply(0.12), Stroke::new(1.0, ACCENT), egui::StrokeKind::Middle);
+            painter.rect(r, 0.0, accent.gamma_multiply(0.12), Stroke::new(1.0, accent), egui::StrokeKind::Middle);
         }
         for guide in &overlay.guides {
             for line in polylines(guide, tolerance) {
                 let points: Vec<Pos2> = line.into_iter().map(to_screen).collect();
-                painter.add(egui::Shape::dashed_line(&points, Stroke::new(1.0, ACCENT), 6.0, 4.0));
+                painter.add(egui::Shape::dashed_line(&points, Stroke::new(1.0, accent), 6.0, 4.0));
             }
         }
         for handle in &overlay.handles {
             match *handle {
                 OverlayHandle::Handle { anchor, pos } => {
-                    painter.line_segment([to_screen(anchor), to_screen(pos)], Stroke::new(1.0, ACCENT));
-                    painter.circle(to_screen(pos), 3.5, Color32::WHITE, Stroke::new(1.0, ACCENT));
+                    painter.line_segment([to_screen(anchor), to_screen(pos)], Stroke::new(1.0, accent));
+                    painter.circle(to_screen(pos), 3.5, handle_fill, Stroke::new(1.0, accent));
                 }
                 OverlayHandle::Control { pos, highlighted } => {
-                    let fill = if highlighted { ACCENT } else { Color32::WHITE };
-                    painter.circle(to_screen(pos), if highlighted { 5.5 } else { 4.5 }, fill, Stroke::new(1.0, ACCENT));
+                    let fill = if highlighted { active } else { handle_fill };
+                    painter.circle(to_screen(pos), if highlighted { 5.5 } else { 4.5 }, fill, Stroke::new(1.0, accent));
                 }
                 OverlayHandle::Node { pos, highlighted } => {
-                    let fill = if highlighted { ACCENT } else { Color32::WHITE };
+                    let fill = if highlighted { active } else { handle_fill };
                     let r = Rect::from_center_size(to_screen(pos), Vec2::splat(if highlighted { 10.0 } else { 7.0 }));
-                    painter.rect(r, 0.0, fill, Stroke::new(1.0, ACCENT), egui::StrokeKind::Middle);
+                    painter.rect(r, 0.0, fill, Stroke::new(1.0, accent), egui::StrokeKind::Middle);
                 }
             }
         }

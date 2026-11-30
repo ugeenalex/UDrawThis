@@ -93,6 +93,13 @@ impl Document {
     /// Пустой документ с одним слоем.
     #[must_use]
     pub fn new(canvas: Canvas) -> Self {
+        Self::with_defaults(canvas, "Слой 1", BrushDef::defaults())
+    }
+
+    /// Пустой документ с заданными именем первого слоя и кистями
+    /// (приложение передаёт их на языке интерфейса).
+    #[must_use]
+    pub fn with_defaults(canvas: Canvas, layer_name: &str, brushes: Vec<BrushDef>) -> Self {
         let mut doc = Self {
             canvas,
             nodes: BTreeMap::new(),
@@ -102,8 +109,8 @@ impl Document {
             export: ExportLinks::default(),
             revision: next_revision(),
         };
-        doc.insert_node(Node::layer("Слой 1"), None, None).expect("вставка слоя в корень не может упасть");
-        for brush in BrushDef::defaults() {
+        doc.insert_node(Node::layer(layer_name), None, None).expect("вставка слоя в корень не может упасть");
+        for brush in brushes {
             doc.insert_brush(brush);
         }
         doc
