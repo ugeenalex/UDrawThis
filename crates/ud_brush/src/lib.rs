@@ -1,0 +1,300 @@
+//! Кисти по контуру: путь + ширина + параметры кисти → контур для заливки.
+//!
+//! Контур строится как объединение «штампов»: четырёхугольник на каждый
+//! участок ломаной и форма кончика в каждой вершине. Все части обходятся в
+//! одном направлении, поэтому заливка `NonZero` даёт их объединение без
+//! дыр на крутых поворотах — в отличие от наивного смещения контура.
+
+use kurbo::{BezPath, Point, Vec2};
+use std::f64::consts::TAU;
+use ud_model::BrushKind;
+
+/// Минимальная полуширина, ниже которой штамп не рисуется.
+const MIN_HALF_WIDTH: f64 = 1e-3;
+
+/// Кончик кисти в точке пути.
+#[derive(Clone, Copy, Debug)]
+enum Tip {
+    Circle {
+        radius: f64,
+    },
+    /// Эллипс с полуосями `a` вдоль `u` и `b` вдоль `v`.
+    Ellipse {
+        a: f64,
+        b: f64,
+        u: Vec2,
+        v: Vec2,
+    },
+}
+
+impl Tip {
+    /// Опорная точка кончика в направлении нормали `n` (единичный вектор):
+    /// самая дальняя точка формы вдоль `n`.
+    fn support(self, n: Vec2) -> Vec2 {
+        match self {
+            Self::Circle { radius } => n * radius,
+            Self::Ellipse { a, b, u, v } => {
+                let (nu, nv) = (n.dot(u), n.dot(v));
+                let h = (a * a * nu * nu + b * b * nv * nv).sqrt().max(1e-12);
+                (u * (a * a * nu) + v * (b * b * nv)) / h
+            }
+        }
+    }
+
+    fn is_visible(self) -> bool {
+        match self {
+            Self::Circle { radius } => radius > MIN_HALF_WIDTH,
+            Self::Ellipse { a, b, .. } => a.min(b) > MIN_HALF_WIDTH,
+        }
+    }
+
+    /// Форма кончика с той же ориентацией обхода, что и четырёхугольники участков
+    /// (положительная площадь), иначе NonZero гасит перекрытия.
+    fn push_shape(self, center: Point, tolerance: f64, out: &mut BezPath) {
+        let radius = match self {
+            Self::Circle { radius } => radius,
+            Self::Ellipse { a, .. } => a,
+        };
+        let steps = segments_for_radius(radius, tolerance);
+        for i in 0..steps {
+            let t = TAU * f64::from(i) / f64::from(steps);
+            let (s, c) = t.sin_cos();
+            let p = match self {
+                Self::Circle { radius } => center + Vec2::new(c, s) * radius,
+                Self::Ellipse { a, b, u, v } => center + u * (a * c) + v * (b * s),
+            };
+            if i == 0 { out.move_to(p) } else { out.line_to(p) }
+        }
+        out.close_path();
+    }
+}
+
+/// Сколько отрезков нужно окружности радиуса `r`, чтобы отклонение было меньше `tol`.
+fn segments_for_radius(r: f64, tol: f64) -> u32 {
+    let ratio = (1.0 - tol / r.max(tol)).clamp(-1.0, 1.0);
+    let n = (TAU / (2.0 * ratio.acos()).max(1e-3)).ceil();
+    // Значение уже ограничено диапазоном, усечение безопасно.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let n = n.clamp(6.0, 64.0) as u32;
+    n
+}
+
+/// Ломаная одного подпути с накопленной длиной.
+struct Polyline {
+    points: Vec<Point>,
+    closed: bool,
+}
+
+/// Вершин на длину пути для плавного профиля сужения.
+const PROFILE_SAMPLES: f64 = 96.0;
+
+impl Polyline {
+    /// Дробит длинные участки: ширина профиля задаётся в вершинах,
+    /// и прямой отрезок из двух точек иначе потерял бы середину.
+    fn resample(&mut self, tolerance: f64) {
+        let total: f64 = self.points.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let step = (total / PROFILE_SAMPLES).max(tolerance * 4.0);
+        let mut out = Vec::with_capacity(self.points.len());
+        for w in self.points.windows(2) {
+            let len = w[0].distance(w[1]);
+            // Число шагов неотрицательно и ограничено длиной пути.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let n = (len / step).ceil().max(1.0) as u32;
+            out.extend((0..n).map(|i| w[0].lerp(w[1], f64::from(i) / f64::from(n))));
+        }
+        out.extend(self.points.last().copied());
+        self.points = out;
+    }
+}
+
+fn flatten(path: &BezPath, tolerance: f64) -> Vec<Polyline> {
+    let mut out: Vec<Polyline> = Vec::new();
+    kurbo::flatten(path.iter(), tolerance, |el| match el {
+        kurbo::PathEl::MoveTo(p) => out.push(Polyline { points: vec![p], closed: false }),
+        kurbo::PathEl::LineTo(p) => {
+            if let Some(line) = out.last_mut()
+                && line.points.last().is_none_or(|last| last.distance(p) > 1e-9)
+            {
+                line.points.push(p);
+            }
+        }
+        kurbo::PathEl::ClosePath => {
+            if let Some(line) = out.last_mut() {
+                if line.points.len() > 1 && line.points[0].distance(*line.points.last().expect("непусто")) < 1e-9
+                {
+                    line.points.pop();
+                }
+                line.closed = true;
+            }
+        }
+        _ => {}
+    });
+    out
+}
+
+/// Множитель ширины профильной кисти в относительной позиции `t` (0..=1).
+fn profile_factor(t: f64, start: f64, end: f64, min: f64) -> f64 {
+    // Плавный разгон: 1 − (1 − x)², без излома в конце сужения.
+    let ease = |x: f64| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(2);
+    let rise = if start > 1e-6 { ease(t / start) } else { 1.0 };
+    let fall = if end > 1e-6 { ease((1.0 - t) / end) } else { 1.0 };
+    min + (1.0 - min) * rise.min(fall)
+}
+
+fn tip_at(kind: &BrushKind, half: f64, t: f64, closed: bool) -> Tip {
+    match *kind {
+        BrushKind::Profile { taper_start, taper_end, taper_min } => {
+            let factor = if closed {
+                1.0
+            } else {
+                profile_factor(t, f64::from(taper_start), f64::from(taper_end), f64::from(taper_min))
+            };
+            Tip::Circle { radius: half * factor }
+        }
+        BrushKind::Calligraphic { angle, roundness } => {
+            let u = Vec2::from_angle(f64::from(angle).to_radians());
+            Tip::Ellipse { a: half, b: half * f64::from(roundness).clamp(0.05, 1.0), u, v: u.turn_90() }
+        }
+    }
+}
+
+/// Контур мазка кистью вдоль `path` шириной `width`.
+#[must_use]
+pub fn outline(path: &BezPath, width: f64, kind: &BrushKind, tolerance: f64) -> BezPath {
+    let mut out = BezPath::new();
+    let half = width * 0.5;
+    if half <= MIN_HALF_WIDTH {
+        return out;
+    }
+    let tapered = matches!(kind, BrushKind::Profile { .. });
+    for mut line in flatten(path, tolerance) {
+        if tapered && !line.closed {
+            line.resample(tolerance);
+        }
+        stamp_polyline(&line, half, kind, tolerance, &mut out);
+    }
+    out
+}
+
+fn stamp_polyline(line: &Polyline, half: f64, kind: &BrushKind, tolerance: f64, out: &mut BezPath) {
+    let pts = &line.points;
+    let mut lengths = Vec::with_capacity(pts.len() + 1);
+    lengths.push(0.0);
+    for w in pts.windows(2) {
+        lengths.push(lengths.last().copied().unwrap_or(0.0) + w[0].distance(w[1]));
+    }
+    let segment_count = if line.closed && pts.len() > 2 { pts.len() } else { pts.len() - 1 };
+    let total = if line.closed && pts.len() > 2 {
+        lengths.last().copied().unwrap_or(0.0) + pts[pts.len() - 1].distance(pts[0])
+    } else {
+        lengths.last().copied().unwrap_or(0.0)
+    };
+    let tips: Vec<Tip> = lengths[..pts.len()]
+        .iter()
+        .map(|&s| tip_at(kind, half, if total > 0.0 { s / total } else { 0.0 }, line.closed))
+        .collect();
+
+    for (p, tip) in pts.iter().zip(&tips) {
+        if tip.is_visible() {
+            tip.push_shape(*p, tolerance, out);
+        }
+    }
+    for i in 0..segment_count {
+        let j = (i + 1) % pts.len();
+        let (p0, p1) = (pts[i], pts[j]);
+        let d = p1 - p0;
+        if d.hypot() < 1e-12 {
+            continue;
+        }
+        let dir = d.normalize();
+        let n = dir.turn_90();
+        let (s0, s1) = (tips[i].support(n), tips[j].support(n));
+        // Обход «правая сторона вперёд, левая назад» даёт положительную площадь, как у кончиков.
+        out.move_to(p0 - s0);
+        out.line_to(p1 - s1);
+        out.line_to(p1 + s1);
+        out.line_to(p0 + s0);
+        out.close_path();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kurbo::Shape;
+
+    fn line(len: f64) -> BezPath {
+        let mut p = BezPath::new();
+        p.move_to((0.0, 0.0));
+        p.line_to((len, 0.0));
+        p
+    }
+
+    #[test]
+    fn profile_tapers_to_zero_at_ends() {
+        assert!(profile_factor(0.0, 0.3, 0.3, 0.0).abs() < 1e-9);
+        assert!((profile_factor(0.5, 0.3, 0.3, 0.0) - 1.0).abs() < 1e-9);
+        assert!(profile_factor(1.0, 0.3, 0.3, 0.0).abs() < 1e-9);
+        assert!((profile_factor(0.0, 0.3, 0.3, 0.4) - 0.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn profile_outline_has_full_width_in_middle() {
+        let kind = BrushKind::Profile { taper_start: 0.2, taper_end: 0.2, taper_min: 0.0 };
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.curve_to((30.0, 0.0), (70.0, 0.0), (100.0, 0.0));
+        let out = outline(&path, 10.0, &kind, 0.05);
+        let b = out.bounding_box();
+        assert!((b.y0 + 5.0).abs() < 0.1 && (b.y1 - 5.0).abs() < 0.1, "{b:?}");
+        assert!(out.contains(Point::new(50.0, 4.0)));
+        assert!(!out.contains(Point::new(1.0, 4.0)), "конец сужен");
+    }
+
+    #[test]
+    fn calligraphic_width_depends_on_direction() {
+        let kind = BrushKind::Calligraphic { angle: 0.0, roundness: 0.1 };
+        // Перо горизонтально: горизонтальный штрих тонкий, вертикальный — широкий.
+        let horiz = outline(&line(100.0), 20.0, &kind, 0.05).bounding_box();
+        let mut v = BezPath::new();
+        v.move_to((0.0, 0.0));
+        v.line_to((0.0, 100.0));
+        let vert = outline(&v, 20.0, &kind, 0.05).bounding_box();
+        assert!(horiz.height() < 2.5, "{horiz:?}");
+        assert!(vert.width() > 19.0, "{vert:?}");
+    }
+
+    /// Все штампы обходятся в одну сторону: иначе NonZero оставляет полосы-дыры.
+    #[test]
+    fn all_stamps_have_same_orientation() {
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.curve_to((40.0, -60.0), (80.0, 60.0), (120.0, 0.0));
+        for kind in [BrushKind::default_profile(), BrushKind::default_calligraphic()] {
+            let out = outline(&path, 12.0, &kind, 0.05);
+            let mut sub = BezPath::new();
+            let mut areas = Vec::new();
+            for el in out.elements() {
+                if matches!(el, kurbo::PathEl::MoveTo(_)) && !sub.is_empty() {
+                    areas.push(sub.area());
+                    sub = BezPath::new();
+                }
+                sub.push(*el);
+            }
+            areas.push(sub.area());
+            assert!(areas.iter().all(|&a| a >= -1e-9), "{kind:?}: {:?}", areas.iter().find(|&&a| a < 0.0));
+        }
+    }
+
+    #[test]
+    fn sharp_turn_has_no_holes() {
+        let kind = BrushKind::Profile { taper_start: 0.0, taper_end: 0.0, taper_min: 1.0 };
+        let mut p = BezPath::new();
+        p.move_to((0.0, 0.0));
+        p.line_to((50.0, 0.0));
+        p.line_to((0.0, 4.0));
+        let out = outline(&p, 10.0, &kind, 0.05);
+        assert!(out.contains(Point::new(48.0, 2.0)));
+        assert!(out.contains(Point::new(25.0, 2.0)));
+    }
+}

@@ -1,0 +1,122 @@
+use crate::InputEvent;
+use kurbo::{BezPath, Point, Rect};
+use std::sync::atomic::{AtomicU64, Ordering};
+use ud_model::{Command, Document, GroupKey, NodeId, Style};
+
+/// Контекст, который приложение передаёт инструменту на каждое событие.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolCtx<'a> {
+    pub doc: &'a Document,
+    /// Активный слой, куда добавляются фигуры.
+    pub layer: Option<NodeId>,
+    /// Стиль новых фигур.
+    pub style: Style,
+    /// Масштаб вида: экранных пикселей на единицу документа.
+    pub zoom: f64,
+    /// Сглаживание карандаша 0..=1.
+    pub smoothing: f64,
+    /// Выделенные узлы (порядок выделения).
+    pub selection: &'a [NodeId],
+}
+
+impl ToolCtx<'_> {
+    /// Перевод экранных пикселей в единицы документа.
+    #[must_use]
+    pub fn screen_px(&self, px: f64) -> f64 {
+        px / self.zoom.max(1e-6)
+    }
+}
+
+/// Результат обработки события.
+#[derive(Debug, Default)]
+pub struct ToolOutput {
+    pub commands: Vec<Box<dyn Command>>,
+    /// Сообщение для строки состояния.
+    pub status: Option<String>,
+    /// Новое выделение (`None` — не менять).
+    pub select: Option<Vec<NodeId>>,
+    /// Ключ жеста: команды одного перетаскивания — один шаг отмены.
+    pub group: Option<GroupKey>,
+}
+
+impl ToolOutput {
+    #[must_use]
+    pub fn command(cmd: impl Command + 'static) -> Self {
+        Self { commands: vec![Box::new(cmd)], ..Self::default() }
+    }
+
+    #[must_use]
+    pub fn status(text: impl Into<String>) -> Self {
+        Self { status: Some(text.into()), ..Self::default() }
+    }
+
+    #[must_use]
+    pub fn select(ids: Vec<NodeId>) -> Self {
+        Self { select: Some(ids), ..Self::default() }
+    }
+
+    #[must_use]
+    pub fn grouped(mut self, group: GroupKey) -> Self {
+        self.group = Some(group);
+        self
+    }
+}
+
+/// Новый ключ жеста, уникальный в пределах процесса.
+#[must_use]
+pub fn next_group() -> GroupKey {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Маркер узла или ручки в оверлее.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OverlayHandle {
+    Node {
+        pos: Point,
+        highlighted: bool,
+    },
+    /// Контрольная точка B-сплайна (не лежит на кривой).
+    Control {
+        pos: Point,
+        highlighted: bool,
+    },
+    Handle {
+        anchor: Point,
+        pos: Point,
+    },
+}
+
+/// Временная графика поверх холста, в координатах документа.
+#[derive(Clone, Debug, Default)]
+pub struct Overlay {
+    /// Превью будущей фигуры в её стиле.
+    pub preview: Option<(BezPath, Style)>,
+    /// Тонкие вспомогательные линии (резинка до курсора).
+    pub guides: Vec<BezPath>,
+    pub handles: Vec<OverlayHandle>,
+    /// Контуры выделенных фигур (подсветка цветом выделения).
+    pub outlines: Vec<BezPath>,
+    /// Рамки выделения.
+    pub boxes: Vec<Rect>,
+    /// Рамка выбора протяжкой.
+    pub marquee: Option<Rect>,
+}
+
+pub trait Tool {
+    fn name(&self) -> &'static str;
+    /// Подсказка в строке состояния.
+    fn hint(&self) -> &'static str;
+    fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput;
+    fn overlay(&self, ctx: &ToolCtx<'_>) -> Overlay;
+    /// Завершить незаконченное построение (смена инструмента, сохранение).
+    fn finish(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput;
+    /// Сбросить построение без результата.
+    fn cancel(&mut self);
+    /// Идёт ли построение: отмена (Ctrl+Z) сначала сбрасывает его.
+    fn is_active(&self) -> bool;
+    /// Нужны ли инструменту Enter/Escape/Delete/Backspace.
+    fn wants_keys(&self) -> bool {
+        self.is_active()
+    }
+}

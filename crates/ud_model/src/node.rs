@@ -1,0 +1,101 @@
+use crate::{BlendMode, Geometry, NodeId, Style};
+use serde::{Deserialize, Serialize};
+
+/// Узел дерева документа: слой или фигура.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+    pub name: String,
+    pub parent: Option<NodeId>,
+    pub visible: bool,
+    pub locked: bool,
+    /// Непрозрачность 0..=1.
+    pub opacity: f32,
+    pub blend: BlendMode,
+    pub kind: NodeKind,
+}
+
+/// Группы и трансформации узлов появятся на этапе «Заливки и структура».
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum NodeKind {
+    /// Слой: экспортируется в UKeyAnimate отдельной частью.
+    Layer {
+        children: Vec<NodeId>,
+    },
+    Shape {
+        geometry: Geometry,
+        style: Style,
+    },
+}
+
+impl Node {
+    #[must_use]
+    pub fn layer(name: impl Into<String>) -> Self {
+        Self::with_kind(name, NodeKind::Layer { children: Vec::new() })
+    }
+
+    #[must_use]
+    pub fn shape(name: impl Into<String>, geometry: Geometry, style: Style) -> Self {
+        Self::with_kind(name, NodeKind::Shape { geometry, style })
+    }
+
+    fn with_kind(name: impl Into<String>, kind: NodeKind) -> Self {
+        Self {
+            name: name.into(),
+            parent: None,
+            visible: true,
+            locked: false,
+            opacity: 1.0,
+            blend: BlendMode::Normal,
+            kind,
+        }
+    }
+
+    #[must_use]
+    pub fn children(&self) -> &[NodeId] {
+        match &self.kind {
+            NodeKind::Layer { children } => children,
+            NodeKind::Shape { .. } => &[],
+        }
+    }
+
+    pub(crate) fn children_mut(&mut self) -> Option<&mut Vec<NodeId>> {
+        match &mut self.kind {
+            NodeKind::Layer { children } => Some(children),
+            NodeKind::Shape { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_layer(&self) -> bool {
+        matches!(self.kind, NodeKind::Layer { .. })
+    }
+
+    #[must_use]
+    pub fn props(&self) -> NodeProps {
+        NodeProps {
+            name: self.name.clone(),
+            visible: self.visible,
+            locked: self.locked,
+            opacity: self.opacity,
+            blend: self.blend,
+        }
+    }
+
+    pub(crate) fn set_props(&mut self, props: NodeProps) {
+        self.name = props.name;
+        self.visible = props.visible;
+        self.locked = props.locked;
+        self.opacity = props.opacity.clamp(0.0, 1.0);
+        self.blend = props.blend;
+    }
+}
+
+/// Свойства узла, которые меняются из панели слоёв одной командой.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeProps {
+    pub name: String,
+    pub visible: bool,
+    pub locked: bool,
+    pub opacity: f32,
+    pub blend: BlendMode,
+}

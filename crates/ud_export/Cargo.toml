@@ -1,0 +1,23 @@
+[package]
+name = "ud_export"
+description = "Per-layer export of UDrawThis documents: PNG layers and UKeyAnimate .ukey"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ud_model.workspace = true
+ud_scene.workspace = true
+ud_render_cpu.workspace = true
+ukey_format.workspace = true
+kurbo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

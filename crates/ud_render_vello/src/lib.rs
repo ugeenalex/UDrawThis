@@ -1,0 +1,143 @@
+//! GPU-бэкенд холста: vello рисует сцену в собственную текстуру wgpu,
+//! которую приложение показывает в egui как обычную картинку.
+//!
+//! Перенесено из ветки этапа 1 с vello и адаптировано к общему `DrawOp`,
+//! поэтому холст на GPU и экспорт PNG через tiny-skia строятся одним сборщиком.
+
+use kurbo::{Affine, Rect};
+use peniko::{BlendMode as PenikoBlend, Color, Compose, Fill, Mix};
+use ud_model::{BlendMode, FillRule, Rgba};
+use ud_scene::{DrawOp, RenderBackend};
+use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
+
+/// Формат, который vello пишет через storage-текстуру.
+pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Текстура-цель с её размером в пикселях.
+pub struct VelloTarget {
+    pub view: wgpu::TextureView,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl VelloTarget {
+    #[must_use]
+    pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("udrawthis-canvas"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TARGET_FORMAT,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Self { view, width, height }
+    }
+}
+
+pub struct VelloBackend {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+    scene: Scene,
+}
+
+impl VelloBackend {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, vello::Error> {
+        let renderer = Renderer::new(
+            device,
+            RendererOptions { antialiasing_support: AaSupport::area_only(), ..Default::default() },
+        )?;
+        Ok(Self { device: device.clone(), queue: queue.clone(), renderer, scene: Scene::new() })
+    }
+
+    /// Рисует сцену; ошибка GPU возвращается вызывающему (он может откатиться на CPU).
+    pub fn try_render(&mut self, ops: &[DrawOp], transform: Affine, target: &VelloTarget) -> Result<(), vello::Error> {
+        self.scene.reset();
+        let screen = Rect::new(0.0, 0.0, f64::from(target.width), f64::from(target.height));
+        encode(&mut self.scene, ops, transform, screen);
+        self.renderer.render_to_texture(
+            &self.device,
+            &self.queue,
+            &self.scene,
+            &target.view,
+            &RenderParams {
+                base_color: Color::TRANSPARENT,
+                width: target.width,
+                height: target.height,
+                antialiasing_method: AaConfig::Area,
+            },
+        )
+    }
+}
+
+impl RenderBackend for VelloBackend {
+    type Target = VelloTarget;
+
+    fn render(&mut self, ops: &[DrawOp], transform: Affine, target: &mut VelloTarget) {
+        if let Err(err) = self.try_render(ops, transform, target) {
+            log::error!("ошибка рендера vello: {err}");
+        }
+    }
+}
+
+fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) {
+    let mut depth = 0usize;
+    for op in ops {
+        match op {
+            // Слой изолируется по видимой области в пикселях цели.
+            DrawOp::PushLayer { blend, opacity } => {
+                scene.push_layer(Fill::NonZero, map_blend(*blend), *opacity, Affine::IDENTITY, &screen);
+                depth += 1;
+            }
+            DrawOp::Fill { path, rule, color } => {
+                scene.fill(map_rule(*rule), transform, to_color(*color), None, path);
+            }
+            DrawOp::PopLayer if depth > 0 => {
+                scene.pop_layer();
+                depth -= 1;
+            }
+            DrawOp::PopLayer => {}
+        }
+    }
+    for _ in 0..depth {
+        scene.pop_layer();
+    }
+}
+
+fn to_color(c: Rgba) -> Color {
+    Color::new([c.r, c.g, c.b, c.a])
+}
+
+const fn map_rule(rule: FillRule) -> Fill {
+    match rule {
+        FillRule::NonZero => Fill::NonZero,
+        FillRule::EvenOdd => Fill::EvenOdd,
+    }
+}
+
+fn map_blend(blend: BlendMode) -> PenikoBlend {
+    let mix = match blend {
+        BlendMode::Normal => Mix::Normal,
+        BlendMode::Multiply => Mix::Multiply,
+        BlendMode::Screen => Mix::Screen,
+        BlendMode::Overlay => Mix::Overlay,
+        BlendMode::Darken => Mix::Darken,
+        BlendMode::Lighten => Mix::Lighten,
+        BlendMode::ColorDodge => Mix::ColorDodge,
+        BlendMode::ColorBurn => Mix::ColorBurn,
+        BlendMode::HardLight => Mix::HardLight,
+        BlendMode::SoftLight => Mix::SoftLight,
+        BlendMode::Difference => Mix::Difference,
+        BlendMode::Exclusion => Mix::Exclusion,
+        BlendMode::Hue => Mix::Hue,
+        BlendMode::Saturation => Mix::Saturation,
+        BlendMode::Color => Mix::Color,
+        BlendMode::Luminosity => Mix::Luminosity,
+    };
+    PenikoBlend::new(mix, Compose::SrcOver)
+}

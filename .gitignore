@@ -2,4 +2,8 @@
 /.flatpak-builder
 /build-dir
 /repo
+/flatpak/.flatpak-builder
+/flatpak/build-dir
+/flatpak/repo
 *.flatpak
+*.tmp

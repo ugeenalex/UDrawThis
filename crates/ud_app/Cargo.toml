@@ -1,0 +1,32 @@
+[package]
+name = "udrawthis"
+description = "UDrawThis — vector drawing companion for UKeyAnimate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "udrawthis"
+path = "src/main.rs"
+
+[dependencies]
+ud_model.workspace = true
+ud_scene.workspace = true
+ud_render_cpu.workspace = true
+ud_io.workspace = true
+ud_tools.workspace = true
+ud_export.workspace = true
+kurbo.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_dock.workspace = true
+egui_extras.workspace = true
+wgpu.workspace = true
+ud_render_vello.workspace = true
+rfd.workspace = true
+log.workspace = true
+env_logger.workspace = true
+
+[lints]
+workspace = true

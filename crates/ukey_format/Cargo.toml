@@ -1,0 +1,14 @@
+[package]
+name = "ukey_format"
+description = "Typed model and validation of the UKeyAnimate .ukey project format (v1)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

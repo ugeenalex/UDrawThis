@@ -1,0 +1,125 @@
+use crate::{InputEvent, Overlay, PointerEvent, Tool, ToolCtx, ToolOutput, writable_layer};
+use kurbo::{BezPath, Point, Vec2};
+use ud_geom::{StrokeSmoother, fit_cubics};
+use ud_model::command::AddNode;
+use ud_model::{BezierPath, Geometry, Node, NodeId, StrokeSample};
+
+/// Free Hand Pencil: сглаживание ввода и фит кривыми Безье.
+#[derive(Debug, Default)]
+pub struct PencilTool {
+    stroke: Option<Stroke>,
+}
+
+#[derive(Debug)]
+struct Stroke {
+    layer: NodeId,
+    smoother: StrokeSmoother,
+    samples: Vec<StrokeSample>,
+    start_time: f64,
+}
+
+impl Stroke {
+    fn record(&mut self, ev: &PointerEvent) {
+        // Допустимое сужение: время штриха в секундах помещается в f32.
+        #[allow(clippy::cast_possible_truncation)]
+        let t = (ev.time - self.start_time) as f32;
+        self.samples.push(StrokeSample { pos: ev.pos, pressure: ev.pressure, t });
+        self.smoother.push(ev.pos);
+    }
+}
+
+impl PencilTool {
+    /// Допуск фиттинга растёт со сглаживанием: 0.4…2.5 экранных пикселя.
+    fn tolerance(ctx: &ToolCtx<'_>) -> f64 {
+        ctx.screen_px(0.4 + 2.1 * ctx.smoothing.clamp(0.0, 1.0))
+    }
+
+    fn commit(&mut self, last: Point, ctx: &ToolCtx<'_>) -> ToolOutput {
+        let Some(mut stroke) = self.stroke.take() else { return ToolOutput::default() };
+        stroke.smoother.finish(last);
+        let mut points = stroke.smoother.into_points();
+        if points.len() < 2 {
+            // Клик без движения — точка: короткий отрезок с круглыми концами.
+            let p = points.first().copied().unwrap_or(last);
+            points = vec![p, p + Vec2::new(ctx.screen_px(0.01), 0.0)];
+        }
+        let fitted = BezierPath::from_cubics(&fit_cubics(&points, Self::tolerance(ctx)));
+        if fitted.is_empty() {
+            return ToolOutput::default();
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let geometry = Geometry::Freehand { samples: stroke.samples, smoothing: ctx.smoothing as f32, fitted };
+        let node = Node::shape("Штрих", geometry, ctx.style);
+        ToolOutput::command(AddNode::new("штрих карандашом", node, Some(stroke.layer), None))
+    }
+}
+
+impl Tool for PencilTool {
+    fn name(&self) -> &'static str {
+        "Карандаш"
+    }
+
+    fn hint(&self) -> &'static str {
+        "Ведите с зажатой кнопкой. Сглаживание — в панели «Инструмент»."
+    }
+
+    fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
+        match ev {
+            InputEvent::Down(p) => match writable_layer(ctx.doc, ctx.layer) {
+                Ok(layer) => {
+                    let mut stroke = Stroke {
+                        layer,
+                        smoother: StrokeSmoother::new(ctx.smoothing, ctx.screen_px(1.0)),
+                        samples: Vec::new(),
+                        start_time: p.time,
+                    };
+                    stroke.record(p);
+                    self.stroke = Some(stroke);
+                    ToolOutput::default()
+                }
+                Err(msg) => ToolOutput::status(msg),
+            },
+            InputEvent::Move { ev: p, pressed: true } => {
+                if let Some(stroke) = &mut self.stroke {
+                    stroke.record(p);
+                }
+                ToolOutput::default()
+            }
+            InputEvent::Up(p) => {
+                if let Some(stroke) = &mut self.stroke {
+                    stroke.record(p);
+                }
+                self.commit(p.pos, ctx)
+            }
+            InputEvent::Key(crate::ToolKey::Escape) => {
+                self.cancel();
+                ToolOutput::default()
+            }
+            InputEvent::Move { pressed: false, .. } | InputEvent::Key(_) => ToolOutput::default(),
+        }
+    }
+
+    fn overlay(&self, ctx: &ToolCtx<'_>) -> Overlay {
+        let Some(stroke) = &self.stroke else { return Overlay::default() };
+        let mut path = BezPath::new();
+        let mut points = stroke.smoother.points().iter();
+        if let Some(&first) = points.next() {
+            path.move_to(first);
+            points.for_each(|&p| path.line_to(p));
+        }
+        Overlay { preview: Some((path, ctx.style)), ..Overlay::default() }
+    }
+
+    fn finish(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput {
+        let last = self.stroke.as_ref().and_then(|s| s.samples.last()).map(|s| s.pos);
+        last.map_or_else(ToolOutput::default, |p| self.commit(p, ctx))
+    }
+
+    fn cancel(&mut self) {
+        self.stroke = None;
+    }
+
+    fn is_active(&self) -> bool {
+        self.stroke.is_some()
+    }
+}
