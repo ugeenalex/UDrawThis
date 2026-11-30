@@ -1,0 +1,194 @@
+//! Оформление (заливка, обводка, толщина) выделенных фигур или новых фигур.
+//! Одна точка правки для панели «Свойства», квадратов цвета и образцов.
+
+use crate::app::UDrawApp;
+use ud_model::command::SetStyle;
+use ud_model::{Command, Paint, Rgba, StrokeStyle, Style};
+
+/// Какой цвет правят квадраты цвета и образцы: заливку или обводку.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorTarget {
+    #[default]
+    Fill,
+    Stroke,
+}
+
+impl ColorTarget {
+    #[must_use]
+    pub const fn other(self) -> Self {
+        match self {
+            Self::Fill => Self::Stroke,
+            Self::Stroke => Self::Fill,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fill => "Заливка",
+            Self::Stroke => "Обводка",
+        }
+    }
+}
+
+/// Поля оформления, которые правит интерфейс.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Appearance {
+    pub stroke: bool,
+    pub stroke_color: [f32; 4],
+    pub width: f64,
+    pub fill: bool,
+    pub fill_color: [f32; 4],
+}
+
+fn rgba([r, g, b, a]: [f32; 4]) -> Paint {
+    Paint::Solid(Rgba::new(r, g, b, a))
+}
+
+fn components(paint: Paint) -> [f32; 4] {
+    let Paint::Solid(c) = paint;
+    [c.r, c.g, c.b, c.a]
+}
+
+impl Appearance {
+    /// Оформление фигуры; выключенные цвета берутся из `fallback`, чтобы включение не давало чёрный.
+    fn of(style: &Style, fallback: &Self) -> Self {
+        Self {
+            stroke: style.stroke.is_some(),
+            stroke_color: style.stroke.map_or(fallback.stroke_color, |s| components(s.paint)),
+            width: style.stroke.map_or(fallback.width, |s| s.width),
+            fill: style.fill.is_some(),
+            fill_color: style.fill.map_or(fallback.fill_color, components),
+        }
+    }
+
+    /// Цвет цели; `None` — цель выключена («без цвета»).
+    #[must_use]
+    pub const fn color(&self, target: ColorTarget) -> Option<[f32; 4]> {
+        match target {
+            ColorTarget::Fill if self.fill => Some(self.fill_color),
+            ColorTarget::Stroke if self.stroke => Some(self.stroke_color),
+            _ => None,
+        }
+    }
+
+    /// Цвет цели, даже если она выключена (для диалога выбора цвета).
+    #[must_use]
+    pub const fn raw_color(&self, target: ColorTarget) -> [f32; 4] {
+        match target {
+            ColorTarget::Fill => self.fill_color,
+            ColorTarget::Stroke => self.stroke_color,
+        }
+    }
+
+    /// Задаёт цвет цели; `None` выключает её.
+    pub fn set_color(&mut self, target: ColorTarget, color: Option<[f32; 4]>) {
+        let (enabled, slot) = match target {
+            ColorTarget::Fill => (&mut self.fill, &mut self.fill_color),
+            ColorTarget::Stroke => (&mut self.stroke, &mut self.stroke_color),
+        };
+        *enabled = color.is_some();
+        if let Some(c) = color {
+            *slot = c;
+        }
+    }
+
+    /// Меняет местами заливку и обводку (Shift+X).
+    pub fn swap(&mut self) {
+        std::mem::swap(&mut self.fill, &mut self.stroke);
+        std::mem::swap(&mut self.fill_color, &mut self.stroke_color);
+    }
+
+    /// Переносит на стиль только поля, изменённые относительно `before`.
+    fn apply_diff(&self, before: &Self, style: &mut Style, template: StrokeStyle) {
+        if self.fill != before.fill || self.fill_color != before.fill_color {
+            style.fill = self.fill.then(|| rgba(self.fill_color));
+        }
+        if self.stroke != before.stroke {
+            style.stroke = self.stroke.then(|| StrokeStyle {
+                paint: rgba(self.stroke_color),
+                width: self.width,
+                ..style.stroke.unwrap_or(template)
+            });
+        }
+        if let Some(stroke) = &mut style.stroke {
+            if self.stroke_color != before.stroke_color {
+                stroke.paint = rgba(self.stroke_color);
+            }
+            if (self.width - before.width).abs() > f64::EPSILON {
+                stroke.width = self.width;
+            }
+        }
+    }
+}
+
+/// Оформление новых фигур из настроек инструмента.
+fn defaults(app: &UDrawApp) -> Appearance {
+    let s = &app.settings;
+    Appearance {
+        stroke: s.stroke_enabled,
+        stroke_color: s.stroke_color,
+        width: s.stroke_width,
+        fill: s.fill_enabled,
+        fill_color: s.fill_color,
+    }
+}
+
+/// Что показывать: оформление первой выделенной фигуры, без выделения — новых фигур.
+#[must_use]
+pub fn current(app: &UDrawApp) -> Appearance {
+    let defaults = defaults(app);
+    app.selection
+        .first()
+        .and_then(|&id| app.doc.doc.shape(id))
+        .map_or(defaults, |(_, style)| Appearance::of(style, &defaults))
+}
+
+/// Как записать правку в историю.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKind {
+    /// Отдельный шаг (клик по образцу, «OK» в диалоге).
+    Step,
+    /// Часть жеста (ползунок): один шаг до отпускания.
+    Gesture,
+}
+
+/// Применяет правку `edit` (относительно `before`) к выделенным фигурам и делает
+/// её оформлением новых фигур, как в Illustrator.
+pub fn apply(app: &mut UDrawApp, before: &Appearance, edit: &Appearance, kind: EditKind) {
+    if edit == before {
+        return;
+    }
+    let s = &mut app.settings;
+    s.stroke_enabled = edit.stroke;
+    s.stroke_color = edit.stroke_color;
+    s.stroke_width = edit.width;
+    s.fill_enabled = edit.fill;
+    s.fill_color = edit.fill_color;
+    let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
+    let commands: Vec<Box<dyn Command>> = app
+        .selection
+        .iter()
+        .filter(|&&id| app.doc.doc.is_editable(id))
+        .filter_map(|&id| {
+            let mut style = *app.doc.doc.shape(id)?.1;
+            edit.apply_diff(before, &mut style, template);
+            Some(Box::new(SetStyle::new(id, style)) as Box<dyn Command>)
+        })
+        .collect();
+    if commands.is_empty() {
+        return;
+    }
+    match kind {
+        EditKind::Step => app.execute_all(commands, None),
+        EditKind::Gesture => app.execute_ui_edit(commands),
+    }
+}
+
+/// Задаёт цвет цели одним шагом истории.
+pub fn set_target_color(app: &mut UDrawApp, target: ColorTarget, color: Option<[f32; 4]>) {
+    let before = current(app);
+    let mut edit = before;
+    edit.set_color(target, color);
+    apply(app, &before, &edit, EditKind::Step);
+}

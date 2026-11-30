@@ -101,6 +101,7 @@ pub const LAYER_COLORS: [Color32; 8] = [
 pub const TITLE_SIZE: f32 = 15.0;
 pub const TEXT_SIZE: f32 = 13.5;
 pub const ROW_HEIGHT: f32 = 30.0;
+pub const FIELD_HEIGHT: f32 = 28.0;
 pub const LABEL_WIDTH: f32 = 104.0;
 pub const LIST_ROW_HEIGHT: f32 = 34.0;
 pub const HEADER_HEIGHT: f32 = 32.0;

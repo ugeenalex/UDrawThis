@@ -14,6 +14,7 @@ mod pencil;
 mod select;
 mod shape;
 mod tool;
+pub mod transform;
 
 pub use bspline::BSplineTool;
 pub use fill::FillTool;
@@ -23,7 +24,7 @@ pub use pen::PenTool;
 pub use pencil::PencilTool;
 pub use select::SelectTool;
 pub use shape::{ShapeKind, ShapeTool};
-pub use tool::{Overlay, OverlayHandle, Tool, ToolCtx, ToolOutput, next_group};
+pub use tool::{Overlay, OverlayHandle, Tool, ToolCtx, ToolCursor, ToolOutput, next_group};
 
 use ud_model::{Document, NodeId};
 

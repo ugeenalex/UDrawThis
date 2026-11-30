@@ -1,6 +1,6 @@
 //! Инструменты правки: выбор, узлы, заливка, B-сплайн.
 
-use kurbo::{Point, Rect, Vec2};
+use kurbo::{Point, Rect, Shape, Vec2};
 use ud_model::command::AddNode;
 use ud_model::{
     BezierNode, BezierPath, Document, Geometry, History, Node, NodeId, NodeType, Paint, Primitive, Rgba, Style,
@@ -233,4 +233,28 @@ fn bspline_tool_builds_closed_spline() {
     let Geometry::BSpline(spline) = h.geometry(id) else { panic!() };
     assert!(spline.closed);
     assert_eq!(spline.ctrl.len(), 3);
+}
+
+#[test]
+fn select_handles_scale_and_rotate_in_one_undo_step() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), filled());
+    h.selection = vec![a];
+    let mut tool = SelectTool::default();
+
+    // Правый нижний угол (20, 20) тянем в (40, 30): левый верхний остаётся на месте.
+    h.drag(&mut tool, Point::new(20.0, 20.0), Point::new(40.0, 30.0), NONE);
+    let Geometry::Primitive(Primitive::Rect { rect: r, .. }) = h.geometry(a) else {
+        panic!("прямоугольник остаётся примитивом")
+    };
+    assert!((r.x0, r.y0, r.x1, r.y1) == (0.0, 0.0, 40.0, 30.0), "{r:?}");
+    h.history.undo(&mut h.doc).unwrap();
+    assert_eq!(h.geometry(a), rect(0.0, 0.0), "весь жест — один шаг отмены");
+
+    // За правым верхним углом — поворот: фигура становится контуром, центр на месте.
+    h.drag(&mut tool, Point::new(30.0, -10.0), Point::new(30.0, 30.0), NONE);
+    let rotated = h.geometry(a);
+    assert!(matches!(rotated, Geometry::Bezier(_)));
+    let c = rotated.to_bezpath().bounding_box().center();
+    assert!((c - Point::new(10.0, 10.0)).hypot() < 1e-6, "{c:?}");
 }

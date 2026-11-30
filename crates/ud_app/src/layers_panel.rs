@@ -1,0 +1,458 @@
+//! Панель «Слои» по расположению как в Photoshop: сверху режим наложения и
+//! непрозрачность активного слоя, список с видимостью, миниатюрой, именем и
+//! замком, внизу кнопки «Новый слой», «Новая папка», «Удалить». Слои и папки
+//! перетаскиваются: между строками — порядок, на папку — внутрь неё.
+
+use crate::app::UDrawApp;
+use crate::i18n::tr;
+use crate::icons;
+use crate::theme::{self, LAYER_COLORS, LIST_ROW_HEIGHT};
+use crate::widgets::{self, PANEL_MARGIN};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
+use std::collections::{HashMap, HashSet};
+use ud_model::command::{AddNode, RemoveNode, ReparentNode, SetNodeProps};
+use ud_model::kurbo::Affine;
+use ud_model::{BlendMode, Command, Document, Node, NodeId, NodeProps};
+use ud_render_cpu::render_to_pixmap;
+use ud_scene::{SceneOptions, build_layer};
+
+/// Колонка видимости слева от разделителя.
+const EYE_COLUMN: f32 = 36.0;
+/// Миниатюра слоя.
+const THUMB: Vec2 = Vec2::new(36.0, 26.0);
+/// Отступ вложенности в папку (§4 гайда).
+const INDENT: f32 = 16.0;
+/// Как часто перерисовывать миниатюры, пока документ меняется, секунды.
+const THUMB_INTERVAL: f64 = 0.25;
+
+/// Куда бросить перетаскиваемый слой.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropTarget {
+    Above(NodeId),
+    Below(NodeId),
+    Into(NodeId),
+}
+
+/// Строка списка: слой или папка на своей глубине.
+struct Row {
+    id: NodeId,
+    depth: usize,
+    folder: bool,
+}
+
+/// Состояние панели слоёв между кадрами.
+#[derive(Default)]
+pub struct LayersPanel {
+    renaming: Option<(NodeId, String)>,
+    pub(crate) canvas_edit: Option<(u32, u32)>,
+    collapsed: HashSet<NodeId>,
+    dragging: Option<NodeId>,
+    thumbs: HashMap<NodeId, (u64, TextureHandle)>,
+    thumbs_time: f64,
+}
+
+impl std::fmt::Debug for LayersPanel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayersPanel").field("dragging", &self.dragging).finish_non_exhaustive()
+    }
+}
+
+/// Слои и папки сверху вниз, как в списке; содержимое свёрнутых папок пропускается.
+fn rows(doc: &Document, collapsed: &HashSet<NodeId>) -> Vec<Row> {
+    fn walk(doc: &Document, ids: &[NodeId], depth: usize, collapsed: &HashSet<NodeId>, out: &mut Vec<Row>) {
+        for &id in ids.iter().rev() {
+            let Some(node) = doc.node(id).filter(|n| n.is_layer()) else { continue };
+            out.push(Row { id, depth, folder: node.is_folder() });
+            if node.is_folder() && !collapsed.contains(&id) {
+                walk(doc, node.children(), depth + 1, collapsed, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(doc, doc.layers(), 0, collapsed, &mut out);
+    out
+}
+
+/// Куда вставить новый слой или папку: в активную папку наверх, иначе над активным слоем.
+fn insert_place(doc: &Document, active: Option<NodeId>) -> (Option<NodeId>, Option<usize>) {
+    let Some(active) = active else { return (None, None) };
+    if doc.node(active).is_some_and(Node::is_folder) {
+        return (Some(active), None);
+    }
+    doc.position_of(active).map_or((None, None), |(parent, index)| (parent, Some(index + 1)))
+}
+
+/// Родитель и место для переноса `moved` по цели бросания.
+fn drop_place(doc: &Document, moved: NodeId, target: DropTarget) -> Option<(Option<NodeId>, usize)> {
+    let (parent, index) = match target {
+        DropTarget::Into(folder) => (Some(folder), doc.children_of(Some(folder)).len()),
+        DropTarget::Above(row) | DropTarget::Below(row) => {
+            let (parent, index) = doc.position_of(row)?;
+            (parent, if matches!(target, DropTarget::Above(_)) { index + 1 } else { index })
+        }
+    };
+    if parent.is_some_and(|p| doc.is_inside(p, moved)) {
+        return None;
+    }
+    let (old_parent, old_index) = doc.position_of(moved)?;
+    // Индекс считается после того, как узел вынут со старого места.
+    let index = if old_parent == parent && old_index < index { index - 1 } else { index };
+    (old_parent != parent || old_index != index).then_some((parent, index))
+}
+
+fn set_props(id: NodeId, current: &NodeProps, edit: impl FnOnce(&mut NodeProps)) -> Box<dyn Command> {
+    let mut props = current.clone();
+    edit(&mut props);
+    Box::new(SetNodeProps::new(id, props))
+}
+
+fn stripe(id: NodeId) -> Color32 {
+    // Цвет по ключу слоя: не меняется при перестановке.
+    #[allow(clippy::cast_possible_truncation)]
+    LAYER_COLORS[(id.raw() % LAYER_COLORS.len() as u64) as usize]
+}
+
+pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    let palette = theme::palette(ui.ctx());
+    let mut commands: Vec<Box<dyn Command>> = Vec::new();
+    // Куда добавят новый слой или папку и кто там уже был: новый узел станет активным.
+    let place = insert_place(&app.doc.doc, app.active_layer).0;
+    let siblings_before = app.doc.doc.children_of(place).to_vec();
+
+    // Кнопки внизу панели.
+    egui::Panel::bottom("layers-buttons")
+        .frame(egui::Frame::new().fill(palette.header))
+        .resizable(false)
+        .show(ui, |ui| bottom_bar(app, ui, &mut commands));
+
+    widgets::panel_header(ui, tr("Слои"));
+    let opacity_edit = top_controls(app, ui, &mut commands);
+    ui.add_space(4.0);
+
+    let doc = &app.doc.doc;
+    let panel = &mut app.layers_panel;
+    let rows = rows(doc, &panel.collapsed);
+    panel.refresh_thumbs(ui.ctx(), doc);
+    let mut activate = None;
+    let mut drop_target = None;
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+
+    egui::ScrollArea::vertical().id_salt("layers-list").auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for row in &rows {
+            let Some(node) = doc.node(row.id) else { continue };
+            let props = node.props();
+            let id = row.id;
+            let size = Vec2::new(ui.available_width(), LIST_ROW_HEIGHT);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+            let active = app.active_layer == Some(id);
+            widgets::paint_list_row(ui, rect, response.hovered(), active, stripe(id));
+            let painter = ui.painter_at(rect);
+
+            // Видимость — своя колонка с разделителем.
+            let eye_rect =
+                Rect::from_center_size(rect.left_center() + Vec2::new(EYE_COLUMN / 2.0 + 2.0, 0.0), Vec2::splat(24.0));
+            let eye = ui.interact(eye_rect, response.id.with("eye"), Sense::click());
+            let eye_icon = if props.visible { icons::EYE } else { icons::EYE_OFF };
+            widgets::paint_icon_button(ui, eye_rect, eye_icon, true, props.visible, &eye);
+            if eye.on_hover_text(tr("Видимость")).clicked() {
+                commands.push(set_props(id, &props, |p| p.visible = !props.visible));
+            }
+            painter.vline(rect.left() + EYE_COLUMN + 4.0, rect.y_range(), Stroke::new(1.0, palette.bg));
+
+            #[allow(clippy::cast_precision_loss)]
+            let mut x = rect.left() + EYE_COLUMN + 10.0 + row.depth as f32 * INDENT;
+            if row.folder {
+                let open = !panel.collapsed.contains(&id);
+                let chevron_rect = Rect::from_center_size(Pos2::new(x + 7.0, rect.center().y), Vec2::splat(18.0));
+                let chevron = ui.interact(chevron_rect, response.id.with("open"), Sense::click());
+                let icon = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
+                egui::Image::new(icon).tint(palette.text_weak).paint_at(ui, chevron_rect.shrink(2.0));
+                if chevron.clicked() && !panel.collapsed.remove(&id) {
+                    panel.collapsed.insert(id);
+                }
+                x += 18.0;
+                let folder_rect = Rect::from_center_size(Pos2::new(x + 10.0, rect.center().y), Vec2::splat(16.0));
+                egui::Image::new(icons::FOLDER).tint(palette.text).paint_at(ui, folder_rect);
+                x += 26.0;
+            } else {
+                let thumb_rect = Rect::from_min_size(Pos2::new(x, rect.center().y - THUMB.y / 2.0), THUMB);
+                panel.paint_thumb(ui, thumb_rect, doc, id);
+                x += THUMB.x + 8.0;
+            }
+
+            // Замок справа: виден, когда слой заблокирован или строка под курсором.
+            let lock_rect = Rect::from_center_size(rect.right_center() - Vec2::new(20.0, 0.0), Vec2::splat(24.0));
+            let lock = ui.interact(lock_rect, response.id.with("lock"), Sense::click());
+            if props.locked || response.hovered() || lock.hovered() {
+                let icon = if props.locked { icons::LOCK } else { icons::LOCK_OPEN };
+                widgets::paint_icon_button(ui, lock_rect, icon, true, props.locked, &lock);
+            }
+            if lock.on_hover_text(tr("Блокировка")).clicked() {
+                commands.push(set_props(id, &props, |p| p.locked = !props.locked));
+            }
+
+            let text_rect =
+                Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(lock_rect.left() - 4.0, rect.bottom()));
+            match &mut panel.renaming {
+                Some((rid, text)) if *rid == id => {
+                    let edit = ui.put(text_rect.shrink2(Vec2::new(0.0, 4.0)), egui::TextEdit::singleline(text));
+                    edit.request_focus();
+                    if edit.lost_focus() {
+                        let name = text.trim().to_owned();
+                        if !name.is_empty() && name != props.name && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            commands.push(set_props(id, &props, |p| p.name = name));
+                        }
+                        panel.renaming = None;
+                    }
+                }
+                _ => {
+                    let font = egui::FontId::proportional(theme::TEXT_SIZE);
+                    let color = if props.visible { palette.text } else { palette.text_weak };
+                    ui.painter_at(text_rect).text(
+                        text_rect.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        &props.name,
+                        font,
+                        color,
+                    );
+                }
+            }
+
+            if response.drag_started() {
+                panel.dragging = Some(id);
+            }
+            if let (Some(moved), Some(p)) = (panel.dragging, pointer)
+                && moved != id
+                && rect.contains(p)
+            {
+                let t = (p.y - rect.top()) / rect.height();
+                let target = if row.folder && (0.25..0.75).contains(&t) {
+                    DropTarget::Into(id)
+                } else if t < 0.5 {
+                    DropTarget::Above(id)
+                } else {
+                    DropTarget::Below(id)
+                };
+                paint_drop_marker(ui, rect, target, palette.accent);
+                drop_target = Some(target);
+            }
+            let response = response.on_hover_text(tr("Двойной клик — переименовать, перетаскивание — порядок"));
+            if response.clicked() || response.drag_started() {
+                activate = Some(id);
+            }
+            if response.double_clicked() {
+                panel.renaming = Some((id, props.name.clone()));
+            }
+        }
+    });
+
+    if let Some(moved) = panel.dragging {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if ui.input(|i| i.pointer.any_released()) {
+            panel.dragging = None;
+            if let Some((parent, index)) = drop_target.and_then(|t| drop_place(doc, moved, t)) {
+                commands.push(Box::new(ReparentNode::new("порядок слоёв", moved, parent, index)));
+            }
+        }
+    }
+    if let Some(id) = activate {
+        app.active_layer = Some(id);
+    }
+    app.execute_all(commands, None);
+    let doc = &app.doc.doc;
+    if let Some(&created) = doc.children_of(place).iter().find(|id| !siblings_before.contains(id)) {
+        app.active_layer = Some(created);
+    }
+    // Непрозрачность перетаскиванием: один шаг истории на весь жест.
+    if let Some(cmd) = opacity_edit {
+        app.execute_ui_edit(vec![cmd]);
+    }
+}
+
+fn paint_drop_marker(ui: &egui::Ui, rect: Rect, target: DropTarget, accent: Color32) {
+    let painter = ui.painter();
+    match target {
+        DropTarget::Above(_) => {
+            painter.hline(rect.x_range(), rect.top() + 1.0, Stroke::new(2.0, accent));
+        }
+        DropTarget::Below(_) => {
+            painter.hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(2.0, accent));
+        }
+        DropTarget::Into(_) => {
+            painter.rect_stroke(rect.shrink(1.0), 2.0, Stroke::new(2.0, accent), egui::StrokeKind::Inside);
+        }
+    }
+}
+
+/// Режим наложения и непрозрачность активного слоя или папки.
+fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Command>>) -> Option<Box<dyn Command>> {
+    let mut opacity_edit = None;
+    let (id, props) = app.active_layer.and_then(|id| app.doc.doc.node(id).map(|n| (id, n.props())))?;
+    widgets::panel_body(ui, |ui| {
+        ui.horizontal(|ui| {
+            let field_width = 72.0;
+            let combo_width = (ui.available_width() - field_width - 6.0).max(80.0);
+            let mut blend = props.blend;
+            egui::ComboBox::from_id_salt("blend")
+                .width(combo_width)
+                .selected_text(tr(blend.label()))
+                .show_ui(ui, |ui| {
+                    for mode in BlendMode::ALL {
+                        ui.selectable_value(&mut blend, mode, tr(mode.label()));
+                    }
+                })
+                .response
+                .on_hover_text(tr("Наложение"));
+            if blend != props.blend {
+                commands.push(set_props(id, &props, |p| p.blend = blend));
+            }
+            let mut opacity = props.opacity * 100.0;
+            let field = egui::DragValue::new(&mut opacity).range(0.0..=100.0).suffix(" %").max_decimals(0);
+            let response = ui.add_sized([field_width, theme::FIELD_HEIGHT], field).on_hover_text(tr("Непрозрачность"));
+            if response.changed() {
+                opacity_edit = Some(set_props(id, &props, |p| p.opacity = opacity / 100.0));
+            }
+        });
+    });
+    opacity_edit
+}
+
+fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Command>>) {
+    let doc = &app.doc.doc;
+    let active = app.active_layer;
+    // Последний слой с фигурами не удаляется: рисовать было бы некуда.
+    let remaining = active.map_or(0, |a| doc.drawing_layers().into_iter().filter(|&l| !doc.is_inside(l, a)).count());
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), theme::HEADER_HEIGHT),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.add_space(PANEL_MARGIN - 4.0);
+            if widgets::icon_button(ui, icons::TRASH, active.is_some() && remaining > 0, tr("Удалить слой или папку"))
+                .clicked()
+                && let Some(id) = active
+            {
+                commands.push(Box::new(RemoveNode::new(id)));
+            }
+            if widgets::icon_button(ui, icons::FOLDER_PLUS, true, tr("Новая папка")).clicked() {
+                let (parent, index) = insert_place(doc, active);
+                let name = doc.unique_layer_name(tr("Папка"));
+                commands.push(Box::new(AddNode::new("новая папка", Node::folder(name), parent, index)));
+            }
+            if widgets::icon_button(ui, icons::LAYER_PLUS, true, tr("Новый слой")).clicked() {
+                let (parent, index) = insert_place(doc, active);
+                let name = doc.unique_layer_name(tr("Слой"));
+                commands.push(Box::new(AddNode::new("новый слой", Node::layer(name), parent, index)));
+            }
+        },
+    );
+}
+
+impl LayersPanel {
+    /// Перерисовывает устаревшие миниатюры, но не чаще [`THUMB_INTERVAL`].
+    fn refresh_thumbs(&mut self, ctx: &egui::Context, doc: &Document) {
+        let now = ctx.input(|i| i.time);
+        let layers = doc.drawing_layers();
+        self.thumbs.retain(|id, _| layers.contains(id));
+        let stale: Vec<NodeId> =
+            layers.into_iter().filter(|id| self.thumbs.get(id).is_none_or(|(rev, _)| *rev != doc.revision())).collect();
+        if stale.is_empty() {
+            return;
+        }
+        let waited = now - self.thumbs_time;
+        if waited < THUMB_INTERVAL && stale.iter().all(|id| self.thumbs.contains_key(id)) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(THUMB_INTERVAL - waited));
+            return;
+        }
+        self.thumbs_time = now;
+        for id in stale {
+            let texture = render_thumb(ctx, doc, id);
+            self.thumbs.insert(id, (doc.revision(), texture));
+        }
+    }
+
+    /// Миниатюра: холст в пропорциях документа на шахматке или его фоне.
+    fn paint_thumb(&self, ui: &egui::Ui, rect: Rect, doc: &Document, id: NodeId) {
+        let p = theme::palette(ui.ctx());
+        let inner = fit_rect(rect, doc);
+        let painter = ui.painter();
+        match doc.canvas.background {
+            Some(bg) => {
+                let [r, g, b, a] = bg.to_rgba8();
+                painter.rect_filled(inner, 0.0, Color32::from_rgba_unmultiplied(r, g, b, a));
+            }
+            None => paint_checker(painter, inner),
+        }
+        if let Some((_, texture)) = self.thumbs.get(&id) {
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            painter.image(texture.id(), inner, uv, Color32::WHITE);
+        }
+        painter.rect_stroke(inner, 0.0, Stroke::new(1.0, p.separator), egui::StrokeKind::Outside);
+    }
+}
+
+/// Прямоугольник в пропорциях холста, вписанный в `rect`.
+fn fit_rect(rect: Rect, doc: &Document) -> Rect {
+    #[allow(clippy::cast_precision_loss)]
+    let aspect = doc.canvas.width.max(1) as f32 / doc.canvas.height.max(1) as f32;
+    let size = if aspect > rect.width() / rect.height() {
+        Vec2::new(rect.width(), rect.width() / aspect)
+    } else {
+        Vec2::new(rect.height() * aspect, rect.height())
+    };
+    Rect::from_center_size(rect.center(), size)
+}
+
+fn paint_checker(painter: &egui::Painter, rect: Rect) {
+    painter.rect_filled(rect, 0.0, Color32::WHITE);
+    let cell = 4.0;
+    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    let (mut y, mut row) = (rect.top(), 0);
+    while y < rect.bottom() {
+        let mut x = rect.left() + if row % 2 == 0 { 0.0 } else { cell };
+        while x < rect.right() {
+            painter.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::splat(cell)), 0.0, Color32::from_gray(210));
+            x += cell * 2.0;
+        }
+        y += cell;
+        row += 1;
+    }
+}
+
+/// Слой без собственных эффектов на прозрачном фоне, в двойном разрешении миниатюры.
+fn render_thumb(ctx: &egui::Context, doc: &Document, id: NodeId) -> TextureHandle {
+    let opts = SceneOptions { background: false, hidden_layers: true, layer_effects: false };
+    let ops = build_layer(doc, id, opts);
+    let scale = 2.0 * ctx.pixels_per_point();
+    let size = fit_rect(Rect::from_min_size(Pos2::ZERO, THUMB), doc).size() * scale;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (w, h) = (size.x.round().max(1.0) as u32, size.y.round().max(1.0) as u32);
+    let k = f64::from(w) / f64::from(doc.canvas.width.max(1));
+    let image = render_to_pixmap(&ops, w, h, Affine::scale(k)).map_or_else(
+        || egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]),
+        |pixmap| egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], pixmap.data()),
+    );
+    ctx.load_texture(format!("layer-thumb-{}", id.raw()), image, TextureOptions::LINEAR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ud_model::History;
+
+    #[test]
+    fn drop_places_account_for_removal() {
+        let mut doc = Document::default();
+        let mut history = History::default();
+        for name in ["b", "c"] {
+            history.execute(&mut doc, Box::new(AddNode::new("", Node::layer(name), None, None))).unwrap();
+        }
+        history.execute(&mut doc, Box::new(AddNode::new("", Node::folder("f"), None, None))).unwrap();
+        let [a, b, c, f] = [doc.layers()[0], doc.layers()[1], doc.layers()[2], doc.layers()[3]];
+        // «a» над «c»: c на индексе 2, после изъятия «a» — на 1, значит «a» встаёт на 2.
+        assert_eq!(drop_place(&doc, a, DropTarget::Above(c)), Some((None, 2)));
+        assert_eq!(drop_place(&doc, a, DropTarget::Below(b)), None, "место не меняется");
+        assert_eq!(drop_place(&doc, c, DropTarget::Into(f)), Some((Some(f), 0)));
+        assert_eq!(drop_place(&doc, f, DropTarget::Into(f)), None);
+    }
+}

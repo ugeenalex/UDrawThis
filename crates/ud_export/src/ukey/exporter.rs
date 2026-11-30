@@ -118,10 +118,12 @@ fn prepare_layers<'a>(
     sprite_dir: &str,
     report: &mut ExportReport,
 ) -> Result<Vec<PreparedLayer<'a>>, ExportError> {
-    doc.layers()
-        .iter()
-        .filter_map(|&id| doc.node(id).map(|node| (id, node)))
+    // Папки не становятся частями: слои из них идут в корень с учётом видимости папок.
+    doc.drawing_layers()
+        .into_iter()
+        .filter_map(|id| doc.node(id).map(|node| (id, node)))
         .map(|(id, node)| {
+            let (visible, opacity) = doc.effective_visibility(id);
             if node.blend != BlendMode::Normal {
                 report.warnings.push(format!(
                     "режим «{}» слоя «{}» в .ukey не переносится",
@@ -132,8 +134,8 @@ fn prepare_layers<'a>(
             Ok(PreparedLayer {
                 id,
                 name: &node.name,
-                visible: node.visible,
-                opacity: node.opacity,
+                visible,
+                opacity,
                 sprite: format!("{sprite_dir}/{}_{}.png", id.raw(), slug(&node.name)),
                 raster: rasterize_layer(doc, id)?,
             })

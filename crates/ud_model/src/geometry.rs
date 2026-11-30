@@ -1,4 +1,4 @@
-use kurbo::{BezPath, CubicBez, Ellipse, PathEl, Point, Rect, RoundedRect, Shape, Vec2};
+use kurbo::{Affine, BezPath, CubicBez, Ellipse, PathEl, Point, Rect, RoundedRect, Shape, Vec2};
 use serde::{Deserialize, Serialize};
 
 /// Тип узла контура: определяет, как ведут себя ручки при редактировании.
@@ -141,6 +141,16 @@ impl BezierPath {
         self.nodes.iter_mut().for_each(|n| n.pos += delta);
     }
 
+    /// Аффинное преобразование: ручки — векторы, на них действует только линейная часть.
+    pub fn transform(&mut self, a: Affine) {
+        let linear = linear_part(a);
+        for n in &mut self.nodes {
+            n.pos = a * n.pos;
+            n.handle_in = (linear * n.handle_in.to_point()).to_vec2();
+            n.handle_out = (linear * n.handle_out.to_point()).to_vec2();
+        }
+    }
+
     /// Кривая для рендера и хит-теста.
     #[must_use]
     pub fn to_bezpath(&self) -> BezPath {
@@ -168,6 +178,18 @@ fn push_segment(path: &mut BezPath, a: &BezierNode, b: &BezierNode) {
     } else {
         path.curve_to(a.out_point(), b.in_point(), b.pos);
     }
+}
+
+/// Матрица без сдвига.
+fn linear_part(a: Affine) -> Affine {
+    let [m0, m1, m2, m3, _, _] = a.as_coeffs();
+    Affine::new([m0, m1, m2, m3, 0.0, 0.0])
+}
+
+/// Масштаб по осям, если матрица не поворачивает и не скашивает.
+fn axis_scale(a: Affine) -> Option<(f64, f64)> {
+    let [sx, b, c, sy, _, _] = a.as_coeffs();
+    (b.abs() < 1e-9 && c.abs() < 1e-9).then_some((sx, sy))
 }
 
 fn is_collinear(a: Vec2, b: Vec2) -> bool {
@@ -237,6 +259,27 @@ impl Primitive {
                 path.close_path();
                 path
             }
+        }
+    }
+}
+
+impl Primitive {
+    /// Тот же примитив после преобразования или `None`, если форма им не выражается.
+    fn transformed(&self, a: Affine) -> Option<Self> {
+        let (sx, sy) = axis_scale(a)?;
+        match *self {
+            Self::Ellipse { rect } => Some(Self::Ellipse { rect: a.transform_rect_bbox(rect) }),
+            Self::Rect { rect, radius } => {
+                let uniform = (sx.abs() - sy.abs()).abs() < 1e-9;
+                (radius == 0.0 || uniform)
+                    .then(|| Self::Rect { rect: a.transform_rect_bbox(rect), radius: radius * sx.abs() })
+            }
+            // Вершина многоугольника направлена вверх: отражение по вертикали её переворачивает.
+            Self::Polygon { center, radius, sides } => ((sx - sy).abs() < 1e-9 && sy > 0.0).then(|| Self::Polygon {
+                center: a * center,
+                radius: radius * sx,
+                sides,
+            }),
         }
     }
 }
@@ -343,6 +386,31 @@ impl Geometry {
         }
     }
 
+    /// Аффинное преобразование (масштаб, поворот, отражение).
+    /// Примитив остаётся параметрическим, пока это возможно без искажения:
+    /// эллипс и прямоугольник — при масштабе по осям, многоугольник — при
+    /// равномерном масштабе; иначе он становится контуром Безье.
+    #[must_use]
+    pub fn transformed(&self, a: Affine) -> Self {
+        let mut out = match self {
+            Self::Primitive(p) => match p.transformed(a) {
+                Some(p) => return Self::Primitive(p),
+                None => self.to_editable(),
+            },
+            other => other.clone(),
+        };
+        match &mut out {
+            Self::Bezier(path) => path.transform(a),
+            Self::Freehand { samples, fitted, .. } => {
+                fitted.transform(a);
+                samples.iter_mut().for_each(|s| s.pos = a * s.pos);
+            }
+            Self::BSpline(s) => s.ctrl.iter_mut().for_each(|p| *p = a * *p),
+            Self::Primitive(_) => unreachable!("примитив обработан выше"),
+        }
+        out
+    }
+
     /// Можно ли править узлы напрямую. Остальные виды при правке узлов
     /// превращаются в контур Безье ([`Self::to_editable`]).
     #[must_use]
@@ -425,6 +493,33 @@ mod tests {
         let a = ellipse.to_bezpath().bounding_box();
         let b = editable.to_bezpath().bounding_box();
         assert!((a.x0 - b.x0).abs() < 1e-6 && (a.y1 - b.y1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn transform_keeps_primitive_when_possible() {
+        let ellipse = Geometry::Primitive(Primitive::Ellipse { rect: Rect::new(0.0, 0.0, 10.0, 10.0) });
+        let scaled = ellipse.transformed(Affine::scale_non_uniform(2.0, 3.0));
+        assert_eq!(scaled, Geometry::Primitive(Primitive::Ellipse { rect: Rect::new(0.0, 0.0, 20.0, 30.0) }));
+        let rotated = ellipse.transformed(Affine::rotate(0.5));
+        assert!(matches!(rotated, Geometry::Bezier(_)));
+        let a = ellipse.to_bezpath().bounding_box().center();
+        let b = rotated.to_bezpath().bounding_box().center();
+        assert!((Affine::rotate(0.5) * a - b).hypot() < 1e-6);
+    }
+
+    #[test]
+    fn transform_moves_handles_linearly() {
+        let path = BezierPath {
+            nodes: vec![
+                BezierNode::smooth(Point::new(10.0, 0.0), Vec2::new(5.0, 0.0)),
+                BezierNode::corner(Point::ZERO),
+            ],
+            closed: false,
+        };
+        let a = Affine::translate((100.0, 0.0)) * Affine::scale(2.0);
+        let Geometry::Bezier(out) = Geometry::Bezier(path).transformed(a) else { panic!() };
+        assert_eq!(out.nodes[0].pos, Point::new(120.0, 0.0));
+        assert_eq!(out.nodes[0].handle_out, Vec2::new(10.0, 0.0));
     }
 
     #[test]

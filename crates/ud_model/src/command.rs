@@ -186,6 +186,74 @@ impl Command for MoveNode {
     }
 }
 
+/// Перенести узел к другому родителю (в папку, в другой слой) или в корень.
+#[derive(Debug)]
+pub struct ReparentNode {
+    label: &'static str,
+    id: NodeId,
+    parent: Option<NodeId>,
+    index: usize,
+    from: Option<(Option<NodeId>, usize)>,
+}
+
+impl ReparentNode {
+    #[must_use]
+    pub const fn new(label: &'static str, id: NodeId, parent: Option<NodeId>, index: usize) -> Self {
+        Self { label, id, parent, index, from: None }
+    }
+}
+
+impl Command for ReparentNode {
+    fn label(&self) -> &str {
+        self.label
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.from = Some(doc.reparent(self.id, self.parent, self.index)?);
+        Ok(())
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        if let Some((parent, index)) = self.from {
+            doc.reparent(self.id, parent, index)?;
+        }
+        Ok(())
+    }
+}
+
+/// Новый порядок детей одного родителя (упорядочивание фигур).
+#[derive(Debug)]
+pub struct ReorderChildren {
+    parent: Option<NodeId>,
+    order: Vec<NodeId>,
+}
+
+impl ReorderChildren {
+    #[must_use]
+    pub const fn new(parent: Option<NodeId>, order: Vec<NodeId>) -> Self {
+        Self { parent, order }
+    }
+
+    fn swap(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.order = doc.set_order(self.parent, self.order.clone())?;
+        Ok(())
+    }
+}
+
+impl Command for ReorderChildren {
+    fn label(&self) -> &str {
+        "порядок"
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+}
+
 /// Изменить параметры холста.
 #[derive(Debug)]
 pub struct SetCanvas {
@@ -256,6 +324,49 @@ impl Command for SetGeometry {
     /// Первая команда жеста хранит исходную геометрию — её и достаточно.
     fn absorb(&mut self, next: &dyn Command) -> bool {
         (next as &dyn Any).downcast_ref::<Self>().is_some_and(|n| n.id == self.id)
+    }
+}
+
+/// Заменить геометрию нескольких фигур сразу (трансформация выделения).
+/// В жесте поглощает следующие шаги с тем же набором фигур: хранится исходная геометрия.
+#[derive(Debug)]
+pub struct SetGeometries {
+    label: &'static str,
+    items: Vec<(NodeId, Geometry)>,
+}
+
+impl SetGeometries {
+    #[must_use]
+    pub fn new(label: &'static str, items: Vec<(NodeId, Geometry)>) -> Self {
+        Self { label, items }
+    }
+
+    fn swap(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        for (id, geometry) in &mut self.items {
+            std::mem::swap(doc.shape_mut(*id)?.0, geometry);
+        }
+        doc.touch();
+        Ok(())
+    }
+}
+
+impl Command for SetGeometries {
+    fn label(&self) -> &str {
+        self.label
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+
+    fn absorb(&mut self, next: &dyn Command) -> bool {
+        (next as &dyn Any)
+            .downcast_ref::<Self>()
+            .is_some_and(|n| n.items.iter().map(|i| i.0).eq(self.items.iter().map(|i| i.0)))
     }
 }
 
