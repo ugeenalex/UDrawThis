@@ -1532,6 +1532,48 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "i_float"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ecaff1ce29bcacd72cdf581ba6fce636ef4c4e0b2da7e7846dd0137d98141e2"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "i_key_sort"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14269ee362009550495e20650ff3c2bca14a8147fe251e216760381ffed90b6f"
+
+[[package]]
+name = "i_overlay"
+version = "9.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c72f9301c5ab9d2c207a4bdfefbc0b22b7a9750816e49585d4e44904b76390c9"
+dependencies = [
+ "i_float",
+ "i_key_sort",
+ "i_shape",
+ "i_tree",
+]
+
+[[package]]
+name = "i_shape"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa1878f91ef7921feaf1b2346253ebc5e661878b22d5715195c1d5dcf0f20ae5"
+dependencies = [
+ "i_float",
+]
+
+[[package]]
+name = "i_tree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "048af31de955890c62a8506fec511335a5089e91e1c516537add16f96c507d84"
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3486,7 +3528,7 @@ checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
 
 [[package]]
 name = "ud_brush"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "kurbo 0.13.1",
  "ud_model",
@@ -3494,7 +3536,7 @@ dependencies = [
 
 [[package]]
 name = "ud_export"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "kurbo 0.13.1",
  "serde",
@@ -3509,14 +3551,15 @@ dependencies = [
 
 [[package]]
 name = "ud_geom"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
+ "i_overlay",
  "kurbo 0.13.1",
 ]
 
 [[package]]
 name = "ud_io"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "image",
  "kurbo 0.13.1",
@@ -3530,7 +3573,7 @@ dependencies = [
 
 [[package]]
 name = "ud_model"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "kurbo 0.13.1",
  "serde",
@@ -3539,7 +3582,7 @@ dependencies = [
 
 [[package]]
 name = "ud_render_cpu"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "kurbo 0.13.1",
  "tiny-skia 0.12.0",
@@ -3549,7 +3592,7 @@ dependencies = [
 
 [[package]]
 name = "ud_render_vello"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "kurbo 0.13.1",
  "log",
@@ -3562,7 +3605,7 @@ dependencies = [
 
 [[package]]
 name = "ud_scene"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "kurbo 0.13.1",
  "ud_brush",
@@ -3571,7 +3614,7 @@ dependencies = [
 
 [[package]]
 name = "ud_tools"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "kurbo 0.13.1",
  "ud_geom",
@@ -3580,7 +3623,7 @@ dependencies = [
 
 [[package]]
 name = "udrawthis"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "eframe",
  "egui",
@@ -3615,7 +3658,7 @@ dependencies = [
 
 [[package]]
 name = "ukey_format"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",

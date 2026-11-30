@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -29,6 +29,8 @@ serde_json = "1"
 ron = "0.12"
 thiserror = "2"
 tiny-skia = "0.12"
+# Булевы операции над многоугольниками (контуры сплющиваются, результат подгоняется кривыми).
+i_overlay = "9.2"
 # Картинки для текстур и референсов: только PNG и JPEG.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }

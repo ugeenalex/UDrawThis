@@ -16,6 +16,7 @@ mod icons;
 mod images;
 mod layers_panel;
 mod panels;
+mod pathfinder;
 mod settings;
 mod swatches;
 mod theme;

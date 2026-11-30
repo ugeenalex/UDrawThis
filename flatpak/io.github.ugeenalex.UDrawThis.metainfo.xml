@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.6.0" date="2026-11-30">
+      <description>
+        <p>Pathfinder: unite, minus front, intersect and exclude overlap for selected shapes, from the Properties panel, the Edit menu and the canvas context menu.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-11-30">
       <description>
         <p>Images in documents: add an image or a tracing reference from the layers panel (reference layers are not exported), texture fills with scale, rotation and opacity, texture brushes that stamp an image along the path.</p>

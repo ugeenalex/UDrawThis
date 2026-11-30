@@ -35,3 +35,7 @@ pub const FLIP_V: ImageSource<'static> = include_image!("../../../assets/icons/f
 pub const PHOTO_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/photo-plus.svg");
 pub const REFERENCE: ImageSource<'static> = include_image!("../../../assets/icons/photo-scan.svg");
 pub const TEXTURE: ImageSource<'static> = include_image!("../../../assets/icons/texture.svg");
+pub const UNION: ImageSource<'static> = include_image!("../../../assets/icons/layers-union.svg");
+pub const SUBTRACT: ImageSource<'static> = include_image!("../../../assets/icons/layers-subtract.svg");
+pub const INTERSECT: ImageSource<'static> = include_image!("../../../assets/icons/layers-intersect.svg");
+pub const EXCLUDE: ImageSource<'static> = include_image!("../../../assets/icons/layers-difference.svg");

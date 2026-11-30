@@ -81,6 +81,21 @@ impl BezierPath {
         Self { nodes, closed: false }
     }
 
+    /// Замкнутый контур из замкнутой цепочки сегментов (последний кончается в начале первого).
+    #[must_use]
+    pub fn closed_from_cubics(cubics: &[CubicBez]) -> Self {
+        let mut out = Self::from_cubics(cubics);
+        if out.nodes.len() > 1 {
+            let last = out.nodes.pop().expect("узлов больше одного");
+            let first = &mut out.nodes[0];
+            first.handle_in = last.handle_in;
+            first.kind =
+                if is_collinear(first.handle_in, first.handle_out) { NodeType::Smooth } else { NodeType::Corner };
+        }
+        out.closed = true;
+        out
+    }
+
     /// Редактируемый контур из готовой кривой (первый подпуть).
     /// Квадратичные сегменты повышаются до кубических.
     #[must_use]
@@ -360,6 +375,9 @@ pub enum Geometry {
     },
     Primitive(Primitive),
     BSpline(BSpline),
+    /// Составной контур (результат булевой операции): несколько замкнутых
+    /// контуров, дыры задаёт правило заливки. Узлы не редактируются.
+    Compound(Vec<BezierPath>),
 }
 
 impl Geometry {
@@ -370,6 +388,13 @@ impl Geometry {
             Self::Bezier(path) | Self::Freehand { fitted: path, .. } => path.to_bezpath(),
             Self::Primitive(p) => p.to_bezpath(),
             Self::BSpline(s) => s.to_bezpath(),
+            Self::Compound(paths) => {
+                let mut out = BezPath::new();
+                for p in paths {
+                    out.extend(p.to_bezpath());
+                }
+                out
+            }
         }
     }
 
@@ -383,6 +408,7 @@ impl Geometry {
             }
             Self::Primitive(p) => p.translate(delta),
             Self::BSpline(s) => s.ctrl.iter_mut().for_each(|p| *p += delta),
+            Self::Compound(paths) => paths.iter_mut().for_each(|p| p.translate(delta)),
         }
     }
 
@@ -406,6 +432,7 @@ impl Geometry {
                 samples.iter_mut().for_each(|s| s.pos = a * s.pos);
             }
             Self::BSpline(s) => s.ctrl.iter_mut().for_each(|p| *p = a * *p),
+            Self::Compound(paths) => paths.iter_mut().for_each(|p| p.transform(a)),
             Self::Primitive(_) => unreachable!("примитив обработан выше"),
         }
         out
@@ -419,11 +446,11 @@ impl Geometry {
     }
 
     /// Геометрия для редактора точек: B-сплайн и Безье как есть,
-    /// штрих карандаша и примитив — контуром Безье.
+    /// штрих карандаша и примитив — контуром Безье, составной контур не меняется.
     #[must_use]
     pub fn to_editable(&self) -> Self {
         match self {
-            Self::Bezier(_) | Self::BSpline(_) => self.clone(),
+            Self::Bezier(_) | Self::BSpline(_) | Self::Compound(_) => self.clone(),
             Self::Freehand { fitted, .. } => Self::Bezier(fitted.clone()),
             Self::Primitive(p) => {
                 // kurbo не всегда закрывает путь эллипса — примитив замкнут по определению.
