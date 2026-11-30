@@ -14,6 +14,8 @@ pub struct Node {
     pub kind: NodeKind,
 }
 
+// Фигура крупнее слоя из-за текстурных красок, но слоёв единицы — упаковка в Box не окупится.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum NodeKind {
     /// Слой с фигурами или папка (`folder`) со слоями. Слой экспортируется
@@ -22,6 +24,9 @@ pub enum NodeKind {
         children: Vec<NodeId>,
         #[serde(default)]
         folder: bool,
+        /// Референс: картинка-подложка для обрисовки, в экспорт не попадает.
+        #[serde(default)]
+        reference: bool,
     },
     Shape {
         geometry: Geometry,
@@ -32,13 +37,22 @@ pub enum NodeKind {
 impl Node {
     #[must_use]
     pub fn layer(name: impl Into<String>) -> Self {
-        Self::with_kind(name, NodeKind::Layer { children: Vec::new(), folder: false })
+        Self::with_kind(name, NodeKind::Layer { children: Vec::new(), folder: false, reference: false })
     }
 
     /// Папка слоёв.
     #[must_use]
     pub fn folder(name: impl Into<String>) -> Self {
-        Self::with_kind(name, NodeKind::Layer { children: Vec::new(), folder: true })
+        Self::with_kind(name, NodeKind::Layer { children: Vec::new(), folder: true, reference: false })
+    }
+
+    /// Слой-референс: полупрозрачный и без экспорта.
+    #[must_use]
+    pub fn reference(name: impl Into<String>) -> Self {
+        Self {
+            opacity: 0.5,
+            ..Self::with_kind(name, NodeKind::Layer { children: Vec::new(), folder: false, reference: true })
+        }
     }
 
     #[must_use]
@@ -76,6 +90,11 @@ impl Node {
     #[must_use]
     pub const fn is_folder(&self) -> bool {
         matches!(self.kind, NodeKind::Layer { folder: true, .. })
+    }
+
+    #[must_use]
+    pub const fn is_reference(&self) -> bool {
+        matches!(self.kind, NodeKind::Layer { reference: true, .. })
     }
 
     #[must_use]

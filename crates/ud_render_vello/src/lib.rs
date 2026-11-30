@@ -5,9 +5,13 @@
 //! поэтому холст на GPU и экспорт PNG через tiny-skia строятся одним сборщиком.
 
 use kurbo::{Affine, Rect};
-use peniko::{BlendMode as PenikoBlend, Color, Compose, Fill, Mix};
-use ud_model::{BlendMode, FillRule, Rgba};
-use ud_scene::{DrawOp, RenderBackend};
+use peniko::{
+    BlendMode as PenikoBlend, Blob, Color, Compose, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat,
+    ImageQuality, Mix,
+};
+use std::sync::Arc;
+use ud_model::{BlendMode, FillRule, Pixels, Rgba};
+use ud_scene::{DrawOp, OpPaint, RenderBackend};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
 /// Формат, который vello пишет через storage-текстуру.
@@ -94,8 +98,16 @@ fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) {
                 scene.push_layer(Fill::NonZero, map_blend(*blend), *opacity, Affine::IDENTITY, &screen);
                 depth += 1;
             }
-            DrawOp::Fill { path, rule, color } => {
+            DrawOp::Fill { path, rule, paint: OpPaint::Solid(color) } => {
                 scene.fill(map_rule(*rule), transform, to_color(*color), None, path);
+            }
+            DrawOp::Fill { path, rule, paint: OpPaint::Image { pixels, transform: image_xf, opacity, repeat } } => {
+                let extend = if *repeat { Extend::Repeat } else { Extend::Pad };
+                let brush = ImageBrush::new(image_data(pixels))
+                    .with_extend(extend)
+                    .with_quality(ImageQuality::Medium)
+                    .with_alpha(*opacity);
+                scene.fill(map_rule(*rule), transform, &brush, Some(*image_xf), path);
             }
             DrawOp::PopLayer if depth > 0 => {
                 scene.pop_layer();
@@ -106,6 +118,19 @@ fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) {
     }
     for _ in 0..depth {
         scene.pop_layer();
+    }
+}
+
+/// Данные картинки для vello. Ключ блоба берётся из пикселей модели: он не меняется
+/// между кадрами, и vello не загружает картинку в атлас заново.
+fn image_data(pixels: &Pixels) -> ImageData {
+    let data: Arc<dyn AsRef<[u8]> + Send + Sync> = pixels.shared();
+    ImageData {
+        data: Blob::from_raw_parts(data, pixels.key()),
+        format: ImageFormat::Rgba8,
+        alpha_type: ImageAlphaType::AlphaPremultiplied,
+        width: pixels.width(),
+        height: pixels.height(),
     }
 }
 

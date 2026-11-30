@@ -1,0 +1,206 @@
+//! Картинки в документе: вставка картинки или референса из панели слоёв,
+//! текстурная заливка выделенных фигур и картинка для текстурной кисти.
+
+use crate::app::UDrawApp;
+use crate::i18n::{tf, tr};
+use crate::icons;
+use crate::toolbox::ToolKind;
+use crate::widgets;
+use eframe::egui;
+use ud_model::command::{AddNode, SetStyle};
+use ud_model::kurbo::{Rect, Shape};
+use ud_model::{Command, Geometry, ImageId, Node, NodeId, Paint, Primitive, Style, Texture};
+
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg"];
+/// Большая сторона штампа текстурной кисти: штампов на мазке сотни, крупнее не нужно.
+pub const STAMP_MAX_SIDE: u32 = 512;
+
+impl UDrawApp {
+    /// Диалог выбора PNG/JPEG; картинка добавляется в документ (уменьшенной до `max_side`).
+    pub(crate) fn import_image(&mut self, max_side: u32) -> Option<ImageId> {
+        let path = rfd::FileDialog::new().add_filter(tr("Картинка PNG или JPEG"), IMAGE_EXTENSIONS).pick_file()?;
+        let name = path.file_stem().map_or_else(|| tr("Картинка").to_owned(), |s| s.to_string_lossy().into_owned());
+        let asset = std::fs::read(&path)
+            .map_err(ud_io::IoError::from)
+            .and_then(|bytes| ud_io::decode_image(&name, bytes, max_side));
+        match asset {
+            Ok(asset) => Some(self.doc.doc.add_image(asset)),
+            Err(err) => {
+                self.error(tf("Не удалось открыть картинку {}: {}", &[&path.display(), &err]));
+                None
+            }
+        }
+    }
+
+    /// «Добавить картинку» (в активный слой) или «Добавить референс» (новый
+    /// полупрозрачный слой в самом низу, без экспорта). Картинка — прямоугольник
+    /// с текстурной заливкой, вписанный в холст; после вставки она выделена.
+    pub(crate) fn add_picture(&mut self, reference: bool) {
+        let target = if reference { None } else { self.drawing_layer() };
+        if !reference && target.is_none() {
+            self.error(tr("Выберите слой, в который вставить картинку"));
+            return;
+        }
+        let Some(image) = self.import_image(ud_io::MAX_IMAGE_SIDE) else { return };
+        let doc = &self.doc.doc;
+        let Some(asset) = doc.image(image) else { return };
+        let shape = picture_node(image, asset.name.clone(), asset.size(), doc.canvas.width, doc.canvas.height);
+        let group = ud_tools::next_group();
+        let layer = match target {
+            Some(layer) => layer,
+            None => {
+                let name = doc.unique_layer_name(tr("Референс"));
+                self.execute_all(
+                    vec![Box::new(AddNode::new("новый референс", Node::reference(name), None, Some(0)))],
+                    Some(group),
+                );
+                self.doc.doc.layers()[0]
+            }
+        };
+        let before = self.doc.doc.children_of(Some(layer)).to_vec();
+        self.execute_all(vec![Box::new(AddNode::new("картинка", shape, Some(layer), None))], Some(group));
+        let added: Vec<NodeId> =
+            self.doc.doc.children_of(Some(layer)).iter().copied().filter(|id| !before.contains(id)).collect();
+        // Сразу можно двигать и масштабировать.
+        if let Some(tool) = self.tools.current() {
+            tool.cancel();
+        }
+        self.tools.set_kind(ToolKind::Select);
+        self.selection = added;
+    }
+}
+
+/// Прямоугольник с картинкой, вписанный в холст `width × height` по центру (без увеличения).
+fn picture_node(image: ImageId, name: String, (w, h): (u32, u32), width: u32, height: u32) -> Node {
+    let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+    let canvas = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+    let scale = (canvas.width() / w).min(canvas.height() / h).min(1.0);
+    let rect = Rect::from_center_size(canvas.center(), (w * scale, h * scale));
+    let style = Style {
+        fill: Some(Paint::Texture(Texture::at(image, rect.origin(), scale))),
+        stroke: None,
+        ..Style::default()
+    };
+    Node::shape(name, Geometry::Primitive(Primitive::Rect { rect, radius: 0.0 }), style)
+}
+
+/// Текстуры выделенных фигур: правится первая, остальные получают те же значения.
+pub(crate) fn first_texture(app: &UDrawApp) -> Option<Texture> {
+    app.selection.iter().find_map(|&id| app.doc.doc.shape(id)?.1.fill?.texture())
+}
+
+/// Команды, которые меняют заливку каждой редактируемой фигуры выделения.
+fn restyle(app: &UDrawApp, mut edit: impl FnMut(&Geometry, &mut Style)) -> Vec<Box<dyn Command>> {
+    let doc = &app.doc.doc;
+    app.selection
+        .iter()
+        .filter(|&&id| doc.is_editable(id))
+        .filter_map(|&id| {
+            let (geometry, style) = doc.shape(id)?;
+            let mut new = *style;
+            edit(geometry, &mut new);
+            (new != *style).then(|| Box::new(SetStyle::new(id, new)) as Box<dyn Command>)
+        })
+        .collect()
+}
+
+/// Текстура по габаритам фигуры: картинка один раз накрывает её по большей стороне.
+fn fitted_texture(image: ImageId, (w, h): (u32, u32), geometry: &Geometry) -> Texture {
+    let bounds = geometry.to_bezpath().bounding_box();
+    let scale = (bounds.width() / f64::from(w.max(1))).max(bounds.height() / f64::from(h.max(1)));
+    Texture::at(image, bounds.origin(), if scale > 1e-6 { scale } else { 1.0 })
+}
+
+/// Секция «Текстура» в «Свойствах»: заливка картинкой и её масштаб, поворот, непрозрачность.
+pub fn texture_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    if !app.selection.iter().any(|&id| app.doc.doc.is_editable(id)) {
+        return;
+    }
+    let current = first_texture(app);
+    let mut pick = false;
+    let mut remove = false;
+    // Масштаб (доля), поворот (°) и непрозрачность после правки в полях.
+    let mut edited: Option<(f64, f64, f32)> = None;
+    let buttons = |ui: &mut egui::Ui| {
+        if current.is_some() && widgets::icon_button(ui, icons::TRASH, true, tr("Убрать текстуру")).clicked()
+        {
+            remove = true;
+        }
+        if widgets::icon_button(ui, icons::TEXTURE, true, tr("Залить картинкой…")).clicked() {
+            pick = true;
+        }
+    };
+    widgets::section(ui, "texture", tr("Текстура"), buttons, |ui| {
+        let Some(texture) = current else {
+            widgets::hint(ui, tr("Заливка картинкой: кнопка справа в заголовке"));
+            return;
+        };
+        let name = app.doc.doc.image(texture.image).map_or("", |a| a.name.as_str());
+        widgets::prop_row(ui, tr("Картинка"), |ui| ui.label(name));
+        let mut scale = texture.scale() * 100.0;
+        let mut rotation = texture.rotation_deg();
+        let mut opacity = texture.opacity * 100.0;
+        let changed = [
+            widgets::prop_row(ui, tr("Масштаб"), |ui| {
+                ui.add(egui::DragValue::new(&mut scale).range(1.0..=10_000.0).suffix(" %").max_decimals(1)).changed()
+            }),
+            widgets::prop_row(ui, tr("Поворот"), |ui| {
+                ui.add(egui::DragValue::new(&mut rotation).range(-180.0..=180.0).suffix(" °").max_decimals(1)).changed()
+            }),
+            widgets::prop_row(ui, tr("Непрозрачность"), |ui| {
+                ui.add(egui::Slider::new(&mut opacity, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed()
+            }),
+        ];
+        if changed.contains(&true) {
+            edited = Some((scale / 100.0, rotation, opacity / 100.0));
+        }
+    });
+
+    if pick && let Some(image) = app.import_image(ud_io::MAX_IMAGE_SIDE) {
+        let size = app.doc.doc.image(image).map_or((1, 1), ud_model::ImageAsset::size);
+        let commands = restyle(app, |geometry, style| {
+            style.fill = Some(Paint::Texture(fitted_texture(image, size, geometry)));
+        });
+        app.execute_all(commands, None);
+    }
+    if remove {
+        let color = app.settings.fill_color;
+        let commands = restyle(app, |_, style| {
+            if style.fill.is_some_and(|p| p.texture().is_some()) {
+                style.fill = Some(Paint::Solid(ud_model::Rgba::new(color[0], color[1], color[2], color[3])));
+            }
+        });
+        app.execute_all(commands, None);
+    }
+    if let Some((scale, rotation, opacity)) = edited {
+        // Масштаб и поворот — вокруг центра каждой фигуры, сдвиг текстуры у каждой свой.
+        let commands = restyle(app, |geometry, style| {
+            if let Some(Paint::Texture(t)) = style.fill {
+                let pivot = geometry.to_bezpath().bounding_box().center();
+                let t = t.with_scale_rotation(scale, rotation, pivot);
+                style.fill = Some(Paint::Texture(Texture { opacity, ..t }));
+            }
+        });
+        app.execute_ui_edit(commands);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picture_fits_canvas_and_maps_texture_to_rect() {
+        let mut doc = ud_model::Document::default();
+        let px = ud_model::Pixels::new(1, 1, vec![0; 4]).unwrap();
+        let image = doc.add_image(ud_model::ImageAsset::new("p", "png", std::sync::Arc::from(&b""[..]), px));
+        let node = picture_node(image, "p".into(), (1000, 500), 512, 512);
+        let ud_model::NodeKind::Shape { geometry, style } = node.kind else { panic!("фигура") };
+        let rect = geometry.to_bezpath().bounding_box();
+        assert!((rect.width() - 512.0).abs() < 1e-9 && (rect.height() - 256.0).abs() < 1e-9);
+        let t = style.fill.and_then(Paint::texture).unwrap();
+        // Правый нижний пиксель картинки попадает в правый нижний угол прямоугольника.
+        let corner = t.transform * ud_model::kurbo::Point::new(1000.0, 500.0);
+        assert!((corner - rect.origin() - (rect.width(), rect.height()).into()).hypot() < 1e-9);
+    }
+}

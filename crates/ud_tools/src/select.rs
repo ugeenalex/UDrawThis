@@ -1,11 +1,11 @@
 use crate::hit::{shape_at, shape_bounds, shapes_in_rect};
-use crate::transform::{HandleDir, about, selection_bounds, snapshot, transform_snapshot};
+use crate::transform::{HandleDir, ShapeSnapshot, about, selection_bounds, snapshot, transform_snapshot};
 use crate::{
     InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolCursor, ToolKey, ToolOutput, next_group,
 };
 use kurbo::{Affine, Point, Rect};
 use ud_model::command::{RemoveNode, TranslateNodes};
-use ud_model::{Command, Geometry, GroupKey, NodeId};
+use ud_model::{Command, GroupKey, NodeId};
 
 /// Допуск попадания по контуру, экранные пиксели.
 pub(crate) const HIT_TOLERANCE_PX: f64 = 4.0;
@@ -32,9 +32,9 @@ enum Gesture {
     /// Рамка; `additive` — добавить к текущему выделению (Shift).
     Marquee { start: Point, end: Point, additive: bool },
     /// Масштаб за ручку; геометрия считается от исходной, чтобы не копить ошибку.
-    Scale { handle: HandleDir, bounds: Rect, original: Vec<(NodeId, Geometry)>, group: GroupKey },
+    Scale { handle: HandleDir, bounds: Rect, original: Vec<ShapeSnapshot>, group: GroupKey },
     /// Поворот вокруг центра рамки.
-    Rotate { center: Point, start: f64, original: Vec<(NodeId, Geometry)>, group: GroupKey },
+    Rotate { center: Point, start: f64, original: Vec<ShapeSnapshot>, group: GroupKey },
 }
 
 /// Выбор и трансформация, как «Выделение» в Illustrator: клик — выбрать

@@ -32,3 +32,6 @@ pub const ROTATE_CW: ImageSource<'static> = include_image!("../../../assets/icon
 pub const ROTATE_CCW: ImageSource<'static> = include_image!("../../../assets/icons/rotate.svg");
 pub const FLIP_H: ImageSource<'static> = include_image!("../../../assets/icons/flip-vertical.svg");
 pub const FLIP_V: ImageSource<'static> = include_image!("../../../assets/icons/flip-horizontal.svg");
+pub const PHOTO_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/photo-plus.svg");
+pub const REFERENCE: ImageSource<'static> = include_image!("../../../assets/icons/photo-scan.svg");
+pub const TEXTURE: ImageSource<'static> = include_image!("../../../assets/icons/texture.svg");

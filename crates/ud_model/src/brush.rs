@@ -1,3 +1,4 @@
+use crate::ImageId;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -41,6 +42,16 @@ pub enum BrushKind {
         /// Отношение малой оси пера к большой (0.05..=1).
         roundness: f32,
     },
+    /// Текстурная кисть: картинка штампуется вдоль пути, высота штампа равна ширине обводки.
+    Stamp {
+        image: ImageId,
+        /// Шаг между штампами в долях ширины (0.05..=4).
+        spacing: f32,
+        /// Поворачивать штамп по направлению пути.
+        rotate: bool,
+        /// Красить штамп цветом обводки (картинка служит маской).
+        tint: bool,
+    },
 }
 
 impl BrushKind {
@@ -49,12 +60,27 @@ impl BrushKind {
         match self {
             Self::Profile { .. } => "Профильная",
             Self::Calligraphic { .. } => "Каллиграфическая",
+            Self::Stamp { .. } => "Текстурная",
         }
     }
 
     #[must_use]
     pub const fn default_profile() -> Self {
         Self::Profile { taper_start: 0.25, taper_end: 0.35, taper_min: 0.0 }
+    }
+
+    #[must_use]
+    pub const fn default_stamp(image: ImageId) -> Self {
+        Self::Stamp { image, spacing: 0.25, rotate: true, tint: true }
+    }
+
+    /// Картинка текстурной кисти.
+    #[must_use]
+    pub const fn image(&self) -> Option<ImageId> {
+        match self {
+            Self::Stamp { image, .. } => Some(*image),
+            Self::Profile { .. } | Self::Calligraphic { .. } => None,
+        }
     }
 
     #[must_use]

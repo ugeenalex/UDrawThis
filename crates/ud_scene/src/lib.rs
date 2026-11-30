@@ -5,8 +5,10 @@
 //! бэкенды умеют только заливать пути.
 
 use kurbo::{Affine, BezPath, Rect, Shape};
+use std::sync::Mutex;
 use ud_model::{
-    BlendMode, BrushKind, Document, FillRule, LineCap, LineJoin, NodeId, NodeKind, Paint, Rgba, StrokeStyle, Style,
+    BlendMode, BrushKind, Document, FillRule, ImageId, LineCap, LineJoin, NodeId, NodeKind, Paint, Pixels, Rgba,
+    StrokeStyle, Style,
 };
 
 /// Операция отрисовки, независимая от бэкенда.
@@ -20,9 +22,49 @@ pub enum DrawOp {
     Fill {
         path: BezPath,
         rule: FillRule,
-        color: Rgba,
+        paint: OpPaint,
     },
     PopLayer,
+}
+
+impl DrawOp {
+    /// Заливка сплошным цветом.
+    #[must_use]
+    pub const fn solid(path: BezPath, rule: FillRule, color: Rgba) -> Self {
+        Self::Fill { path, rule, paint: OpPaint::Solid(color) }
+    }
+}
+
+/// Чем залить путь.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OpPaint {
+    Solid(Rgba),
+    /// Картинка; `transform` переводит её пиксели в координаты документа.
+    Image {
+        pixels: Pixels,
+        transform: Affine,
+        opacity: f32,
+        /// Повторять по плоскости (текстура) или тянуть край (штамп кисти).
+        repeat: bool,
+    },
+}
+
+/// Откуда сборщик берёт пиксели картинок.
+pub trait ImageSource {
+    fn pixels(&self, id: ImageId) -> Option<&Pixels>;
+}
+
+impl ImageSource for Document {
+    fn pixels(&self, id: ImageId) -> Option<&Pixels> {
+        self.image(id)?.pixels.as_ref()
+    }
+}
+
+/// Без картинок: текстуры пропускаются (превью кистей без документа).
+impl ImageSource for () {
+    fn pixels(&self, _: ImageId) -> Option<&Pixels> {
+        None
+    }
 }
 
 /// Бэкенд, который умеет исполнить список операций.
@@ -58,7 +100,7 @@ pub fn build_document(doc: &Document, opts: SceneOptions) -> Vec<DrawOp> {
         && let Some(color) = doc.canvas.background
     {
         let rect = Rect::new(0.0, 0.0, f64::from(doc.canvas.width), f64::from(doc.canvas.height));
-        ops.push(DrawOp::Fill { path: rect.to_path(0.1), rule: FillRule::NonZero, color });
+        ops.push(DrawOp::solid(rect.to_path(0.1), FillRule::NonZero, color));
     }
     for &layer in doc.layers() {
         build_node(doc, layer, opts, &mut ops);
@@ -98,26 +140,107 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
             let path = geometry.to_bezpath();
             // Удалённая кисть не ломает фигуру: рисуется простая обводка.
             let brush = style.stroke.and_then(|s| s.brush).and_then(|id| doc.brush(id)).map(|b| &b.kind);
-            push_shape(&path, style, brush, opacity, ops);
+            push_shape(&path, style, brush, opacity, doc, ops);
         }
     }
 }
 
 /// Операции для одной фигуры: заливка, затем обводка (простая или кистью).
-pub fn push_shape(path: &BezPath, style: &Style, brush: Option<&BrushKind>, opacity: f32, ops: &mut Vec<DrawOp>) {
-    if let Some(Paint::Solid(color)) = style.fill {
-        ops.push(DrawOp::Fill { path: path.clone(), rule: style.fill_rule, color: color.with_alpha_factor(opacity) });
+pub fn push_shape(
+    path: &BezPath,
+    style: &Style,
+    brush: Option<&BrushKind>,
+    opacity: f32,
+    images: &impl ImageSource,
+    ops: &mut Vec<DrawOp>,
+) {
+    if let Some(paint) = style.fill.and_then(|p| op_paint(p, opacity, images)) {
+        ops.push(DrawOp::Fill { path: path.clone(), rule: style.fill_rule, paint });
     }
-    if let Some(stroke) = style.stroke
-        && stroke.width > 0.0
-    {
-        let Paint::Solid(color) = stroke.paint;
-        let outline = brush.map_or_else(
-            || stroke_outline(path, stroke),
-            |kind| ud_brush::outline(path, stroke.width, kind, STROKE_TOLERANCE),
-        );
-        ops.push(DrawOp::Fill { path: outline, rule: FillRule::NonZero, color: color.with_alpha_factor(opacity) });
+    let Some(stroke) = style.stroke.filter(|s| s.width > 0.0) else { return };
+    if let Some(&BrushKind::Stamp { image, spacing, rotate, tint }) = brush {
+        if let Some(pixels) = images.pixels(image) {
+            push_stamps(path, stroke, pixels, ud_brush::stamp_step(spacing, stroke.width), rotate, tint, opacity, ops);
+        }
+        return;
     }
+    let Some(paint) = op_paint(stroke.paint, opacity, images) else { return };
+    let outline = brush.map_or_else(
+        || stroke_outline(path, stroke),
+        |kind| ud_brush::outline(path, stroke.width, kind, STROKE_TOLERANCE),
+    );
+    ops.push(DrawOp::Fill { path: outline, rule: FillRule::NonZero, paint });
+}
+
+/// Краска модели → краска операции; текстура без пикселей не рисуется.
+fn op_paint(paint: Paint, opacity: f32, images: &impl ImageSource) -> Option<OpPaint> {
+    match paint {
+        Paint::Solid(color) => Some(OpPaint::Solid(color.with_alpha_factor(opacity))),
+        Paint::Texture(t) => images.pixels(t.image).map(|pixels| OpPaint::Image {
+            pixels: pixels.clone(),
+            transform: t.transform,
+            opacity: (t.opacity * opacity).clamp(0.0, 1.0),
+            repeat: true,
+        }),
+    }
+}
+
+/// Штампы текстурной кисти: высота штампа равна ширине обводки, пропорции картинки сохраняются.
+#[allow(clippy::too_many_arguments)]
+fn push_stamps(
+    path: &BezPath,
+    stroke: StrokeStyle,
+    pixels: &Pixels,
+    step: f64,
+    rotate: bool,
+    tint: bool,
+    opacity: f32,
+    ops: &mut Vec<DrawOp>,
+) {
+    let (w, h) = (f64::from(pixels.width()), f64::from(pixels.height()));
+    let (pixels, alpha) = match (tint, stroke.paint) {
+        (true, Paint::Solid(color)) => (tinted(pixels, color), opacity),
+        // Текстурную обводку тонировать нечем: штамп рисуется как есть.
+        (_, Paint::Solid(color)) => (pixels.clone(), color.a * opacity),
+        (_, Paint::Texture(t)) => (pixels.clone(), t.opacity * opacity),
+    };
+    let scale = stroke.width / h;
+    let unit = Rect::new(0.0, 0.0, w, h);
+    for stamp in ud_brush::stamps(path, step, STROKE_TOLERANCE) {
+        let angle = if rotate { stamp.angle } else { 0.0 };
+        let transform = Affine::translate(stamp.center.to_vec2())
+            * Affine::rotate(angle)
+            * Affine::scale(scale)
+            * Affine::translate((-w / 2.0, -h / 2.0));
+        ops.push(DrawOp::Fill {
+            path: transform * unit.to_path(0.1),
+            rule: FillRule::NonZero,
+            paint: OpPaint::Image { pixels: pixels.clone(), transform, opacity: alpha, repeat: false },
+        });
+    }
+}
+
+/// Тонированные копии штампов: ключ пикселей должен жить между кадрами,
+/// иначе GPU-бэкенд загружал бы картинку заново на каждую перестройку сцены.
+static TINTS: Mutex<Vec<(u64, [u8; 4], Pixels)>> = Mutex::new(Vec::new());
+const TINT_CACHE_SIZE: usize = 32;
+
+fn tinted(pixels: &Pixels, color: Rgba) -> Pixels {
+    let rgba = color.to_rgba8();
+    let mut cache = TINTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pos) = cache.iter().position(|(key, c, _)| *key == pixels.key() && *c == rgba) {
+        // Недавно использованные — в конец: вытесняются самые старые.
+        let entry = cache.remove(pos);
+        let out = entry.2.clone();
+        cache.push(entry);
+        return out;
+    }
+    let out = pixels.tinted([color.r, color.g, color.b], color.a);
+    if cache.len() >= TINT_CACHE_SIZE {
+        cache.remove(0);
+    }
+    cache.push((pixels.key(), rgba, out.clone()));
+    out
 }
 
 fn stroke_outline(path: &BezPath, stroke: StrokeStyle) -> BezPath {
@@ -163,7 +286,7 @@ pub fn bounds(ops: &[DrawOp]) -> Option<Rect> {
 mod tests {
     use super::*;
     use kurbo::Point;
-    use ud_model::{BezierNode, BezierPath, Geometry, History, Node, command::AddNode};
+    use ud_model::{BezierNode, BezierPath, Command, Geometry, History, Node, command::AddNode};
 
     fn doc_with_line() -> Document {
         let mut doc = Document::default();
@@ -189,6 +312,33 @@ mod tests {
         let b = bounds(&ops).unwrap();
         // Ширина 3 и круглые концы: 1.5 в каждую сторону.
         assert!((b.x0 - 8.5).abs() < 0.1 && (b.x1 - 101.5).abs() < 0.1, "{b:?}");
+    }
+
+    #[test]
+    fn texture_fill_and_stamp_brush_produce_image_ops() {
+        use ud_model::{BrushDef, ImageAsset, Pixels, Texture, command::AddBrush};
+        let mut doc = Document::default();
+        let layer = doc.layers()[0];
+        let px = Pixels::new(2, 2, vec![255; 16]).unwrap();
+        let image = doc.add_image(ImageAsset::new("t", "png", std::sync::Arc::from(&b""[..]), px));
+        let mut history = History::default();
+        let mut add = AddBrush::new(BrushDef { name: "Штамп".into(), kind: BrushKind::default_stamp(image) });
+        add.apply(&mut doc).unwrap();
+        let brush = add.created().unwrap();
+        let geom = Geometry::Bezier(BezierPath {
+            nodes: vec![BezierNode::corner(Point::new(0.0, 0.0)), BezierNode::corner(Point::new(100.0, 0.0))],
+            closed: false,
+        });
+        let mut style = Style { fill: Some(Paint::Texture(Texture::at(image, Point::ZERO, 1.0))), ..Style::default() };
+        style.stroke.as_mut().unwrap().brush = Some(brush);
+        style.stroke.as_mut().unwrap().width = 10.0;
+        history
+            .execute(&mut doc, Box::new(AddNode::new("", Node::shape("s", geom, style), Some(layer), None)))
+            .unwrap();
+        let ops = build_document(&doc, SceneOptions { background: false, ..SceneOptions::default() });
+        let images = ops.iter().filter(|op| matches!(op, DrawOp::Fill { paint: OpPaint::Image { .. }, .. })).count();
+        // Заливка + штампы через 2.5 единицы на длине 100.
+        assert_eq!(images, 1 + 41);
     }
 
     #[test]

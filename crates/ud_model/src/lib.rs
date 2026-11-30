@@ -12,6 +12,7 @@ mod document;
 mod geometry;
 mod history;
 mod ids;
+mod image;
 mod node;
 mod style;
 
@@ -23,8 +24,9 @@ pub use document::{Canvas, Document, DocumentError, ExportLinks, RemovedSubtree}
 pub use geometry::{BSpline, BezierNode, BezierPath, Geometry, NodeType, Primitive, StrokeSample};
 pub use history::{GroupKey, History};
 pub use ids::NodeId;
+pub use image::{ImageAsset, ImageId, Pixels};
 pub use node::{Node, NodeKind, NodeProps};
-pub use style::{FillRule, LineCap, LineJoin, Paint, StrokeStyle, Style};
+pub use style::{FillRule, LineCap, LineJoin, Paint, StrokeStyle, Style, Texture};
 
 /// Реэкспорт геометрии, чтобы зависимые крейты брали ту же версию kurbo.
 pub use kurbo;

@@ -11,7 +11,7 @@ use eframe::egui::{self, Color32, TextureHandle, TextureOptions, Vec2};
 use kurbo::{Affine, BezPath};
 use std::collections::HashMap;
 use ud_model::command::{AddBrush, RemoveBrush, SetBrush, SetStyle};
-use ud_model::{BrushDef, BrushId, BrushKind, Command, Paint, Rgba, StrokeStyle, Style};
+use ud_model::{BrushDef, BrushId, BrushKind, Command, Document, Paint, Rgba, StrokeStyle, Style};
 use ud_render_cpu::render_to_pixmap;
 use ud_scene::push_shape;
 
@@ -58,6 +58,7 @@ fn current_brush(app: &UDrawApp) -> Option<BrushId> {
 pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut commands: Vec<Box<dyn Command>> = Vec::new();
     let mut added = false;
+    let mut new_stamp = false;
     let mut chosen: Option<Option<BrushId>> = None;
     let current = current_brush(app);
     let doc = &app.doc.doc;
@@ -77,6 +78,10 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 commands.push(Box::new(AddBrush::new(copy)));
                 added = true;
             }
+        }
+        if widgets::icon_button(ui, icons::TEXTURE, true, tr("Новая текстурная кисть из картинки…")).clicked()
+        {
+            new_stamp = true;
         }
         if widgets::icon_button(ui, icons::FEATHER, true, tr("Новая каллиграфическая кисть")).clicked()
         {
@@ -110,7 +115,7 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 selected,
                 if selected { p.accent } else { p.separator },
             );
-            let thumb = panel.thumb(ui.ctx(), id, kind.as_ref(), p);
+            let thumb = panel.thumb(ui.ctx(), doc, id, kind.as_ref(), p);
             let thumb_rect = egui::Rect::from_min_size(rect.left_center() + Vec2::new(12.0, -THUMB.y / 2.0), THUMB);
             egui::Image::new((thumb.id(), THUMB)).paint_at(ui, thumb_rect);
             ui.painter().text(
@@ -138,8 +143,8 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         {
             let mut edit = def.clone();
             egui::Frame::new().fill(p.faint).corner_radius(6).inner_margin(8).show(ui, |ui| {
-                brush_editor(ui, &mut edit);
-                let texture = panel.big_preview(ui.ctx(), &edit.kind, width, p);
+                brush_editor(ui, doc, &mut edit);
+                let texture = panel.big_preview(ui.ctx(), doc, &edit.kind, width, p);
                 ui.add(egui::Image::new((texture.id(), PREVIEW)));
             });
             if edit != *def {
@@ -150,6 +155,11 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         }
     });
 
+    if new_stamp && let Some(image) = app.import_image(crate::images::STAMP_MAX_SIDE) {
+        let name = app.doc.doc.image(image).map_or_else(|| tr("Текстура").to_owned(), |a| a.name.clone());
+        commands.push(Box::new(AddBrush::new(BrushDef { name, kind: BrushKind::default_stamp(image) })));
+        added = true;
+    }
     if let Some(brush) = chosen {
         app.settings.brush = brush;
         let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
@@ -189,7 +199,7 @@ fn percent(v: &mut f32, max: f32) -> egui::Slider<'_> {
     egui::Slider::new(v, 0.0..=max).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
 }
 
-fn brush_editor(ui: &mut egui::Ui, def: &mut BrushDef) {
+fn brush_editor(ui: &mut egui::Ui, doc: &Document, def: &mut BrushDef) {
     widgets::prop_row(ui, tr("Имя"), |ui| {
         ui.add(egui::TextEdit::singleline(&mut def.name).desired_width(f32::INFINITY));
     });
@@ -206,6 +216,23 @@ fn brush_editor(ui: &mut egui::Ui, def: &mut BrushDef) {
             });
             widgets::prop_row(ui, tr("Округлость"), |ui| {
                 ui.add(egui::Slider::new(roundness, 0.05..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)))
+            });
+        }
+        BrushKind::Stamp { image, spacing, rotate, tint } => {
+            let name = doc.image(*image).map_or("", |a| a.name.as_str());
+            widgets::prop_row(ui, tr("Картинка"), |ui| ui.label(name));
+            widgets::prop_row(ui, tr("Интервал"), |ui| {
+                ui.add(
+                    egui::Slider::new(spacing, 0.05..=4.0)
+                        .logarithmic(true)
+                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
+                )
+            });
+            widgets::prop_row(ui, tr("По направлению"), |ui| {
+                ui.checkbox(rotate, "").on_hover_text(tr("Поворачивать штамп вдоль пути"))
+            });
+            widgets::prop_row(ui, tr("Цвет обводки"), |ui| {
+                ui.checkbox(tint, "").on_hover_text(tr("Красить картинку цветом обводки, её альфа служит маской"))
             });
         }
     }
@@ -225,6 +252,7 @@ impl BrushesPanel {
     fn thumb(
         &mut self,
         ctx: &egui::Context,
+        doc: &Document,
         id: Option<BrushId>,
         kind: Option<&BrushKind>,
         p: &Palette,
@@ -238,14 +266,21 @@ impl BrushesPanel {
             ppp: ctx.pixels_per_point(),
         };
         let entry = self.thumbs.entry(id);
-        let slot = entry.or_insert_with(|| (key.clone(), render(ctx, &key)));
+        let slot = entry.or_insert_with(|| (key.clone(), render(ctx, doc, &key)));
         if slot.0 != key {
-            *slot = (key.clone(), render(ctx, &key));
+            *slot = (key.clone(), render(ctx, doc, &key));
         }
         &slot.1
     }
 
-    fn big_preview(&mut self, ctx: &egui::Context, kind: &BrushKind, width: f64, p: &Palette) -> &TextureHandle {
+    fn big_preview(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Document,
+        kind: &BrushKind,
+        width: f64,
+        p: &Palette,
+    ) -> &TextureHandle {
         let key = PreviewKey {
             kind: Some(kind.clone()),
             width: width.min(f64::from(PREVIEW.y) * 0.4),
@@ -254,14 +289,14 @@ impl BrushesPanel {
             ppp: ctx.pixels_per_point(),
         };
         if self.preview.as_ref().is_none_or(|(k, _)| *k != key) {
-            self.preview = Some((key.clone(), render(ctx, &key)));
+            self.preview = Some((key.clone(), render(ctx, doc, &key)));
         }
         &self.preview.as_ref().expect("только что заполнено").1
     }
 }
 
-/// Рисует мазок на прозрачном фоне цветом текста темы.
-fn render(ctx: &egui::Context, key: &PreviewKey) -> TextureHandle {
+/// Рисует мазок на прозрачном фоне цветом текста темы (картинки кистей — из документа).
+fn render(ctx: &egui::Context, doc: &Document, key: &PreviewKey) -> TextureHandle {
     let [r, g, b, a] = key.color.to_normalized_gamma_f32();
     let style = Style {
         fill: None,
@@ -273,7 +308,7 @@ fn render(ctx: &egui::Context, key: &PreviewKey) -> TextureHandle {
         ..Style::default()
     };
     let mut ops = Vec::new();
-    push_shape(&sample_stroke(key.size), &style, key.kind.as_ref(), 1.0, &mut ops);
+    push_shape(&sample_stroke(key.size), &style, key.kind.as_ref(), 1.0, doc, &mut ops);
     // Размеры превью — сотни пикселей, приведение безопасно.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let size = [(key.size.x * key.ppp).round() as u32, (key.size.y * key.ppp).round() as u32];

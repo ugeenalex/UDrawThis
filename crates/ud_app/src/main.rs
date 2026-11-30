@@ -13,6 +13,7 @@ mod edit;
 mod file_actions;
 mod i18n;
 mod icons;
+mod images;
 mod layers_panel;
 mod panels;
 mod settings;

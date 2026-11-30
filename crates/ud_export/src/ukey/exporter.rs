@@ -119,7 +119,7 @@ fn prepare_layers<'a>(
     report: &mut ExportReport,
 ) -> Result<Vec<PreparedLayer<'a>>, ExportError> {
     // Папки не становятся частями: слои из них идут в корень с учётом видимости папок.
-    doc.drawing_layers()
+    doc.export_layers()
         .into_iter()
         .filter_map(|id| doc.node(id).map(|node| (id, node)))
         .map(|(id, node)| {

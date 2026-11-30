@@ -172,6 +172,7 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 widgets::section(ui, "transform", tr("Трансформация"), |_| {}, |ui| transform(app, ui));
             }
             widgets::section(ui, "appearance", &title, |_| {}, |ui| appearance(app, ui));
+            crate::images::texture_section(app, ui);
             color::swatches_section(app, ui);
             crate::brushes::section(app, ui);
         });
@@ -188,6 +189,12 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
             let (rect, response) = ui.allocate_exact_size(Vec2::new(44.0, 22.0), egui::Sense::click());
             color::paint_swatch(ui.painter(), rect, edit.color(target), 4.0);
             let p = theme::palette(ui.ctx());
+            // Текстурную заливку видно по значку: цвет под ним — тот, что вернётся при выборе цвета.
+            if target == ColorTarget::Fill && crate::images::first_texture(app).is_some() {
+                let mark = egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0));
+                ui.painter().rect_filled(mark.expand(2.0), 3.0, p.panel);
+                egui::Image::new(icons::TEXTURE).tint(p.text).paint_at(ui, mark);
+            }
             let frame = if app.color.target == target { p.accent } else { p.button_stroke };
             ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, frame), egui::StrokeKind::Outside);
             if response.on_hover_text(tr("Выбрать цвет…")).clicked() {

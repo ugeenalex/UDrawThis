@@ -2,7 +2,7 @@
 
 use kurbo::{Affine, Point, Rect, Shape, Vec2};
 use ud_model::command::SetGeometries;
-use ud_model::{Document, Geometry, NodeId};
+use ud_model::{Document, Geometry, NodeId, Style};
 
 /// Ручка рамки: направление от центра по осям, каждая компонента −1, 0 или 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,20 +56,24 @@ pub fn selection_bounds(doc: &Document, ids: &[NodeId]) -> Option<Rect> {
         .reduce(|a, b| a.union(b))
 }
 
-/// Исходная геометрия редактируемых фигур: от неё считается каждый шаг жеста.
+/// Снимок фигуры для трансформации: геометрия и стиль (текстуры едут с фигурой).
+pub type ShapeSnapshot = (NodeId, Geometry, Style);
+
+/// Исходное состояние редактируемых фигур: от него считается каждый шаг жеста.
 #[must_use]
-pub fn snapshot(doc: &Document, ids: &[NodeId]) -> Vec<(NodeId, Geometry)> {
+pub fn snapshot(doc: &Document, ids: &[NodeId]) -> Vec<ShapeSnapshot> {
     ids.iter()
         .filter(|&&id| doc.is_editable(id))
-        .filter_map(|&id| doc.shape(id).map(|(g, _)| (id, g.clone())))
+        .filter_map(|&id| doc.shape(id).map(|(g, s)| (id, g.clone(), *s)))
         .collect()
 }
 
 /// Команда, которая переводит снимок в преобразованное состояние.
 #[must_use]
-pub fn transform_snapshot(label: &'static str, items: &[(NodeId, Geometry)], a: Affine) -> Option<SetGeometries> {
-    (!items.is_empty())
-        .then(|| SetGeometries::new(label, items.iter().map(|(id, g)| (*id, g.transformed(a))).collect()))
+pub fn transform_snapshot(label: &'static str, items: &[ShapeSnapshot], a: Affine) -> Option<SetGeometries> {
+    (!items.is_empty()).then(|| {
+        SetGeometries::new(label, items.iter().map(|(id, g, s)| (*id, g.transformed(a), s.transformed(a))).collect())
+    })
 }
 
 /// Преобразование выделения вокруг центра его габаритов (поворот, отражение из меню).

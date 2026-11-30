@@ -166,7 +166,7 @@ impl CanvasRenderer {
 
 /// Рабочая область, тень и фон (или шахматка) холста в координатах документа.
 fn backdrop(doc: &Document, view: Affine, size: [u32; 2], workspace: Rgba) -> Vec<DrawOp> {
-    let fill = |rect: Rect, color: Rgba| DrawOp::Fill { path: rect.to_path(0.1), rule: FillRule::NonZero, color };
+    let fill = |rect: Rect, color: Rgba| DrawOp::solid(rect.to_path(0.1), FillRule::NonZero, color);
     let inverse = view.inverse();
     let screen = Rect::new(0.0, 0.0, f64::from(size[0]), f64::from(size[1]));
     let visible = inverse.transform_rect_bbox(screen);
