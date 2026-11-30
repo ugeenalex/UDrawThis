@@ -1,0 +1,15 @@
+[package]
+name = "ud_model"
+description = "Document model, commands and undo history of UDrawThis (no GUI/GPU dependencies)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+kurbo.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

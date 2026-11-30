@@ -1,0 +1,28 @@
+//! Модель документа UDrawThis.
+//!
+//! Крейт не зависит от GUI и GPU: документ, узлы, стили, команды и история
+//! правок. Любое изменение документа идёт через [`Command`], поэтому
+//! undo/redo, автосохранение и экспорт видят один поток изменений.
+
+mod blend;
+mod color;
+pub mod command;
+mod document;
+mod geometry;
+mod history;
+mod ids;
+mod node;
+mod style;
+
+pub use blend::BlendMode;
+pub use color::Rgba;
+pub use command::{Command, CommandError};
+pub use document::{Canvas, Document, DocumentError, ExportLinks, RemovedSubtree};
+pub use geometry::{BezierNode, BezierPath, Geometry, NodeType, StrokeSample};
+pub use history::History;
+pub use ids::NodeId;
+pub use node::{Node, NodeKind, NodeProps};
+pub use style::{FillRule, LineCap, LineJoin, Paint, StrokeStyle, Style};
+
+/// Реэкспорт геометрии, чтобы зависимые крейты брали ту же версию kurbo.
+pub use kurbo;

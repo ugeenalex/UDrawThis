@@ -1,0 +1,13 @@
+[package]
+name = "ud_geom"
+description = "Geometry algorithms of UDrawThis: stroke smoothing and Bezier fitting"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+kurbo.workspace = true
+
+[lints]
+workspace = true

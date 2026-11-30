@@ -1,0 +1,15 @@
+[package]
+name = "ud_tools"
+description = "Drawing tools of UDrawThis as GUI-independent state machines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ud_model.workspace = true
+ud_geom.workspace = true
+kurbo.workspace = true
+
+[lints]
+workspace = true

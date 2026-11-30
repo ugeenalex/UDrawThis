@@ -1,0 +1,305 @@
+use crate::{Node, NodeId, NodeKind, Rgba};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Холст — область рисования и экспорта, в пикселях.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    /// Фон холста. В экспорт слоёв не попадает.
+    pub background: Option<Rgba>,
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Self { width: 512, height: 512, background: Some(Rgba::WHITE) }
+    }
+}
+
+/// Куда последний раз экспортировался документ: для «Обновить экспорт».
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExportLinks {
+    pub ukey: Option<PathBuf>,
+    pub png_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum DocumentError {
+    #[error("узел {0} не найден")]
+    MissingNode(NodeId),
+    #[error("узел {0} не может содержать другие узлы")]
+    NotAContainer(NodeId),
+    #[error("нарушена связь родитель/потомок у узла {0}")]
+    BrokenLink(NodeId),
+    #[error("узел {0} не принадлежит дереву")]
+    Orphan(NodeId),
+}
+
+/// Поддерево, вынутое из документа; возвращается на то же место через
+/// [`Document::attach_subtree`] с теми же ключами.
+#[derive(Clone, Debug)]
+pub struct RemovedSubtree {
+    pub(crate) root: NodeId,
+    pub(crate) parent: Option<NodeId>,
+    pub(crate) index: usize,
+    pub(crate) nodes: Vec<(NodeId, Node)>,
+}
+
+impl RemovedSubtree {
+    #[must_use]
+    pub const fn root(&self) -> NodeId {
+        self.root
+    }
+}
+
+static REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Документ: плоское хранилище узлов и порядок слоёв верхнего уровня.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Document {
+    pub canvas: Canvas,
+    nodes: BTreeMap<NodeId, Node>,
+    /// Слои верхнего уровня снизу вверх.
+    root_layers: Vec<NodeId>,
+    next_id: u64,
+    #[serde(default)]
+    pub export: ExportLinks,
+    /// Глобально уникальная ревизия: ключ кэшей рендера. Меняется при любой правке.
+    #[serde(skip, default = "next_revision")]
+    revision: u64,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new(Canvas::default())
+    }
+}
+
+impl Document {
+    /// Пустой документ с одним слоем.
+    #[must_use]
+    pub fn new(canvas: Canvas) -> Self {
+        let mut doc = Self {
+            canvas,
+            nodes: BTreeMap::new(),
+            root_layers: Vec::new(),
+            next_id: 1,
+            export: ExportLinks::default(),
+            revision: next_revision(),
+        };
+        doc.insert_node(Node::layer("Слой 1"), None, None)
+            .expect("вставка слоя в корень не может упасть");
+        doc
+    }
+
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn touch(&mut self) {
+        self.revision = next_revision();
+    }
+
+    #[must_use]
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+
+    pub(crate) fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, DocumentError> {
+        self.nodes.get_mut(&id).ok_or(DocumentError::MissingNode(id))
+    }
+
+    /// Слои верхнего уровня снизу вверх.
+    #[must_use]
+    pub fn layers(&self) -> &[NodeId] {
+        &self.root_layers
+    }
+
+    /// Дети узла (или слои верхнего уровня для `None`).
+    #[must_use]
+    pub fn children_of(&self, parent: Option<NodeId>) -> &[NodeId] {
+        match parent {
+            None => &self.root_layers,
+            Some(id) => self.nodes.get(&id).map_or(&[], Node::children),
+        }
+    }
+
+    #[must_use]
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Уникальное имя вида `«{base} N»` среди слоёв.
+    #[must_use]
+    pub fn unique_layer_name(&self, base: &str) -> String {
+        (1..)
+            .map(|n| format!("{base} {n}"))
+            .find(|name| !self.root_layers.iter().any(|id| self.nodes[id].name == *name))
+            .expect("бесконечный итератор")
+    }
+
+    fn siblings_mut(&mut self, parent: Option<NodeId>) -> Result<&mut Vec<NodeId>, DocumentError> {
+        match parent {
+            None => Ok(&mut self.root_layers),
+            Some(id) => self.node_mut(id)?.children_mut().ok_or(DocumentError::NotAContainer(id)),
+        }
+    }
+
+    /// Вставляет узел; `index = None` — в конец (наверх).
+    pub(crate) fn insert_node(
+        &mut self,
+        mut node: Node,
+        parent: Option<NodeId>,
+        index: Option<usize>,
+    ) -> Result<NodeId, DocumentError> {
+        let id = NodeId::from_raw(self.next_id);
+        let siblings = self.siblings_mut(parent)?;
+        let index = index.unwrap_or(siblings.len()).min(siblings.len());
+        siblings.insert(index, id);
+        self.next_id += 1;
+        node.parent = parent;
+        self.nodes.insert(id, node);
+        self.touch();
+        Ok(id)
+    }
+
+    /// Вынимает узел вместе с потомками.
+    pub(crate) fn detach_subtree(&mut self, root: NodeId) -> Result<RemovedSubtree, DocumentError> {
+        let parent = self.nodes.get(&root).ok_or(DocumentError::MissingNode(root))?.parent;
+        let siblings = self.siblings_mut(parent)?;
+        let index = siblings.iter().position(|&s| s == root).ok_or(DocumentError::BrokenLink(root))?;
+        siblings.remove(index);
+
+        let mut nodes = Vec::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let node = self.nodes.remove(&id).ok_or(DocumentError::MissingNode(id))?;
+            stack.extend_from_slice(node.children());
+            nodes.push((id, node));
+        }
+        self.touch();
+        Ok(RemovedSubtree { root, parent, index, nodes })
+    }
+
+    /// Возвращает вынутое поддерево на прежнее место с прежними ключами.
+    pub(crate) fn attach_subtree(&mut self, subtree: RemovedSubtree) -> Result<(), DocumentError> {
+        let RemovedSubtree { root, parent, index, nodes } = subtree;
+        let siblings = self.siblings_mut(parent)?;
+        let index = index.min(siblings.len());
+        siblings.insert(index, root);
+        self.nodes.extend(nodes);
+        self.touch();
+        Ok(())
+    }
+
+    /// Переставляет узел среди соседей; возвращает прежний индекс.
+    pub(crate) fn move_node(&mut self, id: NodeId, to: usize) -> Result<usize, DocumentError> {
+        let parent = self.nodes.get(&id).ok_or(DocumentError::MissingNode(id))?.parent;
+        let siblings = self.siblings_mut(parent)?;
+        let from = siblings.iter().position(|&s| s == id).ok_or(DocumentError::BrokenLink(id))?;
+        let to = to.min(siblings.len() - 1);
+        let moved = siblings.remove(from);
+        siblings.insert(to, moved);
+        self.touch();
+        Ok(from)
+    }
+
+    /// Проверка целостности дерева после загрузки файла.
+    pub fn validate(&self) -> Result<(), DocumentError> {
+        let mut reachable = 0usize;
+        let mut stack: Vec<(Option<NodeId>, NodeId)> =
+            self.root_layers.iter().map(|&id| (None, id)).collect();
+        while let Some((parent, id)) = stack.pop() {
+            let node = self.nodes.get(&id).ok_or(DocumentError::MissingNode(id))?;
+            if node.parent != parent {
+                return Err(DocumentError::BrokenLink(id));
+            }
+            if parent.is_none() && !node.is_layer() {
+                return Err(DocumentError::NotAContainer(id));
+            }
+            if id.raw() >= self.next_id {
+                return Err(DocumentError::BrokenLink(id));
+            }
+            reachable += 1;
+            stack.extend(node.children().iter().map(|&c| (Some(id), c)));
+        }
+        if reachable != self.nodes.len() {
+            let orphan = self
+                .nodes
+                .keys()
+                .copied()
+                .find(|id| !self.is_reachable(*id))
+                .unwrap_or_else(|| NodeId::from_raw(0));
+            return Err(DocumentError::Orphan(orphan));
+        }
+        Ok(())
+    }
+
+    fn is_reachable(&self, mut id: NodeId) -> bool {
+        loop {
+            match self.nodes.get(&id).and_then(|n| n.parent) {
+                Some(parent) => id = parent,
+                None => return self.root_layers.contains(&id),
+            }
+        }
+    }
+
+    /// Обход фигур слоя в порядке отрисовки (снизу вверх), с учётом вложенности.
+    pub fn visit_shapes(&self, root: NodeId, f: &mut impl FnMut(NodeId, &Node)) {
+        let Some(node) = self.nodes.get(&root) else { return };
+        match node.kind {
+            NodeKind::Shape { .. } => f(root, node),
+            NodeKind::Layer { ref children } => {
+                for &child in children {
+                    self.visit_shapes(child, f);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_document_is_valid() {
+        let doc = Document::default();
+        assert_eq!(doc.layers().len(), 1);
+        doc.validate().unwrap();
+    }
+
+    #[test]
+    fn detach_and_attach_keep_ids() {
+        let mut doc = Document::default();
+        let layer = doc.layers()[0];
+        let a = doc.insert_node(Node::layer("вложенный"), Some(layer), None).unwrap();
+        let sub = doc.detach_subtree(layer).unwrap();
+        assert!(doc.node(a).is_none());
+        doc.attach_subtree(sub).unwrap();
+        assert_eq!(doc.node(a).unwrap().parent, Some(layer));
+        doc.validate().unwrap();
+    }
+
+    #[test]
+    fn revision_changes_on_edit() {
+        let mut doc = Document::default();
+        let before = doc.revision();
+        doc.insert_node(Node::layer("x"), None, None).unwrap();
+        assert_ne!(before, doc.revision());
+    }
+
+    #[test]
+    fn unique_names() {
+        let doc = Document::default();
+        assert_eq!(doc.unique_layer_name("Слой"), "Слой 2");
+    }
+}

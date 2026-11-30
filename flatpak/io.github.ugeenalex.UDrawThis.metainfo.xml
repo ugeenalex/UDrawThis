@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.ugeenalex.UDrawThis</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>UDrawThis</name>
+  <summary>Vector drawing companion for UKeyAnimate</summary>
+  <summary xml:lang="ru">Векторный редактор для рисования, компаньон UKeyAnimate</summary>
+  <description>
+    <p>Vector editor focused on drawing: freehand pencil with smoothing, Bezier splines and layers.
+      Layers are exported to UKeyAnimate as .ukey rig parts with PNG sprites.</p>
+    <p xml:lang="ru">Векторный редактор только для рисования: карандаш со сглаживанием, кривые Безье и слои.
+      Слои экспортируются в UKeyAnimate частями рига .ukey с PNG-спрайтами.</p>
+  </description>
+  <launchable type="desktop-id">io.github.ugeenalex.UDrawThis.desktop</launchable>
+  <url type="homepage">https://github.com/ugeenalex/udrawthis</url>
+  <developer id="io.github.ugeenalex">
+    <name>UgeenAlex</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <mediatype>application/x-udrawthis</mediatype>
+  </provides>
+  <releases>
+    <release version="0.1.0" date="2026-11-30">
+      <description>
+        <p>First test build: canvas, pencil, Bezier, layers, .udt files, export to .ukey and PNG.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -1,0 +1,167 @@
+//! CPU-бэкенд на tiny-skia: детерминированный рендер для экспорта PNG,
+//! тестов и (в v0.1) превью холста.
+
+use kurbo::{Affine, BezPath, PathEl};
+use tiny_skia::{Color, FillRule as SkFillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Transform};
+use ud_model::{BlendMode, FillRule, Rgba};
+use ud_scene::{DrawOp, RenderBackend};
+
+pub use tiny_skia;
+
+#[derive(Debug, Default)]
+pub struct CpuBackend;
+
+struct LayerFrame {
+    pixmap: Pixmap,
+    blend: BlendMode,
+    opacity: f32,
+}
+
+impl RenderBackend for CpuBackend {
+    type Target = Pixmap;
+
+    fn render(&mut self, ops: &[DrawOp], transform: Affine, target: &mut Pixmap) {
+        let xf = to_sk_transform(transform);
+        let (w, h) = (target.width(), target.height());
+        let mut stack: Vec<LayerFrame> = Vec::new();
+
+        for op in ops {
+            match op {
+                DrawOp::PushLayer { blend, opacity } => {
+                    let Some(pixmap) = Pixmap::new(w, h) else { continue };
+                    stack.push(LayerFrame { pixmap, blend: *blend, opacity: *opacity });
+                }
+                DrawOp::PopLayer => {
+                    let Some(frame) = stack.pop() else { continue };
+                    let dst = stack.last_mut().map_or(&mut *target, |f| &mut f.pixmap);
+                    let paint = PixmapPaint {
+                        opacity: frame.opacity.clamp(0.0, 1.0),
+                        blend_mode: map_blend(frame.blend),
+                        ..PixmapPaint::default()
+                    };
+                    dst.draw_pixmap(0, 0, frame.pixmap.as_ref(), &paint, Transform::identity(), None);
+                }
+                DrawOp::Fill { path, rule, color } => {
+                    let Some(sk_path) = to_sk_path(path) else { continue };
+                    let dst = stack.last_mut().map_or(&mut *target, |f| &mut f.pixmap);
+                    let mut paint = Paint::default();
+                    paint.set_color(to_sk_color(*color));
+                    paint.anti_alias = true;
+                    dst.fill_path(&sk_path, &paint, map_rule(*rule), xf, None);
+                }
+            }
+        }
+        // Незакрытые слои (ошибка сборщика) всё равно сводим, чтобы не потерять пиксели.
+        while let Some(frame) = stack.pop() {
+            let dst = stack.last_mut().map_or(&mut *target, |f| &mut f.pixmap);
+            dst.draw_pixmap(0, 0, frame.pixmap.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+    }
+}
+
+/// Рендер сцены в новый прозрачный pixmap заданного размера.
+#[must_use]
+pub fn render_to_pixmap(ops: &[DrawOp], width: u32, height: u32, transform: Affine) -> Option<Pixmap> {
+    let mut pixmap = Pixmap::new(width.max(1), height.max(1))?;
+    CpuBackend.render(ops, transform, &mut pixmap);
+    Some(pixmap)
+}
+
+fn to_sk_transform(a: Affine) -> Transform {
+    // kurbo: x' = a·x + c·y + e, y' = b·x + d·y + f — тот же порядок, что у from_row.
+    #[allow(clippy::cast_possible_truncation)]
+    let [a, b, c, d, e, f] = a.as_coeffs().map(|v| v as f32);
+    Transform::from_row(a, b, c, d, e, f)
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn to_sk_path(path: &BezPath) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    let p = |pt: kurbo::Point| (pt.x as f32, pt.y as f32);
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(a) => {
+                let (x, y) = p(a);
+                pb.move_to(x, y);
+            }
+            PathEl::LineTo(a) => {
+                let (x, y) = p(a);
+                pb.line_to(x, y);
+            }
+            PathEl::QuadTo(a, b) => {
+                let ((x1, y1), (x, y)) = (p(a), p(b));
+                pb.quad_to(x1, y1, x, y);
+            }
+            PathEl::CurveTo(a, b, c) => {
+                let ((x1, y1), (x2, y2), (x, y)) = (p(a), p(b), p(c));
+                pb.cubic_to(x1, y1, x2, y2, x, y);
+            }
+            PathEl::ClosePath => pb.close(),
+        }
+    }
+    pb.finish()
+}
+
+fn to_sk_color(c: Rgba) -> Color {
+    Color::from_rgba(c.r, c.g, c.b, c.a).unwrap_or(Color::TRANSPARENT)
+}
+
+const fn map_rule(rule: FillRule) -> SkFillRule {
+    match rule {
+        FillRule::NonZero => SkFillRule::Winding,
+        FillRule::EvenOdd => SkFillRule::EvenOdd,
+    }
+}
+
+const fn map_blend(blend: BlendMode) -> tiny_skia::BlendMode {
+    use tiny_skia::BlendMode as Sk;
+    match blend {
+        BlendMode::Normal => Sk::SourceOver,
+        BlendMode::Multiply => Sk::Multiply,
+        BlendMode::Screen => Sk::Screen,
+        BlendMode::Overlay => Sk::Overlay,
+        BlendMode::Darken => Sk::Darken,
+        BlendMode::Lighten => Sk::Lighten,
+        BlendMode::ColorDodge => Sk::ColorDodge,
+        BlendMode::ColorBurn => Sk::ColorBurn,
+        BlendMode::HardLight => Sk::HardLight,
+        BlendMode::SoftLight => Sk::SoftLight,
+        BlendMode::Difference => Sk::Difference,
+        BlendMode::Exclusion => Sk::Exclusion,
+        BlendMode::Hue => Sk::Hue,
+        BlendMode::Saturation => Sk::Saturation,
+        BlendMode::Color => Sk::Color,
+        BlendMode::Luminosity => Sk::Luminosity,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kurbo::{Rect, Shape};
+
+    fn fill(rect: Rect, color: Rgba) -> DrawOp {
+        DrawOp::Fill { path: rect.to_path(0.1), rule: FillRule::NonZero, color }
+    }
+
+    #[test]
+    fn fills_rect_with_transform() {
+        let ops = [fill(Rect::new(0.0, 0.0, 5.0, 5.0), Rgba::new(1.0, 0.0, 0.0, 1.0))];
+        let px = render_to_pixmap(&ops, 20, 20, Affine::scale(2.0)).unwrap();
+        assert_eq!(px.pixel(5, 5).unwrap().red(), 255);
+        assert_eq!(px.pixel(15, 15).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn layer_opacity_applies_once() {
+        let ops = [
+            DrawOp::PushLayer { blend: BlendMode::Normal, opacity: 0.5 },
+            fill(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::BLACK),
+            fill(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::BLACK),
+            DrawOp::PopLayer,
+        ];
+        let px = render_to_pixmap(&ops, 10, 10, Affine::IDENTITY).unwrap();
+        let a = px.pixel(5, 5).unwrap().alpha();
+        assert!((126..=129).contains(&a), "alpha = {a}");
+    }
+}
