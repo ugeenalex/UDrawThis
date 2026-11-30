@@ -260,4 +260,14 @@ const PAIRS: &[(&str, &str)] = &[
     ("Заливка — клик открывает выбор цвета (X — переключить)", "Fill: click to pick a color (X toggles)"),
     ("Обводка — клик открывает выбор цвета (X — переключить)", "Stroke: click to pick a color (X toggles)"),
     ("Не удалось сохранить образцы: {}", "Could not save swatches: {}"),
+    // О программе
+    ("О программе…", "About…"),
+    ("О программе", "About"),
+    ("Версия {}", "Version {}"),
+    ("Проверка обновлений…", "Checking for updates…"),
+    ("Установлена последняя версия", "You have the latest version"),
+    ("Доступна версия {}", "Version {} is available"),
+    ("Обновить: flatpak update", "Update: flatpak update"),
+    ("Не удалось проверить обновления", "Could not check for updates"),
+    ("непонятная версия «{}»", "unrecognized version “{}”"),
 ];

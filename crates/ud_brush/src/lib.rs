@@ -141,14 +141,10 @@ fn profile_factor(t: f64, start: f64, end: f64, min: f64) -> f64 {
     min + (1.0 - min) * rise.min(fall)
 }
 
-fn tip_at(kind: &BrushKind, half: f64, t: f64, closed: bool) -> Tip {
+fn tip_at(kind: &BrushKind, half: f64, t: f64) -> Tip {
     match *kind {
         BrushKind::Profile { taper_start, taper_end, taper_min } => {
-            let factor = if closed {
-                1.0
-            } else {
-                profile_factor(t, f64::from(taper_start), f64::from(taper_end), f64::from(taper_min))
-            };
+            let factor = profile_factor(t, f64::from(taper_start), f64::from(taper_end), f64::from(taper_min));
             Tip::Circle { radius: half * factor }
         }
         BrushKind::Calligraphic { angle, roundness } => {
@@ -168,7 +164,13 @@ pub fn outline(path: &BezPath, width: f64, kind: &BrushKind, tolerance: f64) -> 
     }
     let tapered = matches!(kind, BrushKind::Profile { .. });
     for mut line in flatten(path, tolerance) {
-        if tapered && !line.closed {
+        if tapered {
+            // Замкнутый контур сужается в первом узле, как в Illustrator: обходим его
+            // как открытый, который начинается и кончается в одной точке.
+            if line.closed && line.points.len() > 2 {
+                line.points.push(line.points[0]);
+                line.closed = false;
+            }
             line.resample(tolerance);
         }
         stamp_polyline(&line, half, kind, tolerance, &mut out);
@@ -189,10 +191,8 @@ fn stamp_polyline(line: &Polyline, half: f64, kind: &BrushKind, tolerance: f64, 
     } else {
         lengths.last().copied().unwrap_or(0.0)
     };
-    let tips: Vec<Tip> = lengths[..pts.len()]
-        .iter()
-        .map(|&s| tip_at(kind, half, if total > 0.0 { s / total } else { 0.0 }, line.closed))
-        .collect();
+    let tips: Vec<Tip> =
+        lengths[..pts.len()].iter().map(|&s| tip_at(kind, half, if total > 0.0 { s / total } else { 0.0 })).collect();
 
     for (p, tip) in pts.iter().zip(&tips) {
         if tip.is_visible() {
@@ -228,6 +228,24 @@ mod tests {
         p.move_to((0.0, 0.0));
         p.line_to((len, 0.0));
         p
+    }
+
+    #[test]
+    fn closed_path_tapers_at_first_node() {
+        let mut square = BezPath::new();
+        square.move_to((0.0, 0.0));
+        square.line_to((100.0, 0.0));
+        square.line_to((100.0, 100.0));
+        square.line_to((0.0, 100.0));
+        square.close_path();
+        let kind = BrushKind::Profile { taper_start: 0.2, taper_end: 0.2, taper_min: 0.0 };
+        let out = outline(&square, 10.0, &kind, 0.05);
+        // У первого узла (0, 0) мазок сходит на нет, на середине стороны — полная ширина.
+        let wide = Point::new(104.0, 50.0);
+        for near_start in [Point::new(3.0, 10.0), Point::new(10.0, 3.0)] {
+            assert!(out.winding(near_start) == 0, "у начала сужение: {near_start:?}");
+        }
+        assert!(out.winding(wide) != 0, "в середине полная ширина");
     }
 
     #[test]

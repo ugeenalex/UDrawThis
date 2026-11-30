@@ -3,13 +3,15 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ugeenalex/udrawthis"
 
 [workspace.dependencies]
+# Проверка обновлений в «О программе»: блокирующий клиент в фоновом потоке, TLS на rustls.
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 ud_model = { path = "crates/ud_model" }
 ud_geom = { path = "crates/ud_geom" }
 ud_brush = { path = "crates/ud_brush" }

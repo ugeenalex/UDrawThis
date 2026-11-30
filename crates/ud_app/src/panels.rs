@@ -108,6 +108,10 @@ fn settings_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
         }
     });
+    ui.separator();
+    if menu_item(ui, "О программе…", "") {
+        app.about.show_window(&ctx);
+    }
 }
 
 pub fn toolbar(app: &mut UDrawApp, ui: &mut egui::Ui) {
