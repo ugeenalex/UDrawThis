@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=UDrawThis
+Comment=Vector drawing companion for UKeyAnimate
+Comment[ru]=Векторное рисование для UKeyAnimate
+Exec=udrawthis
+Icon=io.github.ugeenalex.UDrawThis
+Terminal=false
+Categories=Graphics;VectorGraphics;
+Keywords=draw;vector;bezier;animation;
+StartupWMClass=io.github.ugeenalex.UDrawThis

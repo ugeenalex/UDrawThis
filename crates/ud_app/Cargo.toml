@@ -1,0 +1,28 @@
+[package]
+name = "ud_app"
+description = "UDrawThis — векторный редактор для рисования, компаньон UKeyAnimate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "udrawthis"
+path = "src/main.rs"
+
+[dependencies]
+ud_model.workspace = true
+ud_scene.workspace = true
+ud_render_vello.workspace = true
+ud_tools.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_dock.workspace = true
+wgpu.workspace = true
+kurbo.workspace = true
+peniko.workspace = true
+log.workspace = true
+env_logger.workspace = true
+
+[lints]
+workspace = true

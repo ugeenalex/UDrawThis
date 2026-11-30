@@ -1,0 +1,16 @@
+[package]
+name = "ud_tools"
+description = "Инструменты рисования: конечные автоматы поверх событий ввода"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ud_model.workspace = true
+ud_scene.workspace = true
+kurbo.workspace = true
+peniko.workspace = true
+
+[lints]
+workspace = true

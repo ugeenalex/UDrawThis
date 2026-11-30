@@ -1,0 +1,15 @@
+[package]
+name = "ud_scene"
+description = "Сборка плоского списка команд отрисовки из документа"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ud_model.workspace = true
+kurbo.workspace = true
+peniko.workspace = true
+
+[lints]
+workspace = true

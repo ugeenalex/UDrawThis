@@ -1,0 +1,18 @@
+[package]
+name = "ud_render_vello"
+description = "Рендер холста на GPU через vello"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ud_scene.workspace = true
+vello.workspace = true
+wgpu.workspace = true
+kurbo.workspace = true
+peniko.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

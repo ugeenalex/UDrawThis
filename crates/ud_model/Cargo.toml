@@ -1,0 +1,16 @@
+[package]
+name = "ud_model"
+description = "Модель документа UDrawThis: узлы, стили, команды и история"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kurbo.workspace = true
+slotmap.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

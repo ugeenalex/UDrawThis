@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ugeenalex/UDrawThis"
+rust-version = "1.88"
+
+[workspace.dependencies]
+ukey_format = { path = "crates/ukey_format" }
+ud_model = { path = "crates/ud_model" }
+ud_scene = { path = "crates/ud_scene" }
+ud_render_vello = { path = "crates/ud_render_vello" }
+ud_tools = { path = "crates/ud_tools" }
+
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
+egui = "0.37"
+egui_dock = "0.22"
+vello = "0.12"
+wgpu = "30"
+kurbo = { version = "0.13", features = ["serde"] }
+peniko = "0.6"
+slotmap = { version = "1.1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+[profile.dev.package."*"]
+opt-level = 2
