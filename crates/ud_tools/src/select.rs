@@ -1,11 +1,29 @@
 use crate::hit::{shape_at, shape_bounds, shapes_in_rect};
-use crate::{InputEvent, Overlay, PointerEvent, Tool, ToolCtx, ToolKey, ToolOutput, next_group};
-use kurbo::{Point, Rect};
+use crate::transform::{HandleDir, about, selection_bounds, snapshot, transform_snapshot};
+use crate::{
+    InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolCursor, ToolKey, ToolOutput, next_group,
+};
+use kurbo::{Affine, Point, Rect};
 use ud_model::command::{RemoveNode, TranslateNodes};
-use ud_model::{Command, GroupKey, NodeId};
+use ud_model::{Command, Geometry, GroupKey, NodeId};
 
 /// Допуск попадания по контуру, экранные пиксели.
 pub(crate) const HIT_TOLERANCE_PX: f64 = 4.0;
+/// Радиус захвата ручки рамки, экранные пиксели.
+const HANDLE_GRAB_PX: f64 = 6.0;
+/// Зона поворота за углом рамки, экранные пиксели.
+const ROTATE_ZONE_PX: f64 = 22.0;
+/// Шаг поворота с Shift.
+const ROTATE_SNAP: f64 = std::f64::consts::PI / 12.0;
+/// Наименьший масштаб: рамка не схлопывается в линию.
+const MIN_SCALE: f64 = 1e-3;
+
+/// Что под указателем у выделения.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grip {
+    Scale(HandleDir),
+    Rotate,
+}
 
 #[derive(Debug)]
 enum Gesture {
@@ -13,17 +31,52 @@ enum Gesture {
     Move { ids: Vec<NodeId>, last: Point, group: GroupKey },
     /// Рамка; `additive` — добавить к текущему выделению (Shift).
     Marquee { start: Point, end: Point, additive: bool },
+    /// Масштаб за ручку; геометрия считается от исходной, чтобы не копить ошибку.
+    Scale { handle: HandleDir, bounds: Rect, original: Vec<(NodeId, Geometry)>, group: GroupKey },
+    /// Поворот вокруг центра рамки.
+    Rotate { center: Point, start: f64, original: Vec<(NodeId, Geometry)>, group: GroupKey },
 }
 
-/// Выбор и перемещение: клик — выбрать фигуру, Shift — добавить/убрать,
-/// протяжка по фигуре — перенести, по пустому месту — рамка. Delete удаляет.
+/// Выбор и трансформация, как «Выделение» в Illustrator: клик — выбрать
+/// фигуру, Shift — добавить/убрать, протяжка по фигуре — перенести, по пустому
+/// месту — рамка. Ручки рамки меняют размер, за углами — поворот. Delete удаляет.
 #[derive(Debug, Default)]
 pub struct SelectTool {
     gesture: Option<Gesture>,
+    /// Что под указателем без нажатия: для курсора.
+    hover: Option<ToolCursor>,
 }
 
 impl SelectTool {
+    /// Ручка или зона поворота под точкой.
+    fn grip_at(pos: Point, ctx: &ToolCtx<'_>) -> Option<Grip> {
+        let bounds = selection_bounds(ctx.doc, ctx.selection)?;
+        let grab = ctx.screen_px(HANDLE_GRAB_PX);
+        if let Some(&dir) = HandleDir::ALL.iter().find(|d| (d.point(bounds) - pos).hypot() <= grab) {
+            return Some(Grip::Scale(dir));
+        }
+        let zone = ctx.screen_px(ROTATE_ZONE_PX);
+        let outside = !bounds.contains(pos);
+        let near_corner =
+            HandleDir::ALL.iter().filter(|d| d.is_corner()).any(|d| (d.point(bounds) - pos).hypot() <= zone);
+        (outside && near_corner).then_some(Grip::Rotate)
+    }
+
     fn on_down(&mut self, p: &PointerEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
+        if let Some(grip) = Self::grip_at(p.pos, ctx)
+            && let Some(bounds) = selection_bounds(ctx.doc, ctx.selection)
+        {
+            let original = snapshot(ctx.doc, ctx.selection);
+            let group = next_group();
+            self.gesture = Some(match grip {
+                Grip::Scale(handle) => Gesture::Scale { handle, bounds, original, group },
+                Grip::Rotate => {
+                    let center = bounds.center();
+                    Gesture::Rotate { center, start: angle(center, p.pos), original, group }
+                }
+            });
+            return ToolOutput::default();
+        }
         let Some(hit) = shape_at(ctx.doc, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) else {
             self.gesture = Some(Gesture::Marquee { start: p.pos, end: p.pos, additive: p.mods.shift });
             return ToolOutput::default();
@@ -57,6 +110,20 @@ impl SelectTool {
                 *end = p.pos;
                 ToolOutput::default()
             }
+            Some(Gesture::Scale { handle, bounds, original, group }) => {
+                let a = scale_affine(*handle, *bounds, p.pos, p.mods.shift, p.mods.alt);
+                transform_snapshot("масштаб", original, a)
+                    .map_or_else(ToolOutput::default, |cmd| ToolOutput::command(cmd).grouped(*group))
+            }
+            Some(Gesture::Rotate { center, start, original, group }) => {
+                let mut turn = angle(*center, p.pos) - *start;
+                if p.mods.shift {
+                    turn = (turn / ROTATE_SNAP).round() * ROTATE_SNAP;
+                }
+                let a = about(center.to_vec2(), Affine::rotate(turn));
+                transform_snapshot("поворот", original, a)
+                    .map_or_else(ToolOutput::default, |cmd| ToolOutput::command(cmd).grouped(*group))
+            }
             None => ToolOutput::default(),
         }
     }
@@ -72,6 +139,14 @@ impl SelectTool {
         ToolOutput::select(selection)
     }
 
+    fn on_hover(&mut self, pos: Point, ctx: &ToolCtx<'_>) {
+        self.hover = match Self::grip_at(pos, ctx) {
+            Some(Grip::Rotate) => Some(ToolCursor::Rotate),
+            Some(Grip::Scale(dir)) => Some(resize_cursor(dir)),
+            None => shape_at(ctx.doc, pos, ctx.screen_px(HIT_TOLERANCE_PX)).map(|_| ToolCursor::Move),
+        };
+    }
+
     fn delete(ctx: &ToolCtx<'_>) -> ToolOutput {
         let commands: Vec<Box<dyn Command>> = ctx
             .selection
@@ -83,20 +158,59 @@ impl SelectTool {
     }
 }
 
+fn angle(center: Point, p: Point) -> f64 {
+    (p - center).atan2()
+}
+
+fn resize_cursor(dir: HandleDir) -> ToolCursor {
+    match (dir.x, dir.y) {
+        (0, _) => ToolCursor::ResizeVertical,
+        (_, 0) => ToolCursor::ResizeHorizontal,
+        (x, y) if x == y => ToolCursor::ResizeNwSe,
+        _ => ToolCursor::ResizeNeSw,
+    }
+}
+
+/// Масштаб за ручку `handle`: неподвижна противоположная ручка (с Alt — центр),
+/// с Shift угловая ручка сохраняет пропорции.
+fn scale_affine(handle: HandleDir, bounds: Rect, pos: Point, uniform: bool, from_center: bool) -> Affine {
+    let anchor = if from_center { bounds.center() } else { handle.opposite().point(bounds) };
+    let grabbed = handle.point(bounds);
+    let factor = |dir: i8, to: f64, from: f64, anchor: f64| {
+        let span = from - anchor;
+        if dir == 0 || span.abs() < 1e-9 {
+            return 1.0;
+        }
+        let k = (to - anchor) / span;
+        if k.abs() < MIN_SCALE { MIN_SCALE.copysign(k) } else { k }
+    };
+    let mut sx = factor(handle.x, pos.x, grabbed.x, anchor.x);
+    let mut sy = factor(handle.y, pos.y, grabbed.y, anchor.y);
+    if uniform && handle.is_corner() {
+        let k = sx.abs().max(sy.abs());
+        sx = k.copysign(sx);
+        sy = k.copysign(sy);
+    }
+    about(anchor.to_vec2(), Affine::scale_non_uniform(sx, sy))
+}
+
 impl Tool for SelectTool {
     fn name(&self) -> &'static str {
         "Выбор"
     }
 
     fn hint(&self) -> &'static str {
-        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести или выбрать рамкой. Delete — удалить, Esc — снять выделение."
+        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести или выбрать рамкой. Ручки рамки — размер (Shift — пропорционально, Alt — от центра), за углом — поворот (Shift — шаг 15°). Delete — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
         match ev {
             InputEvent::Down(p) => self.on_down(p, ctx),
             InputEvent::Move { ev: p, pressed: true } => self.on_drag(p),
-            InputEvent::Move { .. } => ToolOutput::default(),
+            InputEvent::Move { ev: p, pressed: false } => {
+                self.on_hover(p.pos, ctx);
+                ToolOutput::default()
+            }
             InputEvent::Up(_) => self.on_up(ctx),
             InputEvent::Key(ToolKey::Delete | ToolKey::Backspace) => Self::delete(ctx),
             InputEvent::Key(ToolKey::Escape) => {
@@ -113,7 +227,13 @@ impl Tool for SelectTool {
             if let Some((geometry, _)) = ctx.doc.shape(id) {
                 overlay.outlines.push(geometry.to_bezpath());
             }
-            overlay.boxes.extend(shape_bounds(ctx.doc, id));
+            if ctx.selection.len() > 1 {
+                overlay.boxes.extend(shape_bounds(ctx.doc, id));
+            }
+        }
+        if let Some(bounds) = selection_bounds(ctx.doc, ctx.selection) {
+            overlay.boxes.push(bounds);
+            overlay.handles.extend(HandleDir::ALL.iter().map(|d| OverlayHandle::Transform { pos: d.point(bounds) }));
         }
         if let Some(Gesture::Marquee { start, end, .. }) = self.gesture {
             overlay.marquee = Some(Rect::from_points(start, end));
@@ -134,8 +254,40 @@ impl Tool for SelectTool {
         self.gesture.is_some()
     }
 
+    fn cursor(&self) -> Option<ToolCursor> {
+        match &self.gesture {
+            Some(Gesture::Scale { handle, .. }) => Some(resize_cursor(*handle)),
+            Some(Gesture::Rotate { .. }) => Some(ToolCursor::Rotate),
+            Some(Gesture::Move { .. }) => Some(ToolCursor::Move),
+            Some(Gesture::Marquee { .. }) => None,
+            None => self.hover,
+        }
+    }
+
     fn wants_keys(&self) -> bool {
         // Delete удаляет выделенное, Esc снимает выделение.
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corner_scale_keeps_opposite_corner() {
+        let bounds = Rect::new(0.0, 0.0, 10.0, 20.0);
+        let a = scale_affine(HandleDir { x: 1, y: 1 }, bounds, Point::new(20.0, 30.0), false, false);
+        assert!((a * Point::ZERO - Point::ZERO).hypot() < 1e-9);
+        assert!((a * Point::new(10.0, 20.0) - Point::new(20.0, 30.0)).hypot() < 1e-9);
+    }
+
+    #[test]
+    fn shift_keeps_proportions_and_edge_scales_one_axis() {
+        let bounds = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let a = scale_affine(HandleDir { x: 1, y: 1 }, bounds, Point::new(30.0, 15.0), true, false);
+        assert!((a * Point::new(10.0, 10.0) - Point::new(30.0, 30.0)).hypot() < 1e-9);
+        let a = scale_affine(HandleDir { x: 1, y: 0 }, bounds, Point::new(20.0, 99.0), false, false);
+        assert!((a * Point::new(10.0, 10.0) - Point::new(20.0, 10.0)).hypot() < 1e-9);
     }
 }

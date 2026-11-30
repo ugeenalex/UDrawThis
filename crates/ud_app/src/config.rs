@@ -36,6 +36,11 @@ fn config_home() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".config")))
 }
 
+/// Каталог своих настроек программы.
+pub fn own_dir() -> Option<PathBuf> {
+    config_home().map(|c| c.join(OWN_DIR))
+}
+
 /// Где может лежать файл UKeyAnimate: обычная установка и любая Flatpak-песочница.
 fn ukeyanimate_candidates() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = config_home().into_iter().map(|c| c.join(UKEYANIMATE_DIR).join(FILE)).collect();
@@ -64,7 +69,7 @@ impl AppConfig {
     /// Свои настройки, иначе настройки UKeyAnimate, иначе по умолчанию.
     #[must_use]
     pub fn load() -> Self {
-        let own = config_home().map(|c| c.join(OWN_DIR).join(FILE));
+        let own = own_dir().map(|d| d.join(FILE));
         own.as_deref()
             .and_then(read)
             .or_else(|| ukeyanimate_candidates().iter().find_map(|p| read(p)))
@@ -72,7 +77,7 @@ impl AppConfig {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let dir = config_home().ok_or_else(|| std::io::Error::other("не задан HOME"))?.join(OWN_DIR);
+        let dir = own_dir().ok_or_else(|| std::io::Error::other("не задан HOME"))?;
         std::fs::create_dir_all(&dir)?;
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         std::fs::write(dir.join(FILE), json)

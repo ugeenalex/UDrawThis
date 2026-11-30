@@ -1,18 +1,21 @@
 use crate::brushes::BrushesPanel;
 use crate::canvas::CanvasView;
+use crate::color::ColorUi;
 use crate::config::AppConfig;
 use crate::doc_state::DocState;
+use crate::edit::Arrange;
 use crate::file_actions::PendingAction;
 use crate::i18n::{self, tr};
-use crate::panels::{self, LayersPanel};
+use crate::layers_panel::{self, LayersPanel};
+use crate::panels;
 use crate::settings::ToolSettings;
 use crate::theme;
 use crate::toolbox::{ToolBox, ToolKind};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use eframe::egui_wgpu;
 use std::path::PathBuf;
-use ud_model::{Command, GroupKey, NodeId, Paint, Rgba};
-use ud_tools::{InputEvent, Overlay, ToolCtx, ToolKey, ToolOutput};
+use ud_model::{Command, GroupKey, Node, NodeId, Paint, Rgba};
+use ud_tools::{InputEvent, Overlay, ToolCtx, ToolCursor, ToolKey, ToolOutput};
 
 /// Шаг масштаба холста по Ctrl+/Ctrl−.
 const ZOOM_STEP: f64 = 1.25;
@@ -35,6 +38,12 @@ pub struct UDrawApp {
     pub(crate) selection: Vec<NodeId>,
     pub(crate) layers_panel: LayersPanel,
     pub(crate) brushes_panel: BrushesPanel,
+    pub(crate) color: ColorUi,
+    /// Скопированные фигуры (Ctrl+C) и сколько раз их вставили подряд (для сдвига).
+    pub(crate) clipboard: Vec<Node>,
+    pub(crate) paste_count: u32,
+    /// Поворот из поля «Поворот» для текущего выделения.
+    pub(crate) rotation_field: Option<(Vec<NodeId>, f64)>,
     pub(crate) status: Status,
     pub(crate) pending: Option<PendingAction>,
     pub(crate) allow_close: bool,
@@ -61,6 +70,10 @@ impl UDrawApp {
             selection: Vec::new(),
             layers_panel: LayersPanel::default(),
             brushes_panel: BrushesPanel::default(),
+            color: ColorUi::default(),
+            clipboard: Vec::new(),
+            paste_count: 0,
+            rotation_field: None,
             status: Status::default(),
             pending: None,
             allow_close: false,
@@ -132,9 +145,8 @@ impl UDrawApp {
     /// Поддерживает ссылки на узлы после любой правки, отмены или смены документа.
     pub(crate) fn after_change(&mut self) {
         let doc = &self.doc.doc;
-        let layers = doc.layers();
-        if self.active_layer.is_none_or(|id| !layers.contains(&id)) {
-            self.active_layer = layers.last().copied();
+        if self.active_layer.is_none_or(|id| !doc.node(id).is_some_and(Node::is_layer)) {
+            self.active_layer = doc.drawing_layers().last().copied();
         }
         self.selection.retain(|&id| doc.shape(id).is_some());
     }
@@ -158,7 +170,7 @@ impl UDrawApp {
         }
         if let Some(selection) = out.select {
             self.selection = selection;
-            if let Some(layer) = self.selection.last().and_then(|&id| self.doc.doc.root_layer_of(id)) {
+            if let Some(layer) = self.selection.last().and_then(|&id| self.doc.doc.layer_of(id)) {
                 self.active_layer = Some(layer);
             }
         }
@@ -251,6 +263,9 @@ impl UDrawApp {
         if pressed(cmd(Key::E)) {
             self.update_ukey_export();
         }
+        if !typing {
+            self.handle_edit_shortcuts(ctx);
+        }
         if pressed(cmd(Key::Num0)) {
             self.canvas.fit_requested = true;
         }
@@ -274,6 +289,15 @@ impl UDrawApp {
                 self.set_tool(kind);
             }
         }
+        // Цвет как в Illustrator: X — переключить заливку/обводку, Shift+X — поменять, D — по умолчанию.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::X)) {
+            crate::color::swap_colors(self);
+        } else if key(Key::X) {
+            self.color.target = self.color.target.other();
+        }
+        if key(Key::D) {
+            crate::color::reset_colors(self);
+        }
         let wants_keys = self.tools.current_ref().is_some_and(ud_tools::Tool::wants_keys);
         if wants_keys {
             let mut events = Vec::new();
@@ -288,6 +312,60 @@ impl UDrawApp {
                 }
             }
             self.dispatch_to_tool(&events);
+        }
+    }
+
+    /// Буфер обмена, порядок и выделение; не срабатывают, пока вводится текст.
+    fn handle_edit_shortcuts(&mut self, ctx: &egui::Context) {
+        let cmd = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
+        let cmd_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
+        let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
+        // egui отдаёт Ctrl+C/X/V событиями буфера обмена, а не нажатиями клавиш.
+        let (copy, cut, paste) = ctx.input_mut(|i| {
+            let mut found = (false, false, false);
+            i.events.retain(|e| match e {
+                egui::Event::Copy => {
+                    found.0 = true;
+                    false
+                }
+                egui::Event::Cut => {
+                    found.1 = true;
+                    false
+                }
+                egui::Event::Paste(_) => {
+                    found.2 = true;
+                    false
+                }
+                _ => true,
+            });
+            found
+        });
+        if copy {
+            self.copy();
+        }
+        if cut {
+            self.cut();
+        }
+        if paste {
+            self.paste();
+        }
+        if pressed(cmd(Key::D)) {
+            self.duplicate();
+        }
+        if pressed(cmd_shift(Key::A)) {
+            self.selection.clear();
+        } else if pressed(cmd(Key::A)) {
+            self.select_all();
+        }
+        if pressed(cmd_shift(Key::CloseBracket)) {
+            self.arrange(Arrange::ToFront);
+        } else if pressed(cmd(Key::CloseBracket)) {
+            self.arrange(Arrange::Forward);
+        }
+        if pressed(cmd_shift(Key::OpenBracket)) {
+            self.arrange(Arrange::ToBack);
+        } else if pressed(cmd(Key::OpenBracket)) {
+            self.arrange(Arrange::Backward);
         }
     }
 
@@ -311,12 +389,37 @@ impl UDrawApp {
 
     fn canvas_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         let pan_only = self.tools.kind() == ToolKind::Pan;
-        let (rect, events) = self.canvas.handle_input(ui, &self.doc.doc, pan_only);
+        let (response, events) = self.canvas.handle_input(ui, &self.doc.doc, pan_only);
+        let rect = response.rect;
         self.dispatch_to_tool(&events);
+        // Правая кнопка по невыделенной фигуре сначала выделяет её, как в Illustrator.
+        if response.secondary_clicked()
+            && let Some(pos) = self.canvas.cursor_doc
+        {
+            let tol = 4.0 / self.canvas.view.zoom;
+            match ud_tools::hit::shape_at(&self.doc.doc, pos, tol) {
+                Some(id) if !self.selection.contains(&id) => {
+                    self.selection = vec![id];
+                    self.active_layer = self.doc.doc.layer_of(id).or(self.active_layer);
+                }
+                Some(_) => {}
+                None => self.selection.clear(),
+            }
+        }
+        response.context_menu(|ui| crate::edit::context_menu(self, ui));
         let overlay = self.tools.current_ref().map_or_else(Overlay::default, |t| t.overlay(&self.tool_ctx()));
         self.canvas.paint(ui, rect, &self.doc.doc, &overlay, render_state);
         let kind = self.tools.kind();
-        self.canvas.paint_tool_cursor(ui, rect, kind.cursor(), kind.badge());
+        let (cursor, badge) = match self.tools.current_ref().and_then(ud_tools::Tool::cursor) {
+            Some(ToolCursor::Move) => (egui::CursorIcon::Move, None),
+            Some(ToolCursor::ResizeHorizontal) => (egui::CursorIcon::ResizeHorizontal, None),
+            Some(ToolCursor::ResizeVertical) => (egui::CursorIcon::ResizeVertical, None),
+            Some(ToolCursor::ResizeNwSe) => (egui::CursorIcon::ResizeNwSe, None),
+            Some(ToolCursor::ResizeNeSw) => (egui::CursorIcon::ResizeNeSw, None),
+            Some(ToolCursor::Rotate) => (egui::CursorIcon::Default, Some(crate::icons::ROTATE_CW)),
+            None => (kind.cursor(), kind.badge()),
+        };
+        self.canvas.paint_tool_cursor(ui, rect, cursor, badge);
     }
 }
 
@@ -330,7 +433,8 @@ fn tool_ctx(app: &UDrawApp, kind: ToolKind) -> ToolCtx<'_> {
     }
     ToolCtx {
         doc,
-        layer: app.active_layer,
+        // В папку фигуры не кладутся: инструмент сообщит, что нужен слой.
+        layer: app.drawing_layer(),
         style,
         zoom: app.canvas.view.zoom,
         smoothing: app.settings.smoothing,
@@ -356,7 +460,7 @@ impl eframe::App for UDrawApp {
             .resizable(true)
             .default_size(280.0)
             .min_size(220.0)
-            .show(ui, |ui| panels::layers(self, ui));
+            .show(ui, |ui| layers_panel::layers(self, ui));
         egui::Panel::right("properties")
             .frame(side)
             .resizable(true)
@@ -372,6 +476,7 @@ impl eframe::App for UDrawApp {
         let render_state = frame.wgpu_render_state().cloned();
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_ui(ui, render_state.as_ref()));
 
+        crate::color::picker_window(self, &ctx);
         self.show_pending_dialog(&ctx);
         self.seal_ui_edit(&ctx);
     }

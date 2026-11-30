@@ -38,8 +38,10 @@ impl Exporter for PngLayersExporter {
         fs::create_dir_all(dir).map_err(ExportError::io(dir))?;
         let mut report = ExportReport::default();
         let mut layers = Vec::new();
-        for (z, &id) in doc.layers().iter().enumerate() {
+        // Папки не экспортируются: их видимость и прозрачность переходят на вложенные слои.
+        for (z, id) in doc.drawing_layers().into_iter().enumerate() {
             let Some(node) = doc.node(id) else { continue };
+            let (visible, opacity) = doc.effective_visibility(id);
             let raster = rasterize_layer(doc, id)?;
             let file = format!("{z:02}_{}.png", slug(&node.name));
             let path = dir.join(&file);
@@ -49,8 +51,8 @@ impl Exporter for PngLayersExporter {
                 name: &node.name,
                 file,
                 z,
-                visible: node.visible,
-                opacity: node.opacity,
+                visible,
+                opacity,
                 blend: node.blend,
                 content: raster.content,
             });

@@ -115,7 +115,13 @@ impl Default for CanvasView {
 impl CanvasView {
     /// Занимает всю доступную область и переводит ввод в события инструмента.
     /// `pan_only` — активна «рука»: левая кнопка двигает вид.
-    pub fn handle_input(&mut self, ui: &mut egui::Ui, doc: &Document, pan_only: bool) -> (Rect, Vec<InputEvent>) {
+    /// Ответ области нужен для контекстного меню (правая кнопка).
+    pub fn handle_input(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &Document,
+        pan_only: bool,
+    ) -> (egui::Response, Vec<InputEvent>) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let origin = rect.min;
         self.area = rect.size();
@@ -195,7 +201,7 @@ impl CanvasView {
             }
         }
         self.pan_cursor = hovered && (pan_mode || self.panning);
-        (rect, out)
+        (response, out)
     }
 
     /// Масштаб вокруг центра области холста (Ctrl+/Ctrl−, меню «Вид»).
@@ -350,6 +356,10 @@ impl CanvasView {
                 OverlayHandle::Control { pos, highlighted } => {
                     let fill = if highlighted { active } else { handle_fill };
                     painter.circle(to_screen(pos), if highlighted { 5.5 } else { 4.5 }, fill, Stroke::new(1.0, accent));
+                }
+                OverlayHandle::Transform { pos } => {
+                    let r = Rect::from_center_size(to_screen(pos), Vec2::splat(7.0));
+                    painter.rect(r, 0.0, handle_fill, Stroke::new(1.0, accent), egui::StrokeKind::Middle);
                 }
                 OverlayHandle::Node { pos, highlighted } => {
                     let fill = if highlighted { active } else { handle_fill };

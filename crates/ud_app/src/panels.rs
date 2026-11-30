@@ -2,25 +2,23 @@
 //! Любое изменение документа отсюда идёт командой через `UDrawApp`.
 
 use crate::app::UDrawApp;
+use crate::appearance::{self, ColorTarget, EditKind};
+use crate::color;
 use crate::file_actions::PendingAction;
 use crate::i18n::{Language, tf, tr, tr_msg};
 use crate::icons;
-use crate::theme::{self, LAYER_COLORS, Theme};
+use crate::theme::{self, Theme};
 use crate::toolbox::ToolKind;
-use crate::widgets::{self, PANEL_MARGIN};
+use crate::widgets;
 use eframe::egui::{self, RichText, Vec2};
-use ud_model::command::{AddNode, MoveNode, RemoveNode, SetCanvas, SetNodeProps, SetStyle};
-use ud_model::{BlendMode, Canvas, Command, Node, NodeId, NodeProps, Paint, Rgba, StrokeStyle, Style};
+use std::f64::consts::FRAC_PI_2;
+use ud_model::command::SetCanvas;
+use ud_model::kurbo::Affine;
+use ud_model::{Canvas, Command, NodeId, Rgba};
+use ud_tools::transform::{about, fit_rect, selection_bounds, snapshot, transform_snapshot};
 
 /// Шаги масштаба интерфейса в меню «Настройки».
 const UI_SCALES: [f32; 7] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75];
-
-/// Состояние панели слоёв между кадрами.
-#[derive(Debug, Default)]
-pub struct LayersPanel {
-    renaming: Option<(NodeId, String)>,
-    canvas_edit: Option<(u32, u32)>,
-}
 
 /// Пункт меню с сочетанием клавиш справа.
 fn menu_item(ui: &mut egui::Ui, text: &str, shortcut: &str) -> bool {
@@ -63,18 +61,9 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
         });
         ui.menu_button(tr("Правка"), |ui| {
-            let undo = app.doc.history.undo_label().map(|l| tf("Отменить {}", &[&tr(l)]));
-            let enabled = undo.is_some();
-            let text = undo.unwrap_or_else(|| tr("Отменить").to_owned());
-            if ui.add_enabled(enabled, egui::Button::new(text).shortcut_text("Ctrl+Z")).clicked() {
-                app.undo();
-            }
-            let redo = app.doc.history.redo_label().map(|l| tf("Повторить {}", &[&tr(l)]));
-            let enabled = redo.is_some();
-            let text = redo.unwrap_or_else(|| tr("Повторить").to_owned());
-            if ui.add_enabled(enabled, egui::Button::new(text).shortcut_text("Ctrl+Shift+Z")).clicked() {
-                app.redo();
-            }
+            crate::edit::history_items(app, ui);
+            ui.separator();
+            crate::edit::selection_items(app, ui);
         });
         ui.menu_button(tr("Вид"), |ui| {
             if menu_item(ui, "Приблизить", "Ctrl++") {
@@ -132,149 +121,9 @@ pub fn toolbar(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 app.set_tool(kind);
             }
         }
+        ui.add_space(12.0);
+        color::fill_stroke_squares(app, ui);
     });
-}
-
-pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    widgets::panel_header(ui, tr("Слои"));
-    let doc = &app.doc.doc;
-    let mut commands: Vec<Box<dyn Command>> = Vec::new();
-    let position = app.active_layer.and_then(|a| doc.layers().iter().position(|&l| l == a));
-    let count = doc.layers().len();
-
-    // Кнопки слоёв — строкой под заголовком, справа.
-    ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), theme::ROW_HEIGHT),
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            ui.add_space(PANEL_MARGIN - 4.0);
-            if widgets::icon_button(ui, icons::DOWN, position.is_some_and(|p| p > 0), tr("Ниже")).clicked()
-                && let (Some(id), Some(p)) = (app.active_layer, position)
-            {
-                commands.push(Box::new(MoveNode::new(id, p - 1)));
-            }
-            if widgets::icon_button(ui, icons::UP, position.is_some_and(|p| p + 1 < count), tr("Выше")).clicked()
-                && let (Some(id), Some(p)) = (app.active_layer, position)
-            {
-                commands.push(Box::new(MoveNode::new(id, p + 1)));
-            }
-            let can_delete = app.active_layer.is_some() && count > 1;
-            if widgets::icon_button(ui, icons::TRASH, can_delete, tr("Удалить слой")).clicked()
-                && let Some(id) = app.active_layer
-            {
-                commands.push(Box::new(RemoveNode::new(id)));
-            }
-            if widgets::icon_button(ui, icons::PLUS, true, tr("Новый слой над активным")).clicked()
-            {
-                let index = position.map(|i| i + 1);
-                let name = doc.unique_layer_name(tr("Слой"));
-                commands.push(Box::new(AddNode::new("новый слой", Node::layer(name), None, index)));
-            }
-        },
-    );
-
-    let panel = &mut app.layers_panel;
-    egui::ScrollArea::vertical().id_salt("layers-list").max_height(ui.available_height() * 0.6).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for (index, &id) in doc.layers().iter().enumerate().rev() {
-            let Some(node) = doc.node(id) else { continue };
-            let props = node.props();
-            let active = app.active_layer == Some(id);
-            let (rect, response) = widgets::list_row(ui);
-            widgets::paint_list_row(ui, rect, response.hovered(), active, LAYER_COLORS[index % LAYER_COLORS.len()]);
-
-            let icon_rect = |slot: f32| {
-                egui::Rect::from_center_size(rect.left_center() + Vec2::new(20.0 + slot * 24.0, 0.0), Vec2::splat(24.0))
-            };
-            let eye = ui.interact(icon_rect(0.0), response.id.with("eye"), egui::Sense::click());
-            let eye_icon = if props.visible { icons::EYE } else { icons::EYE_OFF };
-            widgets::paint_icon_button(ui, icon_rect(0.0), eye_icon, true, props.visible, &eye);
-            if eye.on_hover_text(tr("Видимость")).clicked() {
-                commands.push(set_props(id, &props, |p| p.visible = !props.visible));
-            }
-            let lock = ui.interact(icon_rect(1.0), response.id.with("lock"), egui::Sense::click());
-            let lock_icon = if props.locked { icons::LOCK } else { icons::LOCK_OPEN };
-            widgets::paint_icon_button(ui, icon_rect(1.0), lock_icon, true, props.locked, &lock);
-            if lock.on_hover_text(tr("Блокировка")).clicked() {
-                commands.push(set_props(id, &props, |p| p.locked = !props.locked));
-            }
-
-            let text_rect = egui::Rect::from_min_max(rect.min + Vec2::new(64.0, 0.0), rect.max - Vec2::new(8.0, 0.0));
-            match &mut panel.renaming {
-                Some((rid, text)) if *rid == id => {
-                    let edit = ui.put(text_rect.shrink2(Vec2::new(0.0, 4.0)), egui::TextEdit::singleline(text));
-                    edit.request_focus();
-                    if edit.lost_focus() {
-                        let name = text.trim().to_owned();
-                        if !name.is_empty() && name != props.name && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            commands.push(set_props(id, &props, |p| p.name = name));
-                        }
-                        panel.renaming = None;
-                    }
-                }
-                _ => {
-                    let p = theme::palette(ui.ctx());
-                    let painter = ui.painter_at(text_rect);
-                    let font = egui::FontId::proportional(theme::TEXT_SIZE);
-                    painter.text(text_rect.left_center(), egui::Align2::LEFT_CENTER, &props.name, font.clone(), p.text);
-                    painter.text(
-                        text_rect.right_center(),
-                        egui::Align2::RIGHT_CENTER,
-                        node.children().len().to_string(),
-                        font,
-                        p.text_weak,
-                    );
-                    let response = response.on_hover_text(tr("Двойной клик — переименовать"));
-                    if response.clicked() {
-                        app.active_layer = Some(id);
-                    }
-                    if response.double_clicked() {
-                        panel.renaming = Some((id, props.name.clone()));
-                    }
-                }
-            }
-        }
-    });
-
-    let mut opacity_edit = None;
-    if let Some(id) = app.active_layer
-        && let Some(node) = doc.node(id)
-    {
-        let props = node.props();
-        ui.add_space(6.0);
-        widgets::panel_body(ui, |ui| {
-            widgets::prop_row(ui, tr("Прозрачность"), |ui| {
-                let mut opacity = props.opacity * 100.0;
-                let response = ui.add(egui::Slider::new(&mut opacity, 0.0..=100.0).suffix(" %").fixed_decimals(0));
-                if response.changed() {
-                    opacity_edit = Some(set_props(id, &props, |p| p.opacity = opacity / 100.0));
-                }
-            });
-            widgets::prop_row(ui, tr("Наложение"), |ui| {
-                let mut blend = props.blend;
-                egui::ComboBox::from_id_salt("blend").selected_text(tr(blend.label())).show_ui(ui, |ui| {
-                    for mode in BlendMode::ALL {
-                        ui.selectable_value(&mut blend, mode, tr(mode.label()));
-                    }
-                });
-                if blend != props.blend {
-                    commands.push(set_props(id, &props, |p| p.blend = blend));
-                }
-            });
-        });
-    }
-
-    app.execute_all(commands, None);
-    // Прозрачность ползунком: один шаг истории на весь жест.
-    if let Some(cmd) = opacity_edit {
-        app.execute_ui_edit(vec![cmd]);
-    }
-}
-
-fn set_props(id: NodeId, current: &NodeProps, edit: impl FnOnce(&mut NodeProps)) -> Box<dyn Command> {
-    let mut props = current.clone();
-    edit(&mut props);
-    Box::new(SetNodeProps::new(id, props))
 }
 
 /// Правая панель: инструмент, оформление, кисти; внизу — настройки проекта.
@@ -315,119 +164,113 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
             } else {
                 tf("Оформление: выделено {}", &[&app.selection.len()])
             };
+            if selection_bounds(&app.doc.doc, &app.selection).is_some() {
+                widgets::section(ui, "transform", tr("Трансформация"), |_| {}, |ui| transform(app, ui));
+            }
             widgets::section(ui, "appearance", &title, |_| {}, |ui| appearance(app, ui));
+            color::swatches_section(app, ui);
             crate::brushes::section(app, ui);
         });
     });
 }
 
-/// Поля оформления, которые правит панель.
-#[derive(Clone, Copy, PartialEq)]
-struct Appearance {
-    stroke: bool,
-    stroke_color: [f32; 4],
-    width: f64,
-    fill: bool,
-    fill_color: [f32; 4],
-}
-
-fn rgba([r, g, b, a]: [f32; 4]) -> Paint {
-    Paint::Solid(Rgba::new(r, g, b, a))
-}
-
-fn components(paint: Paint) -> [f32; 4] {
-    let Paint::Solid(c) = paint;
-    [c.r, c.g, c.b, c.a]
-}
-
-impl Appearance {
-    /// Оформление фигуры; выключенные цвета берутся из настроек, чтобы включение не давало чёрный.
-    fn of(style: &Style, fallback: &Self) -> Self {
-        Self {
-            stroke: style.stroke.is_some(),
-            stroke_color: style.stroke.map_or(fallback.stroke_color, |s| components(s.paint)),
-            width: style.stroke.map_or(fallback.width, |s| s.width),
-            fill: style.fill.is_some(),
-            fill_color: style.fill.map_or(fallback.fill_color, components),
-        }
-    }
-
-    /// Переносит на стиль только поля, изменённые относительно `before`.
-    fn apply_diff(&self, before: &Self, style: &mut Style, template: StrokeStyle) {
-        if self.fill != before.fill || self.fill_color != before.fill_color {
-            style.fill = self.fill.then(|| rgba(self.fill_color));
-        }
-        if self.stroke != before.stroke {
-            style.stroke = self.stroke.then(|| StrokeStyle {
-                paint: rgba(self.stroke_color),
-                width: self.width,
-                ..style.stroke.unwrap_or(template)
-            });
-        }
-        if let Some(stroke) = &mut style.stroke {
-            if self.stroke_color != before.stroke_color {
-                stroke.paint = rgba(self.stroke_color);
-            }
-            if (self.width - before.width).abs() > f64::EPSILON {
-                stroke.width = self.width;
-            }
-        }
-    }
-}
-
 /// Обводка и заливка: у выделенных фигур, а без выделения — для новых.
-/// Правка выделенного становится и стилем новых фигур, как в Illustrator.
+/// Цвет выбирается в диалоге, как в Photoshop; толщина — ползунком.
 fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    let s = &app.settings;
-    let defaults = Appearance {
-        stroke: s.stroke_enabled,
-        stroke_color: s.stroke_color,
-        width: s.stroke_width,
-        fill: s.fill_enabled,
-        fill_color: s.fill_color,
-    };
-    let shown_style = app.selection.first().and_then(|&id| app.doc.doc.shape(id)).map(|(_, style)| *style);
-    let before = shown_style.map_or(defaults, |style| Appearance::of(&style, &defaults));
+    let before = appearance::current(app);
     let mut edit = before;
-
-    widgets::prop_row(ui, tr("Обводка"), |ui| {
-        ui.checkbox(&mut edit.stroke, "");
-        ui.color_edit_button_rgba_unmultiplied(&mut edit.stroke_color);
-    });
+    for target in [ColorTarget::Fill, ColorTarget::Stroke] {
+        widgets::prop_row(ui, tr(target.label()), |ui| {
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(44.0, 22.0), egui::Sense::click());
+            color::paint_swatch(ui.painter(), rect, edit.color(target), 4.0);
+            let p = theme::palette(ui.ctx());
+            let frame = if app.color.target == target { p.accent } else { p.button_stroke };
+            ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, frame), egui::StrokeKind::Outside);
+            if response.on_hover_text(tr("Выбрать цвет…")).clicked() {
+                color::open_picker(app, target);
+            }
+            let mut on = edit.color(target).is_some();
+            if ui.checkbox(&mut on, "").on_hover_text(tr("Включить или выключить")).changed() {
+                edit.set_color(target, on.then(|| edit.raw_color(target)));
+            }
+        });
+    }
     widgets::prop_row(ui, tr("Толщина"), |ui| {
         ui.add(egui::Slider::new(&mut edit.width, 0.5..=100.0).logarithmic(true).suffix(" px").max_decimals(1));
-    });
-    widgets::prop_row(ui, tr("Заливка"), |ui| {
-        ui.checkbox(&mut edit.fill, "");
-        ui.color_edit_button_rgba_unmultiplied(&mut edit.fill_color);
     });
     if app.selection.is_empty() {
         widgets::hint(ui, tr("Без выделения — оформление новых фигур"));
     }
-    if edit == before {
+    appearance::apply(app, &before, &edit, EditKind::Gesture);
+}
+
+/// Положение, размер и поворот выделения.
+fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    let doc = &app.doc.doc;
+    let Some(bounds) = selection_bounds(doc, &app.selection) else { return };
+    let mut edit = bounds;
+    fn field<'a>(v: &'a mut f64, prefix: &str) -> egui::DragValue<'a> {
+        egui::DragValue::new(v).prefix(prefix).suffix(" px").max_decimals(1)
+    }
+    widgets::prop_row(ui, tr("Позиция"), |ui| {
+        ui.add(field(&mut edit.x0, "X "));
+        ui.add(field(&mut edit.y0, "Y "));
+    });
+    let (mut w, mut h) = (bounds.width(), bounds.height());
+    widgets::prop_row(ui, tr("Размер"), |ui| {
+        ui.add(field(&mut w, "W ").range(0.1..=100_000.0));
+        ui.add(field(&mut h, "H ").range(0.1..=100_000.0));
+    });
+    edit = ud_model::kurbo::Rect::from_origin_size(edit.origin(), (w, h));
+    // Поле поворота копит угол, пока выделение то же самое.
+    let selection = app.selection.clone();
+    let mut angle = match &app.rotation_field {
+        Some((ids, a)) if *ids == selection => *a,
+        _ => 0.0,
+    };
+    let before_angle = angle;
+    let mut quick = None;
+    widgets::prop_row(ui, tr("Поворот"), |ui| {
+        ui.add(egui::DragValue::new(&mut angle).suffix(" °").max_decimals(1).speed(0.5));
+        let buttons: [(egui::ImageSource<'static>, &str, &'static str, Affine); 4] = [
+            (icons::ROTATE_CCW, "Повернуть на 90° против часовой", "поворот", Affine::rotate(-FRAC_PI_2)),
+            (icons::ROTATE_CW, "Повернуть на 90° по часовой", "поворот", Affine::rotate(FRAC_PI_2)),
+            (icons::FLIP_H, "Отразить по горизонтали", "отражение", Affine::FLIP_X),
+            (icons::FLIP_V, "Отразить по вертикали", "отражение", Affine::FLIP_Y),
+        ];
+        for (icon, tip, label, a) in buttons {
+            if widgets::icon_button(ui, icon, true, tr(tip)).clicked() {
+                quick = Some((label, a));
+            }
+        }
+    });
+    app.rotation_field = Some((selection, angle));
+
+    if let Some((label, a)) = quick {
+        app.transform_selection(label, a);
         return;
     }
-
-    let s = &mut app.settings;
-    s.stroke_enabled = edit.stroke;
-    s.stroke_color = edit.stroke_color;
-    s.stroke_width = edit.width;
-    s.fill_enabled = edit.fill;
-    s.fill_color = edit.fill_color;
-    let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
-    let commands: Vec<Box<dyn Command>> = app
-        .selection
-        .iter()
-        .filter(|&&id| app.doc.doc.is_editable(id))
-        .filter_map(|&id| {
-            let mut style = *app.doc.doc.shape(id)?.1;
-            edit.apply_diff(&before, &mut style, template);
-            Some(Box::new(SetStyle::new(id, style)) as Box<dyn Command>)
-        })
-        .collect();
+    let mut commands: Vec<Box<dyn Command>> = Vec::new();
+    if edit != bounds {
+        commands.extend(transform_about(doc, &app.selection, "масштаб", fit_rect(bounds, edit)));
+    }
+    if (angle - before_angle).abs() > f64::EPSILON {
+        let turn = Affine::rotate((angle - before_angle).to_radians());
+        commands.extend(transform_about(doc, &app.selection, "поворот", about(bounds.center().to_vec2(), turn)));
+    }
     if !commands.is_empty() {
         app.execute_ui_edit(commands);
     }
+}
+
+/// Команда преобразования выделения матрицей `a` (в координатах документа).
+fn transform_about(
+    doc: &ud_model::Document,
+    ids: &[NodeId],
+    label: &'static str,
+    a: Affine,
+) -> Option<Box<dyn Command>> {
+    transform_snapshot(label, &snapshot(doc, ids), a).map(|c| Box::new(c) as Box<dyn Command>)
 }
 
 fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
@@ -455,29 +298,30 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
 
 pub fn status_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let p = theme::palette(ui.ctx());
-    ui.horizontal(|ui| {
-        let hint = app
-            .tools
-            .current_ref()
-            .map_or_else(|| tr("Перетаскивайте холст").to_owned(), |t| tr_msg(t.hint()).into_owned());
-        if app.status.text.is_empty() {
-            ui.label(RichText::new(hint).color(p.text_weak));
-        } else {
-            let color = if app.status.is_error { ui.visuals().error_fg_color } else { p.text_weak };
-            ui.label(RichText::new(tr_msg(&app.status.text)).color(color)).on_hover_text(hint);
+    let hint = app
+        .tools
+        .current_ref()
+        .map_or_else(|| tr("Перетаскивайте холст").to_owned(), |t| tr_msg(t.hint()).into_owned());
+    // Справа — масштаб и координаты, слева в остатке — сообщение, обрезанное по ширине.
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(RichText::new(format!("{:.0} %", app.canvas.view.zoom * 100.0)).color(p.text_weak));
+        ui.label(RichText::new(tr(app.canvas.backend().label())).color(p.text_weak))
+            .on_hover_text(tr("Чем рисуется холст"));
+        if let Some(pos) = app.canvas.cursor_doc {
+            ui.label(RichText::new(format!("X {:.0}  Y {:.0}", pos.x, pos.y)).color(p.text_weak).monospace());
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("{:.0} %", app.canvas.view.zoom * 100.0)).color(p.text_weak));
-            ui.label(RichText::new(tr(app.canvas.backend().label())).color(p.text_weak))
-                .on_hover_text(tr("Чем рисуется холст"));
-            if let Some(pos) = app.canvas.cursor_doc {
-                ui.label(RichText::new(format!("X {:.0}  Y {:.0}", pos.x, pos.y)).color(p.text_weak).monospace());
-            }
-            if !app.status.text.is_empty()
-                && widgets::icon_button(ui, icons::CLOSE, true, tr("Скрыть сообщение")).clicked()
-            {
-                app.status.text.clear();
-            }
+        if !app.status.text.is_empty() && widgets::icon_button(ui, icons::CLOSE, true, tr("Скрыть сообщение")).clicked()
+        {
+            app.status.text.clear();
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let (text, color) = if app.status.text.is_empty() {
+                (hint.clone(), p.text_weak)
+            } else {
+                let color = if app.status.is_error { ui.visuals().error_fg_color } else { p.text_weak };
+                (tr_msg(&app.status.text).into_owned(), color)
+            };
+            ui.add(egui::Label::new(RichText::new(text).color(color)).truncate()).on_hover_text(hint);
         });
     });
 }

@@ -85,6 +85,23 @@ pub enum OverlayHandle {
         anchor: Point,
         pos: Point,
     },
+    /// Ручка рамки трансформации.
+    Transform {
+        pos: Point,
+    },
+}
+
+/// Курсор, который инструмент просит показать над холстом (поверх курсора инструмента).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolCursor {
+    Move,
+    ResizeHorizontal,
+    ResizeVertical,
+    /// Диагональ: левый верхний и правый нижний углы.
+    ResizeNwSe,
+    /// Диагональ: правый верхний и левый нижний углы.
+    ResizeNeSw,
+    Rotate,
 }
 
 /// Временная графика поверх холста, в координатах документа.
@@ -115,6 +132,10 @@ pub trait Tool {
     fn cancel(&mut self);
     /// Идёт ли построение: отмена (Ctrl+Z) сначала сбрасывает его.
     fn is_active(&self) -> bool;
+    /// Курсор под указателем (ручка рамки, фигура); `None` — курсор инструмента.
+    fn cursor(&self) -> Option<ToolCursor> {
+        None
+    }
     /// Нужны ли инструменту Enter/Escape/Delete/Backspace.
     fn wants_keys(&self) -> bool {
         self.is_active()

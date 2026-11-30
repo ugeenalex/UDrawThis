@@ -238,13 +238,109 @@ impl Document {
         self.nodes.len()
     }
 
-    /// Уникальное имя вида `«{base} N»` среди слоёв.
+    /// Уникальное имя вида `«{base} N»` среди слоёв и папок.
     #[must_use]
     pub fn unique_layer_name(&self, base: &str) -> String {
+        self.unique_layer_names(base, 1).pop().expect("бесконечный итератор")
+    }
+
+    /// `count` свободных имён `«{base} N»` по возрастанию N.
+    #[must_use]
+    pub fn unique_layer_names(&self, base: &str, count: usize) -> Vec<String> {
         (1..)
             .map(|n| format!("{base} {n}"))
-            .find(|name| !self.root_layers.iter().any(|id| self.nodes[id].name == *name))
-            .expect("бесконечный итератор")
+            .filter(|name| !self.nodes.values().any(|n| n.is_layer() && n.name == *name))
+            .take(count)
+            .collect()
+    }
+
+    /// Родитель узла и его место среди соседей.
+    #[must_use]
+    pub fn position_of(&self, id: NodeId) -> Option<(Option<NodeId>, usize)> {
+        let parent = self.nodes.get(&id)?.parent;
+        let index = self.children_of(parent).iter().position(|&s| s == id)?;
+        Some((parent, index))
+    }
+
+    /// Лежит ли `id` внутри `ancestor` (или совпадает с ним).
+    #[must_use]
+    pub fn is_inside(&self, mut id: NodeId, ancestor: NodeId) -> bool {
+        loop {
+            if id == ancestor {
+                return true;
+            }
+            match self.nodes.get(&id).and_then(|n| n.parent) {
+                Some(parent) => id = parent,
+                None => return false,
+            }
+        }
+    }
+
+    /// Слой (не папка), которому принадлежит узел.
+    #[must_use]
+    pub fn layer_of(&self, mut id: NodeId) -> Option<NodeId> {
+        loop {
+            let node = self.nodes.get(&id)?;
+            if node.is_layer() && !node.is_folder() {
+                return Some(id);
+            }
+            id = node.parent?;
+        }
+    }
+
+    /// Слои с фигурами (без папок) снизу вверх, с учётом вложенности в папки.
+    #[must_use]
+    pub fn drawing_layers(&self) -> Vec<NodeId> {
+        fn walk(doc: &Document, ids: &[NodeId], out: &mut Vec<NodeId>) {
+            for &id in ids {
+                match doc.nodes.get(&id) {
+                    Some(n) if n.is_folder() => walk(doc, n.children(), out),
+                    Some(n) if n.is_layer() => out.push(id),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &self.root_layers, &mut out);
+        out
+    }
+
+    /// Видимость и прозрачность слоя с учётом папок, в которых он лежит.
+    #[must_use]
+    pub fn effective_visibility(&self, id: NodeId) -> (bool, f32) {
+        let mut visible = true;
+        let mut opacity = 1.0;
+        let mut cur = Some(id);
+        while let Some(node) = cur.and_then(|c| self.nodes.get(&c)) {
+            visible &= node.visible;
+            opacity *= node.opacity;
+            cur = node.parent;
+        }
+        (visible, opacity)
+    }
+
+    /// Переносит узел к другому родителю; возвращает прежние родителя и место.
+    pub(crate) fn reparent(
+        &mut self,
+        id: NodeId,
+        parent: Option<NodeId>,
+        index: usize,
+    ) -> Result<(Option<NodeId>, usize), DocumentError> {
+        if parent.is_some_and(|p| self.is_inside(p, id)) {
+            return Err(DocumentError::BrokenLink(id));
+        }
+        let old_parent = self.nodes.get(&id).ok_or(DocumentError::MissingNode(id))?.parent;
+        // Сначала проверяем, что новый родитель — контейнер: ошибка не должна оставить узел вынутым.
+        self.siblings_mut(parent)?;
+        let siblings = self.siblings_mut(old_parent)?;
+        let old_index = siblings.iter().position(|&s| s == id).ok_or(DocumentError::BrokenLink(id))?;
+        siblings.remove(old_index);
+        let siblings = self.siblings_mut(parent)?;
+        let index = index.min(siblings.len());
+        siblings.insert(index, id);
+        self.node_mut(id)?.parent = parent;
+        self.touch();
+        Ok((old_parent, old_index))
     }
 
     fn siblings_mut(&mut self, parent: Option<NodeId>) -> Result<&mut Vec<NodeId>, DocumentError> {
@@ -313,6 +409,25 @@ impl Document {
         Ok(from)
     }
 
+    /// Задаёт новый порядок детей (те же узлы); возвращает прежний.
+    pub(crate) fn set_order(
+        &mut self,
+        parent: Option<NodeId>,
+        order: Vec<NodeId>,
+    ) -> Result<Vec<NodeId>, DocumentError> {
+        let siblings = self.siblings_mut(parent)?;
+        let mut a = siblings.clone();
+        let mut b = order.clone();
+        a.sort_unstable();
+        b.sort_unstable();
+        if a != b {
+            return Err(DocumentError::BrokenLink(parent.unwrap_or_else(|| NodeId::from_raw(0))));
+        }
+        let old = std::mem::replace(siblings, order);
+        self.touch();
+        Ok(old)
+    }
+
     /// Проверка целостности дерева после загрузки файла.
     pub fn validate(&self) -> Result<(), DocumentError> {
         let mut reachable = 0usize;
@@ -322,7 +437,9 @@ impl Document {
             if node.parent != parent {
                 return Err(DocumentError::BrokenLink(id));
             }
-            if parent.is_none() && !node.is_layer() {
+            // В корне и в папках лежат только слои и папки.
+            let parent_is_folder = parent.and_then(|p| self.nodes.get(&p)).is_some_and(Node::is_folder);
+            if (parent.is_none() || parent_is_folder) && !node.is_layer() {
                 return Err(DocumentError::NotAContainer(id));
             }
             if id.raw() >= self.next_id || self.brushes.keys().any(|b| b.raw() == id.raw()) {
@@ -358,7 +475,7 @@ impl Document {
         };
         match node.kind {
             NodeKind::Shape { .. } => f(root, node),
-            NodeKind::Layer { ref children } => {
+            NodeKind::Layer { ref children, .. } => {
                 for &child in children {
                     self.visit_shapes(child, f);
                 }
@@ -396,6 +513,21 @@ mod tests {
         let before = doc.revision();
         doc.insert_node(Node::layer("x"), None, None).unwrap();
         assert_ne!(before, doc.revision());
+    }
+
+    #[test]
+    fn reparent_into_folder_and_back() {
+        let mut doc = Document::default();
+        let layer = doc.layers()[0];
+        let folder = doc.insert_node(Node::folder("Папка"), None, None).unwrap();
+        let (old_parent, old_index) = doc.reparent(layer, Some(folder), 0).unwrap();
+        assert_eq!(doc.layers(), &[folder]);
+        assert_eq!(doc.drawing_layers(), vec![layer]);
+        doc.validate().unwrap();
+        assert!(doc.reparent(folder, Some(folder), 0).is_err(), "папку нельзя положить в саму себя");
+        doc.reparent(layer, old_parent, old_index).unwrap();
+        assert_eq!(doc.layers(), &[layer, folder]);
+        doc.validate().unwrap();
     }
 
     #[test]

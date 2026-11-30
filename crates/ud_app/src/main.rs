@@ -1,16 +1,21 @@
 //! UDrawThis — векторный редактор для рисования, компаньон UKeyAnimate.
 
 mod app;
+mod appearance;
 mod brushes;
 mod canvas;
 mod canvas_render;
+mod color;
 mod config;
 mod doc_state;
+mod edit;
 mod file_actions;
 mod i18n;
 mod icons;
+mod layers_panel;
 mod panels;
 mod settings;
+mod swatches;
 mod theme;
 mod toolbox;
 mod widgets;

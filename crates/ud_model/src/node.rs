@@ -14,12 +14,14 @@ pub struct Node {
     pub kind: NodeKind,
 }
 
-/// Группы и трансформации узлов появятся на этапе «Заливки и структура».
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum NodeKind {
-    /// Слой: экспортируется в UKeyAnimate отдельной частью.
+    /// Слой с фигурами или папка (`folder`) со слоями. Слой экспортируется
+    /// в UKeyAnimate отдельной частью, папка только объединяет слои.
     Layer {
         children: Vec<NodeId>,
+        #[serde(default)]
+        folder: bool,
     },
     Shape {
         geometry: Geometry,
@@ -30,7 +32,13 @@ pub enum NodeKind {
 impl Node {
     #[must_use]
     pub fn layer(name: impl Into<String>) -> Self {
-        Self::with_kind(name, NodeKind::Layer { children: Vec::new() })
+        Self::with_kind(name, NodeKind::Layer { children: Vec::new(), folder: false })
+    }
+
+    /// Папка слоёв.
+    #[must_use]
+    pub fn folder(name: impl Into<String>) -> Self {
+        Self::with_kind(name, NodeKind::Layer { children: Vec::new(), folder: true })
     }
 
     #[must_use]
@@ -53,16 +61,21 @@ impl Node {
     #[must_use]
     pub fn children(&self) -> &[NodeId] {
         match &self.kind {
-            NodeKind::Layer { children } => children,
+            NodeKind::Layer { children, .. } => children,
             NodeKind::Shape { .. } => &[],
         }
     }
 
     pub(crate) fn children_mut(&mut self) -> Option<&mut Vec<NodeId>> {
         match &mut self.kind {
-            NodeKind::Layer { children } => Some(children),
+            NodeKind::Layer { children, .. } => Some(children),
             NodeKind::Shape { .. } => None,
         }
+    }
+
+    #[must_use]
+    pub const fn is_folder(&self) -> bool {
+        matches!(self.kind, NodeKind::Layer { folder: true, .. })
     }
 
     #[must_use]

@@ -81,7 +81,7 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
     }
     let (opacity, blend) = if opts.layer_effects { (node.opacity, node.blend) } else { (1.0, BlendMode::Normal) };
     match &node.kind {
-        NodeKind::Layer { children } => {
+        NodeKind::Layer { children, .. } => {
             // Обычный слой без прозрачности не требует отдельного буфера.
             let isolated = blend != BlendMode::Normal || opacity < 1.0;
             if isolated {
