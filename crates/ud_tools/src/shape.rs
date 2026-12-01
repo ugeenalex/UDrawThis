@@ -1,7 +1,7 @@
 use crate::{InputEvent, Modifiers, Overlay, Tool, ToolCtx, ToolKey, ToolOutput, writable_layer};
 use kurbo::{Point, Rect, Vec2};
 use ud_model::command::AddNode;
-use ud_model::{Geometry, Node, NodeId, Paint, Primitive, Rgba};
+use ud_model::{Geometry, Node, NodeId, Primitive};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShapeKind {
@@ -69,13 +69,8 @@ impl ShapeTool {
         })
     }
 
-    fn style(ctx: &ToolCtx<'_>) -> ud_model::Style {
-        let mut style = ctx.style;
-        // Фигура без заливки и обводки была бы невидимой.
-        if style.fill.is_none() && style.stroke.is_none() {
-            style.fill = Some(Paint::Solid(Rgba::BLACK));
-        }
-        style
+    fn style(ctx: &ToolCtx<'_>, prim: &Primitive) -> ud_model::Style {
+        crate::new_shape_style(ctx, &Geometry::Primitive(*prim))
     }
 }
 
@@ -109,7 +104,7 @@ impl Tool for ShapeTool {
                 d.end = p.pos;
                 d.mods = p.mods;
                 self.primitive(&d).map_or_else(ToolOutput::default, |prim| {
-                    let node = Node::shape(self.kind.name(), Geometry::Primitive(prim), Self::style(ctx));
+                    let node = Node::shape(self.kind.name(), Geometry::Primitive(prim), Self::style(ctx, &prim));
                     ToolOutput::command(AddNode::new(self.kind.name().to_lowercase(), node, Some(d.layer), None))
                 })
             }
@@ -122,7 +117,8 @@ impl Tool for ShapeTool {
     }
 
     fn overlay(&self, ctx: &ToolCtx<'_>) -> Overlay {
-        let preview = self.drag.as_ref().and_then(|d| self.primitive(d)).map(|p| (p.to_bezpath(), Self::style(ctx)));
+        let preview =
+            self.drag.as_ref().and_then(|d| self.primitive(d)).map(|p| (p.to_bezpath(), Self::style(ctx, &p)));
         Overlay { preview, ..Overlay::default() }
     }
 

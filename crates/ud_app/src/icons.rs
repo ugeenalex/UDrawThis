@@ -34,6 +34,7 @@ pub const FLIP_H: ImageSource<'static> = include_image!("../../../assets/icons/f
 pub const FLIP_V: ImageSource<'static> = include_image!("../../../assets/icons/flip-horizontal.svg");
 pub const PHOTO_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/photo-plus.svg");
 pub const REFERENCE: ImageSource<'static> = include_image!("../../../assets/icons/photo-scan.svg");
+pub const GRADIENT: ImageSource<'static> = include_image!("../../../assets/icons/gradient.svg");
 pub const TEXTURE: ImageSource<'static> = include_image!("../../../assets/icons/texture.svg");
 pub const UNION: ImageSource<'static> = include_image!("../../../assets/icons/layers-union.svg");
 pub const SUBTRACT: ImageSource<'static> = include_image!("../../../assets/icons/layers-subtract.svg");

@@ -169,7 +169,7 @@ impl UDrawApp {
 
     fn apply_tool_output(&mut self, out: ToolOutput) {
         if let Some(status) = out.status {
-            self.error(status);
+            self.error(tr(&status).to_owned());
         }
         if let Some(selection) = out.select {
             self.selection = selection;
@@ -180,7 +180,7 @@ impl UDrawApp {
         self.execute_all(out.commands, out.group);
     }
 
-    fn dispatch_to_tool(&mut self, events: &[InputEvent]) {
+    pub(crate) fn dispatch_to_tool(&mut self, events: &[InputEvent]) {
         let kind = self.tools.kind();
         for ev in events {
             // Инструмент живёт в `self.tools`, контекст — в остальных полях: временно забираем ящик.
@@ -266,6 +266,9 @@ impl UDrawApp {
         if pressed(cmd(Key::E)) {
             self.update_ukey_export();
         }
+        if !typing && pressed(cmd(Key::J)) {
+            self.join_paths();
+        }
         if !typing {
             self.handle_edit_shortcuts(ctx);
         }
@@ -300,6 +303,9 @@ impl UDrawApp {
         }
         if key(Key::D) {
             crate::color::reset_colors(self);
+        }
+        if key(Key::C) {
+            self.split_at_node();
         }
         let wants_keys = self.tools.current_ref().is_some_and(ud_tools::Tool::wants_keys);
         if wants_keys {

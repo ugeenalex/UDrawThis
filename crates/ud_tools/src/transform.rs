@@ -64,7 +64,7 @@ pub type ShapeSnapshot = (NodeId, Geometry, Style);
 pub fn snapshot(doc: &Document, ids: &[NodeId]) -> Vec<ShapeSnapshot> {
     ids.iter()
         .filter(|&&id| doc.is_editable(id))
-        .filter_map(|&id| doc.shape(id).map(|(g, s)| (id, g.clone(), *s)))
+        .filter_map(|&id| doc.shape(id).map(|(g, s)| (id, g.clone(), s.clone())))
         .collect()
 }
 
@@ -72,7 +72,10 @@ pub fn snapshot(doc: &Document, ids: &[NodeId]) -> Vec<ShapeSnapshot> {
 #[must_use]
 pub fn transform_snapshot(label: &'static str, items: &[ShapeSnapshot], a: Affine) -> Option<SetGeometries> {
     (!items.is_empty()).then(|| {
-        SetGeometries::new(label, items.iter().map(|(id, g, s)| (*id, g.transformed(a), s.transformed(a))).collect())
+        SetGeometries::new(
+            label,
+            items.iter().map(|(id, g, s)| (*id, g.transformed(a), s.clone().transformed(a))).collect(),
+        )
     })
 }
 

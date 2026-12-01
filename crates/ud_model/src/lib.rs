@@ -26,7 +26,9 @@ pub use history::{GroupKey, History};
 pub use ids::NodeId;
 pub use image::{ImageAsset, ImageId, Pixels};
 pub use node::{Node, NodeKind, NodeProps};
-pub use style::{FillRule, LineCap, LineJoin, Paint, StrokeStyle, Style, Texture};
+pub use style::{
+    FillRule, Gradient, GradientKind, GradientStop, LineCap, LineJoin, Paint, StrokeStyle, Style, Texture,
+};
 
 /// Реэкспорт геометрии, чтобы зависимые крейты брали ту же версию kurbo.
 pub use kurbo;

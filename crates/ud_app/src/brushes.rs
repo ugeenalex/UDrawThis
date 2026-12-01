@@ -47,7 +47,8 @@ impl std::fmt::Debug for BrushesPanel {
 /// Кисть выделения (если у всех выделенных фигур одна) или кисть новых обводок.
 fn current_brush(app: &UDrawApp) -> Option<BrushId> {
     let doc = &app.doc.doc;
-    let mut brushes = app.selection.iter().filter_map(|&id| doc.shape(id)).map(|(_, s)| s.stroke.and_then(|s| s.brush));
+    let mut brushes =
+        app.selection.iter().filter_map(|&id| doc.shape(id)).map(|(_, s)| s.stroke.as_ref().and_then(|s| s.brush));
     match brushes.next() {
         Some(first) if brushes.all(|b| b == first) => first,
         Some(_) => None,
@@ -184,8 +185,8 @@ fn apply_brush(app: &UDrawApp, brush: Option<BrushId>, template: StrokeStyle) ->
         .iter()
         .filter(|&&id| doc.is_editable(id))
         .filter_map(|&id| {
-            let mut style = *doc.shape(id)?.1;
-            let stroke = style.stroke.get_or_insert(template);
+            let mut style = doc.shape(id)?.1.clone();
+            let stroke = style.stroke.get_or_insert_with(|| template.clone());
             if stroke.brush == brush {
                 return None;
             }

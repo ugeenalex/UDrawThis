@@ -49,7 +49,8 @@ impl PencilTool {
         }
         #[allow(clippy::cast_possible_truncation)]
         let geometry = Geometry::Freehand { samples: stroke.samples, smoothing: ctx.smoothing as f32, fitted };
-        let node = Node::shape("Штрих", geometry, ctx.style);
+        let style = crate::new_shape_style(ctx, &geometry);
+        let node = Node::shape("Штрих", geometry, style);
         ToolOutput::command(AddNode::new("штрих карандашом", node, Some(stroke.layer), None))
     }
 }
@@ -107,7 +108,7 @@ impl Tool for PencilTool {
             path.move_to(first);
             points.for_each(|&p| path.line_to(p));
         }
-        Overlay { preview: Some((path, ctx.style)), ..Overlay::default() }
+        Overlay { preview: Some((path, ctx.style.clone())), ..Overlay::default() }
     }
 
     fn finish(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput {

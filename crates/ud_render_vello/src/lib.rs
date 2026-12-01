@@ -6,8 +6,8 @@
 
 use kurbo::{Affine, Rect};
 use peniko::{
-    BlendMode as PenikoBlend, Blob, Color, Compose, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat,
-    ImageQuality, Mix,
+    BlendMode as PenikoBlend, Blob, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush,
+    ImageData, ImageFormat, ImageQuality, Mix,
 };
 use std::sync::Arc;
 use ud_model::{BlendMode, FillRule, Pixels, Rgba};
@@ -48,6 +48,10 @@ pub struct VelloBackend {
     queue: wgpu::Queue,
     renderer: Renderer,
     scene: Scene,
+    /// Были ли картинки в прошлом кадре. vello 0.12 заменяет атлас картинок
+    /// пустым 1×1 в кадре без картинок, но помнит прежние места в атласе и не
+    /// загружает их снова: без пометки «грязные» они остаются невидимыми.
+    had_images: bool,
 }
 
 impl VelloBackend {
@@ -56,14 +60,20 @@ impl VelloBackend {
             device,
             RendererOptions { antialiasing_support: AaSupport::area_only(), ..Default::default() },
         )?;
-        Ok(Self { device: device.clone(), queue: queue.clone(), renderer, scene: Scene::new() })
+        Ok(Self { device: device.clone(), queue: queue.clone(), renderer, scene: Scene::new(), had_images: false })
     }
 
     /// Рисует сцену; ошибка GPU возвращается вызывающему (он может откатиться на CPU).
     pub fn try_render(&mut self, ops: &[DrawOp], transform: Affine, target: &VelloTarget) -> Result<(), vello::Error> {
         self.scene.reset();
         let screen = Rect::new(0.0, 0.0, f64::from(target.width), f64::from(target.height));
-        encode(&mut self.scene, ops, transform, screen);
+        let images = encode(&mut self.scene, ops, transform, screen);
+        if !self.had_images {
+            for image in &images {
+                self.renderer.mark_override_image_dirty(image);
+            }
+        }
+        self.had_images = !images.is_empty();
         self.renderer.render_to_texture(
             &self.device,
             &self.queue,
@@ -89,8 +99,10 @@ impl RenderBackend for VelloBackend {
     }
 }
 
-fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) {
+/// Кодирует сцену; возвращает картинки, которые в ней используются.
+fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) -> Vec<ImageData> {
     let mut depth = 0usize;
+    let mut images: Vec<ImageData> = Vec::new();
     for op in ops {
         match op {
             // Слой изолируется по видимой области в пикселях цели.
@@ -103,11 +115,23 @@ fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) {
             }
             DrawOp::Fill { path, rule, paint: OpPaint::Image { pixels, transform: image_xf, opacity, repeat } } => {
                 let extend = if *repeat { Extend::Repeat } else { Extend::Pad };
-                let brush = ImageBrush::new(image_data(pixels))
-                    .with_extend(extend)
-                    .with_quality(ImageQuality::Medium)
-                    .with_alpha(*opacity);
+                let data = image_data(pixels);
+                if !images.iter().any(|i| i.data.id() == data.data.id()) {
+                    images.push(data.clone());
+                }
+                let brush =
+                    ImageBrush::new(data).with_extend(extend).with_quality(ImageQuality::Medium).with_alpha(*opacity);
                 scene.fill(map_rule(*rule), transform, &brush, Some(*image_xf), path);
+            }
+            DrawOp::Fill { path, rule, paint: OpPaint::Gradient { radial, start, end, stops } } => {
+                #[allow(clippy::cast_possible_truncation)]
+                let gradient = if *radial {
+                    Gradient::new_radial(*start, start.distance(*end) as f32)
+                } else {
+                    Gradient::new_linear(*start, *end)
+                };
+                let stops: Vec<ColorStop> = stops.iter().map(|s| (s.offset, to_color(s.color)).into()).collect();
+                scene.fill(map_rule(*rule), transform, &gradient.with_stops(stops.as_slice()), None, path);
             }
             DrawOp::PopLayer if depth > 0 => {
                 scene.pop_layer();
@@ -119,6 +143,7 @@ fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) {
     for _ in 0..depth {
         scene.pop_layer();
     }
+    images
 }
 
 /// Данные картинки для vello. Ключ блоба берётся из пикселей модели: он не меняется

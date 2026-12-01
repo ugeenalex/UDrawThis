@@ -113,16 +113,17 @@ impl Node {
         }
     }
 
+    /// Видимость и блокировка здесь не меняются: это не правка рисунка и их нет
+    /// в истории (как в Illustrator), см. [`crate::Document::set_visible`].
     pub(crate) fn set_props(&mut self, props: NodeProps) {
         self.name = props.name;
-        self.visible = props.visible;
-        self.locked = props.locked;
         self.opacity = props.opacity.clamp(0.0, 1.0);
         self.blend = props.blend;
     }
 }
 
-/// Свойства узла, которые меняются из панели слоёв одной командой.
+/// Свойства узла для панели слоёв. Команда `SetNodeProps` меняет имя,
+/// непрозрачность и режим; видимость и блокировка только читаются.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeProps {
     pub name: String,

@@ -86,7 +86,7 @@ fn picture_node(image: ImageId, name: String, (w, h): (u32, u32), width: u32, he
 
 /// Текстуры выделенных фигур: правится первая, остальные получают те же значения.
 pub(crate) fn first_texture(app: &UDrawApp) -> Option<Texture> {
-    app.selection.iter().find_map(|&id| app.doc.doc.shape(id)?.1.fill?.texture())
+    app.selection.iter().find_map(|&id| app.doc.doc.shape(id)?.1.fill.as_ref()?.texture())
 }
 
 /// Команды, которые меняют заливку каждой редактируемой фигуры выделения.
@@ -97,7 +97,7 @@ fn restyle(app: &UDrawApp, mut edit: impl FnMut(&Geometry, &mut Style)) -> Vec<B
         .filter(|&&id| doc.is_editable(id))
         .filter_map(|&id| {
             let (geometry, style) = doc.shape(id)?;
-            let mut new = *style;
+            let mut new = style.clone();
             edit(geometry, &mut new);
             (new != *style).then(|| Box::new(SetStyle::new(id, new)) as Box<dyn Command>)
         })
@@ -166,7 +166,7 @@ pub fn texture_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     if remove {
         let color = app.settings.fill_color;
         let commands = restyle(app, |_, style| {
-            if style.fill.is_some_and(|p| p.texture().is_some()) {
+            if style.fill.as_ref().is_some_and(|p| p.texture().is_some()) {
                 style.fill = Some(Paint::Solid(ud_model::Rgba::new(color[0], color[1], color[2], color[3])));
             }
         });
@@ -175,7 +175,7 @@ pub fn texture_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     if let Some((scale, rotation, opacity)) = edited {
         // Масштаб и поворот — вокруг центра каждой фигуры, сдвиг текстуры у каждой свой.
         let commands = restyle(app, |geometry, style| {
-            if let Some(Paint::Texture(t)) = style.fill {
+            if let Some(Paint::Texture(t)) = style.fill.clone() {
                 let pivot = geometry.to_bezpath().bounding_box().center();
                 let t = t.with_scale_rotation(scale, rotation, pivot);
                 style.fill = Some(Paint::Texture(Texture { opacity, ..t }));
@@ -198,7 +198,7 @@ mod tests {
         let ud_model::NodeKind::Shape { geometry, style } = node.kind else { panic!("фигура") };
         let rect = geometry.to_bezpath().bounding_box();
         assert!((rect.width() - 512.0).abs() < 1e-9 && (rect.height() - 256.0).abs() < 1e-9);
-        let t = style.fill.and_then(Paint::texture).unwrap();
+        let t = style.fill.as_ref().and_then(Paint::texture).unwrap();
         // Правый нижний пиксель картинки попадает в правый нижний угол прямоугольника.
         let corner = t.transform * ud_model::kurbo::Point::new(1000.0, 500.0);
         assert!((corner - rect.origin() - (rect.width(), rect.height()).into()).hypot() < 1e-9);

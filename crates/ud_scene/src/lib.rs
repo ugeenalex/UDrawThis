@@ -4,11 +4,11 @@
 //! с тем, что видно на экране. Обводки разворачиваются в заливки здесь,
 //! бэкенды умеют только заливать пути.
 
-use kurbo::{Affine, BezPath, Rect, Shape};
+use kurbo::{Affine, BezPath, Point, Rect, Shape};
 use std::sync::Mutex;
 use ud_model::{
-    BlendMode, BrushKind, Document, FillRule, ImageId, LineCap, LineJoin, NodeId, NodeKind, Paint, Pixels, Rgba,
-    StrokeStyle, Style,
+    BlendMode, BrushKind, Document, FillRule, GradientKind, GradientStop, ImageId, LineCap, LineJoin, NodeId, NodeKind,
+    Paint, Pixels, Rgba, StrokeStyle, Style,
 };
 
 /// Операция отрисовки, независимая от бэкенда.
@@ -46,6 +46,15 @@ pub enum OpPaint {
         opacity: f32,
         /// Повторять по плоскости (текстура) или тянуть край (штамп кисти).
         repeat: bool,
+    },
+    /// Градиент с прозрачностью точек, уже умноженной на прозрачность фигуры.
+    /// Цилиндрический приходит линейным с отражёнными точками.
+    Gradient {
+        radial: bool,
+        /// Линейный — от `start` к `end`; радиальный — центр `start`, радиус до `end`.
+        start: Point,
+        end: Point,
+        stops: Vec<GradientStop>,
     },
 }
 
@@ -139,7 +148,7 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
         NodeKind::Shape { geometry, style } => {
             let path = geometry.to_bezpath();
             // Удалённая кисть не ломает фигуру: рисуется простая обводка.
-            let brush = style.stroke.and_then(|s| s.brush).and_then(|id| doc.brush(id)).map(|b| &b.kind);
+            let brush = style.stroke.as_ref().and_then(|s| s.brush).and_then(|id| doc.brush(id)).map(|b| &b.kind);
             push_shape(&path, style, brush, opacity, doc, ops);
         }
     }
@@ -154,17 +163,17 @@ pub fn push_shape(
     images: &impl ImageSource,
     ops: &mut Vec<DrawOp>,
 ) {
-    if let Some(paint) = style.fill.and_then(|p| op_paint(p, opacity, images)) {
+    if let Some(paint) = style.fill.as_ref().and_then(|p| op_paint(p, opacity, images)) {
         ops.push(DrawOp::Fill { path: path.clone(), rule: style.fill_rule, paint });
     }
-    let Some(stroke) = style.stroke.filter(|s| s.width > 0.0) else { return };
+    let Some(stroke) = style.stroke.as_ref().filter(|s| s.width > 0.0) else { return };
     if let Some(&BrushKind::Stamp { image, spacing, rotate, tint }) = brush {
         if let Some(pixels) = images.pixels(image) {
             push_stamps(path, stroke, pixels, ud_brush::stamp_step(spacing, stroke.width), rotate, tint, opacity, ops);
         }
         return;
     }
-    let Some(paint) = op_paint(stroke.paint, opacity, images) else { return };
+    let Some(paint) = op_paint(&stroke.paint, opacity, images) else { return };
     let outline = brush.map_or_else(
         || stroke_outline(path, stroke),
         |kind| ud_brush::outline(path, stroke.width, kind, STROKE_TOLERANCE),
@@ -173,9 +182,19 @@ pub fn push_shape(
 }
 
 /// Краска модели → краска операции; текстура без пикселей не рисуется.
-fn op_paint(paint: Paint, opacity: f32, images: &impl ImageSource) -> Option<OpPaint> {
+fn op_paint(paint: &Paint, opacity: f32, images: &impl ImageSource) -> Option<OpPaint> {
     match paint {
         Paint::Solid(color) => Some(OpPaint::Solid(color.with_alpha_factor(opacity))),
+        Paint::Gradient(g) => Some(OpPaint::Gradient {
+            radial: g.kind == GradientKind::Radial,
+            start: g.start,
+            end: g.end,
+            stops: g
+                .render_stops()
+                .into_iter()
+                .map(|s| GradientStop { offset: s.offset.clamp(0.0, 1.0), color: s.color.with_alpha_factor(opacity) })
+                .collect(),
+        }),
         Paint::Texture(t) => images.pixels(t.image).map(|pixels| OpPaint::Image {
             pixels: pixels.clone(),
             transform: t.transform,
@@ -189,7 +208,7 @@ fn op_paint(paint: Paint, opacity: f32, images: &impl ImageSource) -> Option<OpP
 #[allow(clippy::too_many_arguments)]
 fn push_stamps(
     path: &BezPath,
-    stroke: StrokeStyle,
+    stroke: &StrokeStyle,
     pixels: &Pixels,
     step: f64,
     rotate: bool,
@@ -198,10 +217,14 @@ fn push_stamps(
     ops: &mut Vec<DrawOp>,
 ) {
     let (w, h) = (f64::from(pixels.width()), f64::from(pixels.height()));
-    let (pixels, alpha) = match (tint, stroke.paint) {
-        (true, Paint::Solid(color)) => (tinted(pixels, color), opacity),
+    let (pixels, alpha) = match (tint, &stroke.paint) {
+        // Градиентная обводка тонирует штамп своим первым цветом.
+        (true, paint @ (Paint::Solid(_) | Paint::Gradient(_))) => {
+            (tinted(pixels, paint.preview_color().unwrap_or(Rgba::BLACK)), opacity)
+        }
+        (false, Paint::Solid(color)) => (pixels.clone(), color.a * opacity),
+        (false, Paint::Gradient(_)) => (pixels.clone(), opacity),
         // Текстурную обводку тонировать нечем: штамп рисуется как есть.
-        (_, Paint::Solid(color)) => (pixels.clone(), color.a * opacity),
         (_, Paint::Texture(t)) => (pixels.clone(), t.opacity * opacity),
     };
     let scale = stroke.width / h;
@@ -243,7 +266,7 @@ fn tinted(pixels: &Pixels, color: Rgba) -> Pixels {
     out
 }
 
-fn stroke_outline(path: &BezPath, stroke: StrokeStyle) -> BezPath {
+fn stroke_outline(path: &BezPath, stroke: &StrokeStyle) -> BezPath {
     kurbo::stroke(
         path.iter(),
         &kurbo::Stroke::new(stroke.width)
@@ -345,9 +368,7 @@ mod tests {
     fn hidden_layer_is_skipped_unless_requested() {
         let mut doc = doc_with_line();
         let layer = doc.layers()[0];
-        let mut props = doc.node(layer).unwrap().props();
-        props.visible = false;
-        History::default().execute(&mut doc, Box::new(ud_model::command::SetNodeProps::new(layer, props))).unwrap();
+        doc.set_visible(layer, false).unwrap();
         let opts = SceneOptions { background: false, ..SceneOptions::default() };
         assert!(build_document(&doc, opts).is_empty());
         assert_eq!(build_layer(&doc, layer, SceneOptions { hidden_layers: true, ..opts }).len(), 1);

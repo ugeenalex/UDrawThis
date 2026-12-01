@@ -3,8 +3,8 @@
 
 use kurbo::{Affine, BezPath, PathEl};
 use tiny_skia::{
-    Color, FillRule as SkFillRule, FilterQuality, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, PixmapRef,
-    Shader, SpreadMode, Transform,
+    Color, FillRule as SkFillRule, FilterQuality, GradientStop as SkStop, LinearGradient, Paint, Path, PathBuilder,
+    Pattern, Pixmap, PixmapPaint, PixmapRef, RadialGradient, Shader, SpreadMode, Transform,
 };
 use ud_model::{BlendMode, FillRule, Rgba};
 use ud_scene::{DrawOp, OpPaint, RenderBackend};
@@ -79,7 +79,25 @@ fn to_shader(paint: &OpPaint) -> Option<Shader<'_>> {
             // Матрица шейдера задаётся в координатах документа; fill_path добавит вид сам.
             Some(Pattern::new(pixmap, spread, FilterQuality::Bilinear, *opacity, to_sk_transform(*transform)))
         }
+        OpPaint::Gradient { radial, start, end, stops } => {
+            let sk_stops: Vec<SkStop> = stops.iter().map(|s| SkStop::new(s.offset, to_sk_color(s.color))).collect();
+            let (a, b) = (to_sk_point(*start), to_sk_point(*end));
+            let shader = if *radial {
+                #[allow(clippy::cast_possible_truncation)]
+                let radius = start.distance(*end) as f32;
+                RadialGradient::new(a, 0.0, a, radius, sk_stops, SpreadMode::Pad, Transform::identity())
+            } else {
+                LinearGradient::new(a, b, sk_stops, SpreadMode::Pad, Transform::identity())
+            };
+            // Ось нулевой длины: tiny-skia не строит шейдер — красим последним цветом, как при Pad.
+            shader.or_else(|| stops.last().map(|s| Shader::SolidColor(to_sk_color(s.color))))
+        }
     }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn to_sk_point(p: kurbo::Point) -> tiny_skia::Point {
+    tiny_skia::Point::from_xy(p.x as f32, p.y as f32)
 }
 
 fn to_sk_transform(a: Affine) -> Transform {
@@ -169,6 +187,21 @@ mod tests {
         assert_eq!(out.pixel(2, 5).unwrap().red(), 255);
         assert_eq!(out.pixel(7, 5).unwrap().blue(), 255);
         assert_eq!(out.pixel(22, 5).unwrap().red(), 255, "повтор через 10 пикселей");
+    }
+
+    #[test]
+    fn cylinder_gradient_is_light_in_the_middle() {
+        use ud_model::{Gradient, GradientKind, Paint};
+        let rect = Rect::new(0.0, 0.0, 100.0, 10.0);
+        let g = Gradient::fit(GradientKind::Cylinder, Gradient::two_stops(Rgba::BLACK, Rgba::WHITE), rect, 0.0);
+        let style = ud_model::Style { fill: Some(Paint::Gradient(g)), stroke: None, ..ud_model::Style::default() };
+        let mut ops = Vec::new();
+        ud_scene::push_shape(&rect.to_path(0.1), &style, None, 1.0, &(), &mut ops);
+        let out = render_to_pixmap(&ops, 100, 10, Affine::IDENTITY).unwrap();
+        let red = |x| out.pixel(x, 5).unwrap().red();
+        assert!(red(1) < 10 && red(98) < 10, "края тёмные: {} {}", red(1), red(98));
+        assert!(red(50) > 245, "середина светлая: {}", red(50));
+        assert!(red(25) > 100 && red(25) < 160, "между ними — полутон: {}", red(25));
     }
 
     #[test]

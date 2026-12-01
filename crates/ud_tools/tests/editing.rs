@@ -33,7 +33,7 @@ impl Harness {
         let ctx = ToolCtx {
             doc: &self.doc,
             layer: self.doc.layers().first().copied(),
-            style: self.style,
+            style: self.style.clone(),
             zoom: 1.0,
             smoothing: 0.5,
             selection: &self.selection,
@@ -195,7 +195,7 @@ fn fill_tool_sets_fill_of_clicked_shape() {
     let mut h = Harness::new();
     let a = h.add(rect(0.0, 0.0), Style::default());
     let red = Paint::Solid(Rgba::new(1.0, 0.0, 0.0, 1.0));
-    h.style.fill = Some(red);
+    h.style.fill = Some(red.clone());
     let mut tool = FillTool;
     h.click(&mut tool, Point::new(10.0, 0.5), NONE);
     assert_eq!(h.doc.shape(a).unwrap().1.fill, Some(red));
@@ -216,7 +216,7 @@ fn fill_tool_fills_open_path_by_clicking_inside() {
     });
     let a = h.add(open, Style::default());
     let red = Paint::Solid(Rgba::new(1.0, 0.0, 0.0, 1.0));
-    h.style.fill = Some(red);
+    h.style.fill = Some(red.clone());
     h.click(&mut FillTool, Point::new(80.0, 30.0), NONE);
     assert_eq!(h.doc.shape(a).unwrap().1.fill, Some(red), "клик внутри незамкнутого контура");
 }
