@@ -1,22 +1,30 @@
-//! Секция «Градиент» в «Свойствах»: линейная, радиальная или цилиндрическая
-//! заливка и обводка выделенных фигур с опорными точками и прозрачностью.
+//! Секция «Градиент» в «Свойствах», как панель градиента Illustrator: полоса
+//! с опорными точками (щелчок — новая точка, точку тянут вдоль полосы или вниз,
+//! чтобы удалить), цвет и положение выбранной точки, тип, угол с круговой
+//! ручкой и длина оси. Выбранная точка общая с инструментом «Градиент» на холсте.
 
 use crate::app::UDrawApp;
 use crate::appearance::ColorTarget;
 use crate::i18n::tr;
 use crate::icons;
+use crate::theme;
+use crate::toolbox::ToolKind;
 use crate::widgets;
-use eframe::egui::{self, Color32, Sense, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use ud_model::command::SetStyle;
-use ud_model::kurbo::{Rect, Shape};
+use ud_model::kurbo::Shape;
 use ud_model::{Command, Geometry, Gradient, GradientKind, GradientStop, Paint, Rgba, Style};
 
-/// Высота полосы-превью градиента.
-const PREVIEW_HEIGHT: f32 = 14.0;
-/// Сколько участков в полосе-превью.
-const PREVIEW_STEPS: usize = 48;
-/// Предельное число опорных точек.
-const MAX_STOPS: usize = 8;
+/// Высота полосы градиента.
+const RAMP_HEIGHT: f32 = 22.0;
+/// Маркер опорной точки под полосой: ширина и высота.
+const MARKER: Vec2 = Vec2::new(12.0, 14.0);
+/// Сколько участков в полосе.
+const RAMP_STEPS: u32 = 64;
+/// Точку, утянутую ниже полосы на столько, удаляют.
+const REMOVE_DRAG: f32 = 36.0;
+/// Диаметр круговой ручки угла.
+const DIAL: f32 = 28.0;
 
 const fn kind_name(kind: GradientKind) -> &'static str {
     match kind {
@@ -26,26 +34,30 @@ const fn kind_name(kind: GradientKind) -> &'static str {
     }
 }
 
+/// Правка градиента, которая применяется к каждой выделенной фигуре на её собственной оси.
+#[derive(Clone, Debug, PartialEq)]
+enum Edit {
+    Stops(Vec<GradientStop>),
+    Kind(GradientKind),
+    Angle(f64),
+    Length(f64),
+    Reverse,
+}
+
 /// Что пользователь сделал в секции за кадр.
 enum Action {
     /// Залить цель градиентом из её текущего цвета.
     Apply,
     /// Вернуть сплошной цвет первой точки.
     Remove,
-    /// Новые тип, угол и точки; `gesture` — правка ползунком (один шаг до отпускания).
-    Set { kind: GradientKind, angle: f64, stops: Vec<GradientStop>, gesture: bool },
-}
-
-/// Краска цели у стиля: заливка или краска обводки.
-fn target_paint(style: &Style, target: ColorTarget) -> Option<&Paint> {
-    match target {
-        ColorTarget::Fill => style.fill.as_ref(),
-        ColorTarget::Stroke => style.stroke.as_ref().map(|s| &s.paint),
-    }
+    /// `gesture` — правка перетаскиванием (один шаг истории до отпускания).
+    Set { edit: Edit, gesture: bool },
+    /// Включить инструмент «Градиент» для правки на холсте.
+    EditOnCanvas,
 }
 
 fn first_gradient(app: &UDrawApp, target: ColorTarget) -> Option<Gradient> {
-    app.selection.iter().find_map(|&id| target_paint(app.doc.doc.shape(id)?.1, target)?.gradient().cloned())
+    app.selection.iter().find_map(|&id| target.gradient(app.doc.doc.shape(id)?.1).cloned())
 }
 
 pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
@@ -54,6 +66,9 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     let mut target = app.color.target;
     let current = first_gradient(app, target);
+    // Выбранная точка общая с инструментом; `None` — не выбрана (поля показывают первую).
+    let mut active =
+        current.as_ref().and_then(|g| app.tools.gradient().active_stop().map(|i| i.min(g.stops.len() - 1)));
     let mut action = None;
     let buttons = |ui: &mut egui::Ui| {
         if current.is_some() && widgets::icon_button(ui, icons::TRASH, true, tr("Убрать градиент")).clicked()
@@ -65,6 +80,7 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         }
     };
     let mut body_action = None;
+    let on_canvas = app.tools.kind() == ToolKind::Gradient;
     widgets::section(ui, "gradient", tr("Градиент"), buttons, |ui| {
         widgets::prop_row(ui, tr("Применить к"), |ui| {
             for t in [ColorTarget::Fill, ColorTarget::Stroke] {
@@ -72,131 +88,222 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
         });
         match &current {
-            Some(gradient) => body_action = editor(ui, gradient),
+            Some(gradient) => body_action = editor(ui, gradient, &mut active, on_canvas),
             None => widgets::hint(ui, tr("Градиент: кнопка справа в заголовке")),
         }
     });
     app.color.target = target;
-    if let Some(action) = action.or(body_action) {
-        apply(app, app.color.target, action);
+    if current.is_some() {
+        app.tools.gradient_mut().set_active_stop(active);
+    }
+    match action.or(body_action) {
+        Some(Action::EditOnCanvas) => app.set_tool(ToolKind::Gradient),
+        Some(action) => apply(app, app.color.target, &action),
+        None => {}
     }
 }
 
-/// Тип, угол, полоса-превью и опорные точки; возвращает правку, если она была.
-fn editor(ui: &mut egui::Ui, gradient: &Gradient) -> Option<Action> {
-    let mut kind = gradient.kind;
-    let mut angle = gradient.angle_deg();
-    let mut stops = gradient.stops.clone();
-    let mut changed = false;
-    let mut gesture = false;
-
+/// Полоса с точками, поля выбранной точки, тип, угол и длина; возвращает правку, если она была.
+fn editor(ui: &mut egui::Ui, gradient: &Gradient, active: &mut Option<usize>, on_canvas: bool) -> Option<Action> {
+    let mut action = ramp(ui, gradient, active);
+    let set = |edit, gesture| Some(Action::Set { edit, gesture });
+    // Полоса могла добавить или удалить точку: поля ниже правят уже новые точки.
+    let stops = match &action {
+        Some(Action::Set { edit: Edit::Stops(stops), .. }) => stops.clone(),
+        _ => gradient.stops.clone(),
+    };
+    let index = active.unwrap_or(0).min(stops.len() - 1);
+    let stop = stops[index];
+    widgets::prop_row(ui, tr("Цвет"), |ui| {
+        let mut rgba = stop.color.to_rgba8();
+        if ui.color_edit_button_srgba_unmultiplied(&mut rgba).changed() {
+            let mut stops = stops.clone();
+            stops[index].color = Rgba::from_rgba8(rgba);
+            *active = Some(index);
+            action = set(Edit::Stops(stops), true);
+        }
+        let mut percent = f64::from(stop.offset) * 100.0;
+        let field = egui::DragValue::new(&mut percent).range(0.0..=100.0).suffix(" %").max_decimals(1).speed(0.5);
+        if ui.add(field).on_hover_text(tr("Положение")).changed() {
+            let mut g = Gradient { stops: stops.clone(), ..gradient.clone() };
+            #[allow(clippy::cast_possible_truncation)]
+            let moved = g.move_stop(index, (percent / 100.0) as f32);
+            *active = Some(moved);
+            action = set(Edit::Stops(g.stops), true);
+        }
+        let can_remove = stops.len() > 2;
+        if widgets::icon_button(ui, icons::TRASH, can_remove, tr("Удалить точку")).clicked() {
+            let mut g = Gradient { stops: stops.clone(), ..gradient.clone() };
+            g.remove_stop(index);
+            *active = Some(index.saturating_sub(1));
+            action = set(Edit::Stops(g.stops), false);
+        }
+    });
     widgets::prop_row(ui, tr("Тип"), |ui| {
+        let mut kind = gradient.kind;
         egui::ComboBox::from_id_salt("gradient-kind").selected_text(tr(kind_name(kind))).show_ui(ui, |ui| {
             for k in GradientKind::ALL {
-                changed |= ui.selectable_value(&mut kind, k, tr(kind_name(k))).changed();
+                if ui.selectable_value(&mut kind, k, tr(kind_name(k))).changed() {
+                    action = set(Edit::Kind(k), false);
+                }
             }
         });
     });
     widgets::prop_row(ui, tr("Угол"), |ui| {
-        let r = ui.add(egui::DragValue::new(&mut angle).range(-180.0..=180.0).suffix(" °").max_decimals(1));
-        if r.changed() {
-            changed = true;
-            gesture = true;
+        let mut angle = gradient.angle_deg();
+        let dial = angle_dial(ui, &mut angle);
+        let field = ui.add(egui::DragValue::new(&mut angle).range(-180.0..=180.0).suffix(" °").max_decimals(1));
+        if dial.changed() || field.changed() {
+            action = set(Edit::Angle(angle), true);
         }
     });
-    preview(ui, &Gradient { kind, stops: stops.clone(), ..gradient.clone() });
-
-    let mut remove = None;
-    for (i, stop) in stops.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            let mut rgba = stop.color.to_rgba8();
-            if ui.color_edit_button_srgba_unmultiplied(&mut rgba).changed() {
-                stop.color = Rgba::from_rgba8(rgba);
-                changed = true;
-                gesture = true;
-            }
-            let mut percent = stop.offset * 100.0;
-            if ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed() {
-                stop.offset = percent / 100.0;
-                changed = true;
-                gesture = true;
-            }
-            let can_remove = gradient.stops.len() > 2;
-            if widgets::icon_button(ui, icons::TRASH, can_remove, tr("Удалить точку")).clicked() {
-                remove = Some(i);
-            }
-        });
-    }
-    if let Some(i) = remove {
-        stops.remove(i);
-        changed = true;
-    }
+    widgets::prop_row(ui, tr("Длина"), |ui| {
+        let mut length = gradient.length();
+        let field = egui::DragValue::new(&mut length).range(1.0..=100_000.0).suffix(" px").max_decimals(1);
+        if ui.add(field).changed() {
+            action = set(Edit::Length(length), true);
+        }
+    });
     ui.horizontal(|ui| {
-        if ui.add_enabled(stops.len() < MAX_STOPS, egui::Button::new(tr("Добавить точку"))).clicked() {
-            add_stop(&mut stops, gradient);
-            changed = true;
-        }
         if ui.button(tr("Развернуть")).clicked() {
-            for stop in &mut stops {
-                stop.offset = 1.0 - stop.offset;
-            }
-            stops.reverse();
-            changed = true;
+            *active = active.map(|i| gradient.stops.len() - 1 - i.min(gradient.stops.len() - 1));
+            action = set(Edit::Reverse, false);
+        }
+        let canvas = egui::Button::new(tr("Править на холсте")).selected(on_canvas);
+        if ui.add(canvas).on_hover_text(tr("Инструмент «Градиент» (G)")).clicked() {
+            action = Some(Action::EditOnCanvas);
         }
     });
-    changed.then_some(Action::Set { kind, angle, stops, gesture })
+    action
 }
 
-/// Новая точка в середине самого широкого промежутка, с цветом градиента в этом месте.
-fn add_stop(stops: &mut Vec<GradientStop>, gradient: &Gradient) {
-    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-    let (offset, index) = stops
-        .windows(2)
-        .enumerate()
-        .max_by(|(_, a), (_, b)| (a[1].offset - a[0].offset).total_cmp(&(b[1].offset - b[0].offset)))
-        .map_or((0.5, stops.len()), |(i, w)| (f32::midpoint(w[0].offset, w[1].offset), i + 1));
-    // Цвет берётся вдоль заданных точек, без отражения цилиндра.
-    let plain = Gradient { kind: GradientKind::Linear, stops: stops.clone(), ..gradient.clone() };
-    stops.insert(index, GradientStop { offset, color: plain.color_at(offset) });
-}
+/// Перетаскиваемая точка полосы между кадрами.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RampDrag(usize);
 
-/// Полоса с градиентом вдоль оси, поверх шахматки — чтобы была видна прозрачность.
-fn preview(ui: &mut egui::Ui, gradient: &Gradient) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), PREVIEW_HEIGHT), Sense::hover());
-    let painter = ui.painter_at(rect);
-    let cell = PREVIEW_HEIGHT / 2.0;
-    let mut x = rect.left();
-    let mut column = 0;
-    while x < rect.right() {
-        for row in 0..2 {
-            let shade = if (column + row) % 2 == 0 { 200 } else { 150 };
-            let min = egui::pos2(x, rect.top() + cell * row as f32);
-            painter.rect_filled(egui::Rect::from_min_size(min, Vec2::splat(cell)), 0.0, Color32::from_gray(shade));
-        }
-        x += cell;
-        column += 1;
+/// Полоса градиента с маркерами точек: выбор, перенос, добавление и удаление.
+fn ramp(ui: &mut egui::Ui, gradient: &Gradient, active: &mut Option<usize>) -> Option<Action> {
+    let size = Vec2::new(ui.available_width(), RAMP_HEIGHT + MARKER.y + 2.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    // Маркеры на краях не должны вылезать за панель.
+    let bar =
+        Rect::from_min_size(rect.min, Vec2::new(rect.width(), RAMP_HEIGHT)).shrink2(Vec2::new(MARKER.x / 2.0, 0.0));
+    let x_of = |offset: f32| egui::lerp(bar.x_range(), offset);
+    #[allow(clippy::cast_possible_truncation)]
+    let offset_of = |x: f32| f64::from(((x - bar.left()) / bar.width()).clamp(0.0, 1.0)) as f32;
+    let marker_at = |pos: Pos2| {
+        gradient
+            .stops
+            .iter()
+            .rposition(|s| (pos.x - x_of(s.offset)).abs() <= MARKER.x / 2.0 + 1.0 && pos.y >= bar.bottom() - 2.0)
+    };
+
+    let id = response.id;
+    let mut action = None;
+    let edit = |g: Gradient, gesture| Some(Action::Set { edit: Edit::Stops(g.stops), gesture });
+    // Маркер ищется там, где кнопку нажали: к началу протяжки указатель уже ушёл с него.
+    if response.drag_started()
+        && let Some(i) = ui.input(|inp| inp.pointer.press_origin()).and_then(&marker_at)
+    {
+        *active = Some(i);
+        ui.data_mut(|d| d.insert_temp(id, RampDrag(i)));
     }
-    let mut mesh = egui::Mesh::default();
-    for k in 0..=PREVIEW_STEPS {
-        #[allow(clippy::cast_precision_loss)]
-        let t = k as f32 / PREVIEW_STEPS as f32;
+    let dragging = ui.data(|d| d.get_temp::<RampDrag>(id));
+    if let (true, Some(RampDrag(i)), Some(pos)) = (response.dragged(), dragging, response.interact_pointer_pos()) {
+        let mut g = gradient.clone();
+        if pos.y > rect.bottom() + REMOVE_DRAG && g.remove_stop(i) {
+            *active = Some(i.saturating_sub(1));
+            ui.data_mut(|d| d.remove::<RampDrag>(id));
+        } else {
+            let index = g.move_stop(i, offset_of(pos.x));
+            *active = Some(index);
+            ui.data_mut(|d| d.insert_temp(id, RampDrag(index)));
+        }
+        action = edit(g, true);
+    }
+    if response.drag_stopped() {
+        ui.data_mut(|d| d.remove::<RampDrag>(id));
+    }
+    if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        match marker_at(pos) {
+            Some(i) => *active = Some(i),
+            None => {
+                let mut g = gradient.clone();
+                *active = Some(g.insert_stop(offset_of(pos.x)));
+                action = edit(g, false);
+            }
+        }
+    }
+    response.on_hover_text(tr("Щелчок — новая точка, точку тяните вдоль полосы или вниз, чтобы удалить"));
+
+    let painter = ui.painter_at(rect.expand(1.0));
+    let plain = Gradient { kind: GradientKind::Linear, ..gradient.clone() };
+    paint_bar(&painter, bar, &plain);
+    let palette = theme::palette(ui.ctx());
+    painter.rect_stroke(bar, 0.0, Stroke::new(1.0, palette.separator), egui::StrokeKind::Outside);
+    for (i, stop) in gradient.stops.iter().enumerate() {
+        let x = x_of(stop.offset);
+        let top = bar.bottom() + 1.0;
+        let (w, h) = (MARKER.x / 2.0, MARKER.y);
+        // Домик остриём вверх, как в Illustrator.
+        let shape = vec![
+            Pos2::new(x, top),
+            Pos2::new(x + w, top + 5.0),
+            Pos2::new(x + w, top + h),
+            Pos2::new(x - w, top + h),
+            Pos2::new(x - w, top + 5.0),
+        ];
+        let [r, g, b, a] = stop.color.to_rgba8();
+        let selected = *active == Some(i);
+        let stroke = if selected { Stroke::new(2.0, palette.accent) } else { Stroke::new(1.0, palette.text_weak) };
+        painter.add(egui::Shape::convex_polygon(shape, Color32::from_rgba_unmultiplied(r, g, b, a), stroke));
+    }
+    action
+}
+
+/// Полоса с градиентом поверх шахматки — чтобы была видна прозрачность.
+fn paint_bar(painter: &egui::Painter, rect: Rect, gradient: &Gradient) {
+    crate::color::paint_checker(painter, rect);
+    crate::color::paint_grid(painter, rect, RAMP_STEPS, 1, |t, _| {
         let [r, g, b, a] = gradient.color_at(t).to_rgba8();
-        let color = Color32::from_rgba_unmultiplied(r, g, b, a);
-        let x = egui::lerp(rect.x_range(), t);
-        mesh.colored_vertex(egui::pos2(x, rect.top()), color);
-        mesh.colored_vertex(egui::pos2(x, rect.bottom()), color);
-        if k > 0 {
-            #[allow(clippy::cast_possible_truncation)]
-            let i = (2 * k) as u32;
-            mesh.add_triangle(i - 2, i - 1, i);
-            mesh.add_triangle(i - 1, i, i + 1);
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    });
+}
+
+/// Круговая ручка угла: стрелка от центра по направлению оси (ось y вниз, как на холсте).
+fn angle_dial(ui: &mut egui::Ui, angle: &mut f64) -> egui::Response {
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::splat(DIAL), Sense::click_and_drag());
+    let center = rect.center();
+    if (response.dragged() || response.clicked())
+        && let Some(pos) = response.interact_pointer_pos()
+        && pos.distance(center) > 2.0
+    {
+        let v = pos - center;
+        let mut deg = f64::from(v.y.atan2(v.x)).to_degrees();
+        if ui.input(|i| i.modifiers.shift) {
+            deg = ud_tools::snap_angle_deg(deg);
+        }
+        if (deg - *angle).abs() > 1e-9 {
+            *angle = deg;
+            response.mark_changed();
         }
     }
-    painter.add(mesh);
+    let palette = theme::palette(ui.ctx());
+    let painter = ui.painter_at(rect.expand(1.0));
+    let radius = DIAL / 2.0 - 1.0;
+    let ring = if response.hovered() { palette.button_stroke } else { palette.separator };
+    painter.circle(center, radius, palette.field, Stroke::new(1.0, ring));
+    #[allow(clippy::cast_possible_truncation)]
+    let dir = Vec2::angled(angle.to_radians() as f32);
+    painter.line_segment([center, center + dir * (radius - 3.0)], Stroke::new(2.0, palette.accent));
+    painter.circle_filled(center, 2.0, palette.text);
+    response.on_hover_text(tr("Угол оси (Shift — шаг 15°)"))
 }
 
 /// Применяет правку к цели каждой редактируемой фигуры выделения.
-fn apply(app: &mut UDrawApp, target: ColorTarget, action: Action) {
+fn apply(app: &mut UDrawApp, target: ColorTarget, action: &Action) {
     let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
     let fallback = {
         let c = match target {
@@ -219,7 +326,7 @@ fn apply(app: &mut UDrawApp, target: ColorTarget, action: Action) {
                 new.stroke = Some(template.clone());
             }
             let bounds = target_bounds(geometry, &new, target);
-            let paint = edited(target_paint(&new, target), bounds, &action, fallback)?;
+            let paint = edited(target.paint(&new), bounds, action, fallback)?;
             match target {
                 ColorTarget::Fill => new.fill = Some(paint),
                 ColorTarget::Stroke => new.stroke.as_mut()?.paint = paint,
@@ -234,7 +341,7 @@ fn apply(app: &mut UDrawApp, target: ColorTarget, action: Action) {
 }
 
 /// Рамка, на которую ложится градиент: у обводки — вместе с её толщиной.
-fn target_bounds(geometry: &Geometry, style: &Style, target: ColorTarget) -> Rect {
+fn target_bounds(geometry: &Geometry, style: &Style, target: ColorTarget) -> ud_model::kurbo::Rect {
     let bounds = geometry.to_bezpath().bounding_box();
     match (target, &style.stroke) {
         (ColorTarget::Stroke, Some(stroke)) => bounds.inflate(stroke.width / 2.0, stroke.width / 2.0),
@@ -243,38 +350,46 @@ fn target_bounds(geometry: &Geometry, style: &Style, target: ColorTarget) -> Rec
 }
 
 /// Новая краска цели одной фигуры; `None` — фигуру не трогать.
-fn edited(paint: Option<&Paint>, bounds: Rect, action: &Action, fallback: Rgba) -> Option<Paint> {
+fn edited(paint: Option<&Paint>, bounds: ud_model::kurbo::Rect, action: &Action, fallback: Rgba) -> Option<Paint> {
     match action {
         Action::Apply => {
             if paint.is_some_and(|p| p.gradient().is_some()) {
                 return None;
             }
-            let color = paint.and_then(Paint::solid).unwrap_or(fallback);
-            let stops = Gradient::two_stops(color, color.with_alpha_factor(0.0));
+            let stops = Gradient::seed_stops(paint, fallback);
             Some(Paint::Gradient(Gradient::fit(GradientKind::Linear, stops, bounds, 0.0)))
         }
         Action::Remove => Some(Paint::Solid(paint?.gradient()?.stops.first()?.color)),
-        Action::Set { kind, angle, stops, .. } => {
-            let old = paint?.gradient()?;
-            let gradient = if old.kind != *kind {
-                Gradient::fit(*kind, stops.clone(), bounds, *angle)
-            } else if (old.angle_deg() - angle).abs() > 1e-6 {
-                Gradient { stops: stops.clone(), ..old.clone() }.with_angle(*angle)
-            } else {
-                Gradient { stops: stops.clone(), ..old.clone() }
+        Action::Set { edit, .. } => {
+            let old = paint?.gradient()?.clone();
+            let gradient = match edit {
+                Edit::Stops(stops) => Gradient { stops: stops.clone(), ..old },
+                Edit::Kind(kind) if *kind != old.kind => {
+                    let angle = old.angle_deg();
+                    Gradient::fit(*kind, old.stops, bounds, angle)
+                }
+                Edit::Kind(_) => return None,
+                Edit::Angle(angle) => old.with_angle(*angle),
+                Edit::Length(length) => old.with_length(*length),
+                Edit::Reverse => old.reversed(),
             };
             Some(Paint::Gradient(gradient))
         }
+        Action::EditOnCanvas => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ud_model::kurbo::{Point, Vec2 as KVec2};
+    use ud_model::kurbo::{Point, Rect as KRect, Vec2 as KVec2};
 
-    fn rect() -> Rect {
-        Rect::new(0.0, 0.0, 100.0, 50.0)
+    fn rect() -> KRect {
+        KRect::new(0.0, 0.0, 100.0, 50.0)
+    }
+
+    fn set(edit: Edit) -> Action {
+        Action::Set { edit, gesture: false }
     }
 
     #[test]
@@ -295,10 +410,11 @@ mod tests {
         let moved = Gradient { start: base.start + KVec2::new(5.0, 0.0), ..base };
         let paint = Paint::Gradient(moved.clone());
         let stops = Gradient::two_stops(Rgba::WHITE, Rgba::BLACK);
-        let set = |kind| Action::Set { kind, angle: moved.angle_deg(), stops: stops.clone(), gesture: false };
-        let kept = edited(Some(&paint), rect(), &set(GradientKind::Linear), Rgba::BLACK).unwrap();
+        let kept = edited(Some(&paint), rect(), &set(Edit::Stops(stops)), Rgba::BLACK).unwrap();
         assert_eq!(kept.gradient().unwrap().start, moved.start);
-        let radial = edited(Some(&paint), rect(), &set(GradientKind::Radial), Rgba::BLACK).unwrap();
+        let radial = edited(Some(&paint), rect(), &set(Edit::Kind(GradientKind::Radial)), Rgba::BLACK).unwrap();
         assert_eq!(radial.gradient().unwrap().start, Point::new(50.0, 25.0));
+        let reversed = edited(Some(&paint), rect(), &set(Edit::Reverse), Rgba::BLACK).unwrap();
+        assert_eq!(reversed.gradient().unwrap().stops[0].color, Rgba::WHITE);
     }
 }

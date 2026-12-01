@@ -7,7 +7,7 @@ use eframe::egui;
 use std::f64::consts::{FRAC_PI_2, PI};
 use ud_model::command::{AddNode, RemoveNode, ReorderChildren, ReparentNode, TranslateNodes};
 use ud_model::kurbo::{Affine, Vec2};
-use ud_model::{Command, Document, Node, NodeId};
+use ud_model::{Command, Document, GroupKey, Node, NodeId};
 use ud_tools::transform::transform_about_center;
 
 /// Сдвиг вставленных фигур, чтобы копия не легла ровно на оригинал.
@@ -105,7 +105,8 @@ impl UDrawApp {
             .filter_map(|id| doc.node(id).cloned())
             .collect();
         if !nodes.is_empty() {
-            self.clipboard = nodes;
+            self.clipboard_note = Some(tf("UDrawThis: фигур {}", &[&nodes.len()]));
+            self.clipboard = Some(crate::transfer::NodeClip::new(doc, self.doc.uid(), nodes));
             self.paste_count = 0;
         }
     }
@@ -120,13 +121,14 @@ impl UDrawApp {
             self.error("Выберите слой для вставки");
             return;
         };
-        if self.clipboard.is_empty() {
+        if self.clipboard.is_none() {
             return;
         }
         self.paste_count += 1;
-        #[allow(clippy::cast_precision_loss)]
         let shift = Vec2::splat(PASTE_OFFSET * f64::from(self.paste_count));
-        self.insert_copies(layer, self.clipboard.clone(), shift, "вставка");
+        let group = ud_tools::next_group();
+        let nodes = self.clipboard_nodes(group);
+        self.insert_copies(layer, nodes, shift, "вставка", group);
     }
 
     pub(crate) fn duplicate(&mut self) {
@@ -137,17 +139,16 @@ impl UDrawApp {
             .flat_map(|(_, ids)| ids)
             .filter_map(|id| doc.node(id).cloned())
             .collect();
-        self.insert_copies(layer, nodes, Vec2::splat(PASTE_OFFSET), "дублирование");
+        self.insert_copies(layer, nodes, Vec2::splat(PASTE_OFFSET), "дублирование", ud_tools::next_group());
     }
 
     /// Добавляет копии узлов наверх слоя, сдвигает их и выделяет.
-    fn insert_copies(&mut self, layer: NodeId, nodes: Vec<Node>, shift: Vec2, label: &'static str) {
+    fn insert_copies(&mut self, layer: NodeId, nodes: Vec<Node>, shift: Vec2, label: &'static str, group: GroupKey) {
         let before = self.doc.doc.children_of(Some(layer)).to_vec();
         let commands: Vec<Box<dyn Command>> = nodes
             .into_iter()
             .map(|node| Box::new(AddNode::new(label, node, Some(layer), None)) as Box<dyn Command>)
             .collect();
-        let group = ud_tools::next_group();
         self.execute_all(commands, Some(group));
         let added = new_children(&self.doc.doc, layer, &before);
         if shift != Vec2::ZERO && !added.is_empty() {
@@ -286,7 +287,7 @@ pub fn history_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
 /// Пункты для выделения: общие для меню «Правка» и правой кнопки на холсте.
 pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let has = app.has_selection();
-    let can_paste = !app.clipboard.is_empty() && app.drawing_layer().is_some();
+    let can_paste = app.clipboard.is_some() && app.drawing_layer().is_some();
     if item(ui, has, "Вырезать", "Ctrl+X") {
         app.cut();
     }
@@ -301,6 +302,13 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     if item(ui, has, "Удалить", "Delete") {
         app.delete_selection();
+    }
+    ui.separator();
+    if item(ui, has, "Скопировать свойства", "") {
+        app.copy_style();
+    }
+    if item(ui, has && app.style_clipboard.is_some(), "Вставить свойства", "") {
+        app.paste_style();
     }
     ui.separator();
     ui.add_enabled_ui(has, |ui| {

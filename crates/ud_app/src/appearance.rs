@@ -6,30 +6,7 @@ use ud_model::command::SetStyle;
 use ud_model::{Command, Paint, Rgba, StrokeStyle, Style};
 
 /// Какой цвет правят квадраты цвета и образцы: заливку или обводку.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ColorTarget {
-    #[default]
-    Fill,
-    Stroke,
-}
-
-impl ColorTarget {
-    #[must_use]
-    pub const fn other(self) -> Self {
-        match self {
-            Self::Fill => Self::Stroke,
-            Self::Stroke => Self::Fill,
-        }
-    }
-
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Fill => "Заливка",
-            Self::Stroke => "Обводка",
-        }
-    }
-}
+pub use ud_model::PaintTarget as ColorTarget;
 
 /// Поля оформления, которые правит интерфейс.
 #[derive(Clone, Copy, Debug, PartialEq)]

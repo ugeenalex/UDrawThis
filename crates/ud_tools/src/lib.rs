@@ -6,6 +6,7 @@
 
 mod bspline;
 mod fill;
+pub mod gradient;
 pub mod hit;
 mod input;
 mod node_edit;
@@ -13,6 +14,7 @@ pub mod path_edit;
 pub mod pathfinder;
 mod pen;
 mod pencil;
+mod quick_nodes;
 mod select;
 mod shape;
 mod tool;
@@ -20,12 +22,14 @@ pub mod transform;
 
 pub use bspline::BSplineTool;
 pub use fill::FillTool;
+pub use gradient::{GradientOverlay, GradientTool, snap_angle_deg};
 pub use input::{InputEvent, Modifiers, PointerEvent, ToolKey};
 pub use node_edit::NodeTool;
 pub use path_edit::PathEditError;
 pub use pathfinder::{PathfinderError, pathfinder};
 pub use pen::PenTool;
 pub use pencil::PencilTool;
+pub use quick_nodes::QuickNodes;
 pub use select::SelectTool;
 pub use shape::{ShapeKind, ShapeTool};
 pub use tool::{Overlay, OverlayHandle, Tool, ToolCtx, ToolCursor, ToolOutput, next_group};

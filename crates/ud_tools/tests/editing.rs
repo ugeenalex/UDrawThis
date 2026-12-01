@@ -6,7 +6,8 @@ use ud_model::{
     BezierNode, BezierPath, Document, Geometry, History, Node, NodeId, NodeType, Paint, Primitive, Rgba, Style,
 };
 use ud_tools::{
-    BSplineTool, FillTool, InputEvent, Modifiers, NodeTool, PointerEvent, SelectTool, Tool, ToolCtx, ToolKey,
+    BSplineTool, FillTool, InputEvent, Modifiers, NodeTool, PencilTool, PointerEvent, QuickNodes, SelectTool, Tool,
+    ToolCtx, ToolCursor, ToolKey,
 };
 
 /// Документ, история и выделение — как их держит приложение.
@@ -257,4 +258,28 @@ fn select_handles_scale_and_rotate_in_one_undo_step() {
     assert!(matches!(rotated, Geometry::Bezier(_)));
     let c = rotated.to_bezpath().bounding_box().center();
     assert!((c - Point::new(10.0, 10.0)).hypot() < 1e-6, "{c:?}");
+}
+
+#[test]
+fn alt_over_outline_adds_and_alt_over_node_removes_with_any_drawing_tool() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), filled());
+    let alt = Modifiers { alt: true, ..NONE };
+    let mut tool = QuickNodes::new(PencilTool::default());
+    let nodes = |h: &Harness| match h.geometry(a) {
+        Geometry::Bezier(path) => path.nodes.len(),
+        other => panic!("ожидался контур Безье, а не {other:?}"),
+    };
+    h.send(&mut tool, InputEvent::Move { ev: at(Point::new(10.0, 0.0), alt), pressed: false });
+    assert_eq!(tool.cursor(), Some(ToolCursor::AddNode));
+    h.click(&mut tool, Point::new(10.0, 0.0), alt);
+    assert_eq!(nodes(&h), 5, "точка добавлена на верхнюю сторону");
+    assert_eq!(h.selection, vec![a]);
+    assert_eq!(h.doc.children_of(h.doc.layers().first().copied()).len(), 1, "карандаш ничего не нарисовал");
+
+    h.click(&mut tool, Point::new(10.0, 0.0), alt);
+    assert_eq!(nodes(&h), 4, "Alt по узлу удаляет его");
+    // Без Alt инструмент рисует как обычно.
+    h.drag(&mut tool, Point::new(50.0, 50.0), Point::new(90.0, 60.0), NONE);
+    assert_eq!(h.doc.children_of(h.doc.layers().first().copied()).len(), 2);
 }

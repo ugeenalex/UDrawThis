@@ -33,6 +33,8 @@ pub struct Palette {
     pub canvas_stroke: Color32,
     pub handle_fill: Color32,
     pub gizmo: Color32,
+    pub ruler_bg: Color32,
+    pub ruler_fg: Color32,
 }
 
 const fn hex(rgb: u32) -> Color32 {
@@ -61,6 +63,8 @@ pub const DARK: Palette = Palette {
     canvas_stroke: hex(0x6E6E6E),
     handle_fill: hex(0x191919),
     gizmo: hex(0xFFC83C),
+    ruler_bg: hex(0x181818),
+    ruler_fg: hex(0x8C8C8C),
 };
 
 pub const LIGHT: Palette = Palette {
@@ -83,7 +87,12 @@ pub const LIGHT: Palette = Palette {
     canvas_stroke: hex(0x787878),
     handle_fill: hex(0xFAFAFA),
     gizmo: hex(0xEB8C00),
+    ruler_bg: hex(0xE2E2E2),
+    ruler_fg: hex(0x5F5F5F),
 };
+
+/// Направляющие и маркеры градиента (смысловой цвет гайда, одинаков в обеих темах).
+pub const GUIDE: Color32 = hex(0x00C8E6);
 
 /// Цвета слоёв по кругу (§2, смысловые цвета).
 pub const LAYER_COLORS: [Color32; 8] = [

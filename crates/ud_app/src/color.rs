@@ -291,7 +291,7 @@ fn color32_rgb([r, g, b]: [f32; 3]) -> Color32 {
 }
 
 /// Сетка вершин с цветом `f(u, v)`: градиенты квадрата и полос.
-fn paint_grid(painter: &egui::Painter, rect: Rect, nx: u32, ny: u32, f: impl Fn(f32, f32) -> Color32) {
+pub(crate) fn paint_grid(painter: &egui::Painter, rect: Rect, nx: u32, ny: u32, f: impl Fn(f32, f32) -> Color32) {
     let mut mesh = egui::Mesh::default();
     #[allow(clippy::cast_precision_loss)]
     for j in 0..=ny {
@@ -312,7 +312,7 @@ fn paint_grid(painter: &egui::Painter, rect: Rect, nx: u32, ny: u32, f: impl Fn(
 }
 
 /// Шахматка под прозрачным цветом.
-fn paint_checker(painter: &egui::Painter, rect: Rect) {
+pub(crate) fn paint_checker(painter: &egui::Painter, rect: Rect) {
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     painter.rect_filled(rect, 0.0, Color32::from_gray(255));
     let cell = 5.0;

@@ -102,6 +102,12 @@ pub enum ToolCursor {
     /// Диагональ: правый верхний и левый нижний углы.
     ResizeNeSw,
     Rotate,
+    /// Alt над контуром: щелчок добавит точку.
+    AddNode,
+    /// Alt над узлом: щелчок удалит его.
+    RemoveNode,
+    /// Ручка градиента: перетащить.
+    GradientHandle,
 }
 
 /// Временная графика поверх холста, в координатах документа.
@@ -118,6 +124,8 @@ pub struct Overlay {
     pub boxes: Vec<Rect>,
     /// Рамка выбора протяжкой.
     pub marquee: Option<Rect>,
+    /// Ось градиента с опорными точками (инструмент «Градиент»).
+    pub gradient: Option<crate::gradient::GradientOverlay>,
 }
 
 pub trait Tool {
@@ -139,5 +147,10 @@ pub trait Tool {
     /// Нужны ли инструменту Enter/Escape/Delete/Backspace.
     fn wants_keys(&self) -> bool {
         self.is_active()
+    }
+    /// Привязывать ли указатель к направляющим: да у построения новых узлов и рамок,
+    /// нет у выбора и правки (попадание по настоящему положению) и у карандаша.
+    fn snaps(&self) -> bool {
+        false
     }
 }

@@ -5,12 +5,14 @@
 //! документа или вида. Оверлей инструмента рисует egui поверх.
 
 use crate::canvas_render::{BackendKind, CanvasRenderer};
+use crate::guides::{self, Axis, GuideDrag, SnapTargets, ViewSettings};
 use crate::theme;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use eframe::egui_wgpu;
 use kurbo::{Affine, BezPath, PathEl, Point};
-use ud_model::{Document, Rgba};
-use ud_tools::{InputEvent, Modifiers, Overlay, OverlayHandle, PointerEvent};
+use ud_model::{Document, Guides, Rgba};
+use ud_tools::gradient::GradientPart;
+use ud_tools::{GradientOverlay, InputEvent, Modifiers, Overlay, OverlayHandle, PointerEvent};
 
 const MIN_ZOOM: f64 = 0.05;
 const MAX_ZOOM: f64 = 64.0;
@@ -80,6 +82,18 @@ struct CacheKey {
     ppp: f32,
 }
 
+/// Как холст обрабатывает ввод в этом кадре: зависит от инструмента и меню «Вид».
+#[derive(Clone, Copy, Debug)]
+pub struct InputMode {
+    pub view: ViewSettings,
+    /// Активна «рука»: левая кнопка двигает вид.
+    pub pan_only: bool,
+    /// Притягивать указатель инструмента к направляющим и холсту.
+    pub snap: bool,
+    /// Можно ли тянуть существующие направляющие (из линейки — всегда).
+    pub grab_guides: bool,
+}
+
 pub struct CanvasView {
     pub view: View,
     pub fit_requested: bool,
@@ -91,6 +105,13 @@ pub struct CanvasView {
     pan_cursor: bool,
     last_pointer: Option<Pos2>,
     pub cursor_doc: Option<Point>,
+    /// Перетаскиваемая направляющая и ось направляющей/линейки под курсором.
+    guide_drag: Option<GuideDrag>,
+    guide_hover: Option<Axis>,
+    /// Цели привязки указателя на этот кадр (`None` — привязка выключена).
+    snap: Option<SnapTargets>,
+    /// Модификаторы в прошлом кадре: их смена без движения мыши тоже обновляет наведение (Alt).
+    last_mods: egui::Modifiers,
     /// Размер области холста в прошлом кадре: центр для Ctrl+/Ctrl−.
     area: Vec2,
 }
@@ -107,6 +128,10 @@ impl Default for CanvasView {
             pan_cursor: false,
             last_pointer: None,
             cursor_doc: None,
+            last_mods: egui::Modifiers::NONE,
+            guide_drag: None,
+            guide_hover: None,
+            snap: None,
             area: Vec2::ZERO,
         }
     }
@@ -114,14 +139,19 @@ impl Default for CanvasView {
 
 impl CanvasView {
     /// Занимает всю доступную область и переводит ввод в события инструмента.
-    /// `pan_only` — активна «рука»: левая кнопка двигает вид.
+    /// Линейки и направляющие (`guides`) перехватывают нажатия раньше
+    /// инструмента; остальное поведение задаёт `mode`.
     /// Ответ области нужен для контекстного меню (правая кнопка).
     pub fn handle_input(
         &mut self,
         ui: &mut egui::Ui,
         doc: &Document,
-        pan_only: bool,
+        guides: &mut Guides,
+        mode: InputMode,
     ) -> (egui::Response, Vec<InputEvent>) {
+        let InputMode { view: settings, pan_only, snap, grab_guides } = mode;
+        // Закреплённые направляющие и не-выбор: из линейки тянуть можно, существующие — нет.
+        let hit_settings = ViewSettings { lock_guides: settings.lock_guides || !grab_guides, ..settings };
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let origin = rect.min;
         self.area = rect.size();
@@ -135,6 +165,7 @@ impl CanvasView {
         });
         let pan_mode = pan_only || space_down;
         let hovered = response.contains_pointer();
+        self.snap = snap.then(|| SnapTargets::new(guides, &doc.canvas, self.view.zoom, settings.guides));
 
         let mut out = Vec::new();
         for event in events {
@@ -144,6 +175,19 @@ impl CanvasView {
                     match (button, pressed) {
                         (egui::PointerButton::Middle, true) if hovered => self.panning = true,
                         (egui::PointerButton::Primary, true) if hovered && pan_mode => self.panning = true,
+                        (egui::PointerButton::Primary, true)
+                            if hovered
+                                && let Some((axis, index)) =
+                                    guides::hit(rect, pos, guides, &self.view, hit_settings) =>
+                        {
+                            let at = self.view.screen_to_doc(origin, pos);
+                            self.guide_drag = Some(guides::begin(guides, axis, index, at));
+                        }
+                        (egui::PointerButton::Primary, false) if self.guide_drag.is_some() => {
+                            if let Some(d) = self.guide_drag.take() {
+                                guides::finish(guides, d, rect, settings.rulers, Some(pos));
+                            }
+                        }
                         (egui::PointerButton::Primary, true) if hovered => {
                             self.drawing = true;
                             out.push(InputEvent::Down(ev));
@@ -158,7 +202,10 @@ impl CanvasView {
                     self.last_pointer = Some(pos);
                 }
                 egui::Event::PointerMoved(pos) => {
-                    if self.panning {
+                    if let Some(d) = self.guide_drag {
+                        let ctrl = ui.input(|i| i.modifiers.command);
+                        guides::update(guides, d, self.view.screen_to_doc(origin, pos), ctrl);
+                    } else if self.panning {
                         if let Some(last) = self.last_pointer {
                             self.view.offset += pos - last;
                         }
@@ -173,6 +220,9 @@ impl CanvasView {
                     self.cursor_doc = rect.contains(pos).then(|| self.view.screen_to_doc(origin, pos));
                 }
                 egui::Event::PointerGone => {
+                    if let Some(d) = self.guide_drag.take() {
+                        guides::finish(guides, d, rect, settings.rulers, None);
+                    }
                     if self.drawing
                         && let Some(pos) = self.last_pointer
                     {
@@ -185,6 +235,20 @@ impl CanvasView {
                 _ => {}
             }
         }
+
+        let mods = ui.input(|i| i.modifiers);
+        if mods != self.last_mods {
+            self.last_mods = mods;
+            let moved = out.iter().any(|e| matches!(e, InputEvent::Move { .. }));
+            if let (false, false, Some(pos)) = (moved, self.drawing, response.hover_pos()) {
+                out.push(InputEvent::Move { ev: self.pointer_event(origin, pos, time, mods), pressed: false });
+            }
+        }
+
+        self.guide_hover = self.guide_drag.map(|d| d.axis).or_else(|| {
+            let pos = response.hover_pos().filter(|_| !self.drawing && !pan_mode)?;
+            guides::hit(rect, pos, guides, &self.view, hit_settings).map(|(axis, _)| axis)
+        });
 
         if hovered {
             if let Some(pointer) = response.hover_pos() {
@@ -220,6 +284,10 @@ impl CanvasView {
         if self.pan_cursor {
             return;
         }
+        if let Some(axis) = self.guide_hover {
+            ui.ctx().set_cursor_icon(axis.cursor());
+            return;
+        }
         let Some(pos) = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p)) else { return };
         // Над холстом открыто меню или окно — их курсор главнее.
         if ui.ctx().layer_id_at(pos) != Some(ui.layer_id()) {
@@ -235,8 +303,11 @@ impl CanvasView {
     }
 
     fn pointer_event(&self, origin: Pos2, pos: Pos2, time: f64, m: egui::Modifiers) -> PointerEvent {
+        let pos = self.view.screen_to_doc(origin, pos);
+        // Alt временно отключает привязку, как в UKeyAnimate (и не мешает правке точек с Alt).
+        let snap = self.snap.as_ref().filter(|_| !m.alt);
         PointerEvent {
-            pos: self.view.screen_to_doc(origin, pos),
+            pos: snap.map_or(pos, |s| s.snap(pos)),
             // Допущение v0.1: давление пера пока не читается (winit не отдаёт его на Linux).
             pressure: 1.0,
             time,
@@ -263,6 +334,7 @@ impl CanvasView {
         rect: Rect,
         doc: &Document,
         overlay: &Overlay,
+        settings: ViewSettings,
         render_state: Option<&egui_wgpu::RenderState>,
     ) {
         let painter = ui.painter_at(rect);
@@ -282,6 +354,12 @@ impl CanvasView {
             egui::StrokeKind::Outside,
         );
         self.paint_overlay(&painter, rect.min, overlay);
+        if settings.guides {
+            guides::draw_guides(&painter, rect, &doc.guides, &self.view, self.guide_drag);
+        }
+        if settings.rulers {
+            guides::draw_rulers(&painter, rect, &self.view, ui.ctx().pointer_hover_pos());
+        }
     }
 
     fn update_texture(
@@ -367,7 +445,39 @@ impl CanvasView {
                 }
             }
         }
+        if let Some(gradient) = &overlay.gradient {
+            paint_gradient_axis(painter, gradient, to_screen);
+        }
     }
+}
+
+/// Ось градиента: двухцветная линия, кружок начала, квадрат конца и опорные
+/// точки кружками своего цвета под осью (выбранная — с рамкой цвета ручек).
+fn paint_gradient_axis(painter: &egui::Painter, g: &GradientOverlay, to_screen: impl Fn(Point) -> Pos2) {
+    let palette = theme::palette(painter.ctx());
+    let shadow = Stroke::new(3.0, Color32::from_black_alpha(140));
+    let guide = Stroke::new(1.5, theme::GUIDE);
+    let hovered = |part: GradientPart| g.hover == Some(part);
+    let (start, end) = (to_screen(g.start), to_screen(g.end));
+    painter.line_segment([start, end], shadow);
+    painter.line_segment([start, end], guide);
+    for (i, stop) in g.stops.iter().enumerate() {
+        let (anchor, marker) = (to_screen(stop.anchor), to_screen(stop.marker));
+        painter.line_segment([anchor, marker], Stroke::new(1.0, theme::GUIDE));
+        let [r, gr, b, a] = stop.color.to_rgba8();
+        let radius = if hovered(GradientPart::Stop(i)) { 8.0 } else { 7.0 };
+        // Подложка показывает прозрачность цвета точки.
+        painter.circle_filled(marker, radius, Color32::WHITE);
+        painter.circle_filled(marker, radius * 0.5, Color32::from_gray(150));
+        painter.circle_filled(marker, radius, Color32::from_rgba_unmultiplied(r, gr, b, a));
+        let ring = if stop.active { Stroke::new(2.5, palette.gizmo) } else { Stroke::new(1.5, Color32::WHITE) };
+        painter.circle_stroke(marker, radius + 1.0, Stroke::new(1.0, Color32::from_black_alpha(160)));
+        painter.circle_stroke(marker, radius, ring);
+    }
+    let grow = |part| if hovered(part) { 1.5 } else { 0.0 };
+    painter.circle(start, 5.0 + grow(GradientPart::Start), palette.handle_fill, guide);
+    let r = Rect::from_center_size(end, Vec2::splat(9.0 + 2.0 * grow(GradientPart::End)));
+    painter.rect(r, 1.0, palette.handle_fill, guide, egui::StrokeKind::Middle);
 }
 
 /// Разбивает путь на ломаные по подпутям.

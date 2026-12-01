@@ -4,7 +4,6 @@
 use crate::app::UDrawApp;
 use crate::appearance::{self, ColorTarget, EditKind};
 use crate::color;
-use crate::file_actions::PendingAction;
 use crate::i18n::{Language, tf, tr, tr_msg};
 use crate::icons;
 use crate::theme::{self, Theme};
@@ -29,10 +28,13 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button(tr("Файл"), |ui| {
             if menu_item(ui, "Новый", "Ctrl+N") {
-                app.request(PendingAction::New);
+                app.new_tab();
             }
             if menu_item(ui, "Открыть…", "Ctrl+O") {
-                app.request(PendingAction::Open);
+                app.open_dialog();
+            }
+            if menu_item(ui, "Закрыть вкладку", "Ctrl+W") {
+                app.request_close_tab(app.tabs.active());
             }
             ui.separator();
             if menu_item(ui, "Сохранить", "Ctrl+S") {
@@ -57,7 +59,7 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
             ui.separator();
             if menu_item(ui, "Выход", "") {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                app.request_quit(&ui.ctx().clone());
             }
         });
         ui.menu_button(tr("Правка"), |ui| {
@@ -78,9 +80,30 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if menu_item(ui, "Вписать холст", "Ctrl+0") {
                 app.canvas.fit_requested = true;
             }
+            ui.separator();
+            view_toggles(app, ui);
         });
         ui.menu_button(tr("Настройки"), |ui| settings_menu(app, ui));
     });
+}
+
+/// Линейки, направляющие и привязка (как в меню «Вид» UKeyAnimate).
+fn view_toggles(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let mut view = app.config.view;
+    ui.checkbox(&mut view.rulers, format!("{}   Ctrl+R", tr("Линейки")));
+    ui.checkbox(&mut view.guides, format!("{}   Ctrl+;", tr("Направляющие")));
+    ui.checkbox(&mut view.lock_guides, tr("Закрепить направляющие"));
+    ui.checkbox(&mut view.snap, format!("{}   Ctrl+Shift+;", tr("Привязка")))
+        .on_hover_text(tr("К направляющим, краям и центру холста. Карандаш не привязывается"));
+    app.update_config(&ctx, |c| c.view = view);
+    let any = !app.doc.doc.guides.is_empty();
+    if ui.add_enabled(any, egui::Button::new(tr("Удалить все направляющие"))).clicked() {
+        app.doc.doc.guides = ud_model::Guides::default();
+        app.doc.mark_meta_dirty();
+        ui.close();
+    }
+    widgets::hint(ui, tr("Направляющая тянется из линейки, обратно в линейку — удалить"));
 }
 
 fn settings_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {

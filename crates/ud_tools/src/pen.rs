@@ -83,12 +83,16 @@ impl PenTool {
 }
 
 impl Tool for PenTool {
+    fn snaps(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "Безье"
     }
 
     fn hint(&self) -> &'static str {
-        "Клик — угол, протяжка — гладкий узел (Alt — излом). Клик по первому узлу замыкает, Enter — готово, Esc — отмена, Backspace — убрать узел."
+        "Клик — угол, протяжка — гладкий узел (Alt — излом). Клик по первому узлу замыкает, Enter — готово, Esc — отмена, Backspace — убрать узел. Alt над контуром — добавить точку, над узлом — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {

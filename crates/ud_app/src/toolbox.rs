@@ -1,6 +1,9 @@
 use crate::icons;
 use eframe::egui;
-use ud_tools::{BSplineTool, FillTool, NodeTool, PenTool, PencilTool, SelectTool, ShapeKind, ShapeTool, Tool};
+use ud_tools::{
+    BSplineTool, FillTool, GradientTool, NodeTool, PenTool, PencilTool, QuickNodes, SelectTool, ShapeKind, ShapeTool,
+    Tool,
+};
 
 /// Инструменты на панели. Рука (панорама) не меняет документ и живёт в холсте.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,11 +17,12 @@ pub enum ToolKind {
     Ellipse,
     Triangle,
     Fill,
+    Gradient,
     Pan,
 }
 
 impl ToolKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Select,
         Self::Nodes,
         Self::Pencil,
@@ -28,6 +32,7 @@ impl ToolKind {
         Self::Ellipse,
         Self::Triangle,
         Self::Fill,
+        Self::Gradient,
         Self::Pan,
     ];
 
@@ -43,6 +48,7 @@ impl ToolKind {
             Self::Ellipse => icons::ELLIPSE,
             Self::Triangle => icons::TRIANGLE,
             Self::Fill => icons::FILL,
+            Self::Gradient => icons::GRADIENT,
             Self::Pan => icons::PAN,
         }
     }
@@ -59,6 +65,7 @@ impl ToolKind {
             Self::Ellipse => "Эллипс",
             Self::Triangle => "Треугольник",
             Self::Fill => "Заливка",
+            Self::Gradient => "Градиент",
             Self::Pan => "Рука",
         }
     }
@@ -79,7 +86,7 @@ impl ToolKind {
     #[must_use]
     pub const fn cursor(self) -> egui::CursorIcon {
         match self {
-            Self::Select | Self::Nodes => egui::CursorIcon::Default,
+            Self::Select | Self::Nodes | Self::Gradient => egui::CursorIcon::Default,
             Self::Fill => egui::CursorIcon::Cell,
             Self::Pan => egui::CursorIcon::Grab,
             _ => egui::CursorIcon::Crosshair,
@@ -108,6 +115,7 @@ impl ToolKind {
             Self::Ellipse => egui::Key::L,
             Self::Triangle => egui::Key::Y,
             Self::Fill => egui::Key::K,
+            Self::Gradient => egui::Key::G,
             Self::Pan => egui::Key::H,
         }
     }
@@ -117,13 +125,15 @@ impl ToolKind {
 pub struct ToolBox {
     select: SelectTool,
     nodes: NodeTool,
-    pencil: PencilTool,
-    pen: PenTool,
-    bspline: BSplineTool,
-    rectangle: ShapeTool,
-    ellipse: ShapeTool,
-    triangle: ShapeTool,
+    // Инструменты рисования обёрнуты в QuickNodes: Alt над контуром добавляет и удаляет точки.
+    pencil: QuickNodes<PencilTool>,
+    pen: QuickNodes<PenTool>,
+    bspline: QuickNodes<BSplineTool>,
+    rectangle: QuickNodes<ShapeTool>,
+    ellipse: QuickNodes<ShapeTool>,
+    triangle: QuickNodes<ShapeTool>,
     fill: FillTool,
+    gradient: GradientTool,
     active: ToolKind,
 }
 
@@ -132,13 +142,14 @@ impl Default for ToolBox {
         Self {
             select: SelectTool::default(),
             nodes: NodeTool::default(),
-            pencil: PencilTool::default(),
-            pen: PenTool::default(),
-            bspline: BSplineTool::default(),
-            rectangle: ShapeTool::new(ShapeKind::Rectangle),
-            ellipse: ShapeTool::new(ShapeKind::Ellipse),
-            triangle: ShapeTool::new(ShapeKind::Triangle),
+            pencil: QuickNodes::new(PencilTool::default()),
+            pen: QuickNodes::new(PenTool::default()),
+            bspline: QuickNodes::new(BSplineTool::default()),
+            rectangle: QuickNodes::new(ShapeTool::new(ShapeKind::Rectangle)),
+            ellipse: QuickNodes::new(ShapeTool::new(ShapeKind::Ellipse)),
+            triangle: QuickNodes::new(ShapeTool::new(ShapeKind::Triangle)),
             fill: FillTool,
+            gradient: GradientTool::default(),
             active: ToolKind::Pencil,
         }
     }
@@ -166,6 +177,7 @@ impl ToolBox {
             ToolKind::Ellipse => &mut self.ellipse,
             ToolKind::Triangle => &mut self.triangle,
             ToolKind::Fill => &mut self.fill,
+            ToolKind::Gradient => &mut self.gradient,
             ToolKind::Pan => return None,
         })
     }
@@ -182,7 +194,18 @@ impl ToolBox {
             ToolKind::Ellipse => &self.ellipse,
             ToolKind::Triangle => &self.triangle,
             ToolKind::Fill => &self.fill,
+            ToolKind::Gradient => &self.gradient,
             ToolKind::Pan => return None,
         })
+    }
+
+    /// Инструмент «Градиент»: панель читает и задаёт его выбранную опорную точку.
+    pub const fn gradient_mut(&mut self) -> &mut GradientTool {
+        &mut self.gradient
+    }
+
+    #[must_use]
+    pub const fn gradient(&self) -> &GradientTool {
+        &self.gradient
     }
 }

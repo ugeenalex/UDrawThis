@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.8.0" date="2026-12-01">
+      <description>
+        <p>Document tabs with copy and paste of shapes between them. On-canvas gradient editing with the Gradient tool (G) and an Illustrator-like gradient panel with a stop ramp, angle dial and axis length. Alt over a path adds a point and Alt over a node removes it with any drawing tool. Copy and paste properties (fill and stroke). Rulers, guides and snapping.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-01">
       <description>
         <p>Gradient fill and stroke: linear, radial and cylindrical, with any number of color stops and transparency. Split a path at a node (C) and join two nodes or two open paths into one (Ctrl+J). Fixed images and texture brushes disappearing after toggling layer visibility, and undo after a pathfinder operation.</p>

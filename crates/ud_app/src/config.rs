@@ -15,11 +15,18 @@ pub struct AppConfig {
     pub ui_scale: f32,
     pub theme: Theme,
     pub language: Language,
+    /// Линейки, направляющие и привязка.
+    pub view: crate::guides::ViewSettings,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
-        Self { ui_scale: 1.0, theme: Theme::Dark, language: Language::from_system() }
+        Self {
+            ui_scale: 1.0,
+            theme: Theme::Dark,
+            language: Language::from_system(),
+            view: crate::guides::ViewSettings::default(),
+        }
     }
 }
 
@@ -91,7 +98,10 @@ mod tests {
     #[test]
     fn parses_ukeyanimate_file_and_fills_missing_fields() {
         let c: AppConfig = serde_json::from_str(r#"{ "ui_scale": 1.25, "theme": "Light", "language": "En" }"#).unwrap();
-        assert_eq!(c, AppConfig { ui_scale: 1.25, theme: Theme::Light, language: Language::En });
+        assert_eq!(
+            c,
+            AppConfig { ui_scale: 1.25, theme: Theme::Light, language: Language::En, ..AppConfig::default() }
+        );
         let partial: AppConfig = serde_json::from_str(r#"{ "theme": "Light" }"#).unwrap();
         assert!((partial.ui_scale - 1.0).abs() < f32::EPSILON);
     }

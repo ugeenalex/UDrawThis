@@ -12,6 +12,7 @@ mod doc_state;
 mod edit;
 mod file_actions;
 mod gradient;
+mod guides;
 mod i18n;
 mod icons;
 mod images;
@@ -20,8 +21,10 @@ mod panels;
 mod pathfinder;
 mod settings;
 mod swatches;
+mod tabs;
 mod theme;
 mod toolbox;
+mod transfer;
 mod widgets;
 
 use eframe::egui;
@@ -46,6 +49,6 @@ fn main() -> eframe::Result {
             .with_icon(app_icon()),
         ..Default::default()
     };
-    let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
-    eframe::run_native("UDrawThis", options, Box::new(move |cc| Ok(Box::new(app::UDrawApp::new(cc, file)))))
+    let files: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(std::path::PathBuf::from).collect();
+    eframe::run_native("UDrawThis", options, Box::new(move |cc| Ok(Box::new(app::UDrawApp::new(cc, files)))))
 }
