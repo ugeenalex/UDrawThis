@@ -430,7 +430,7 @@ impl TranslateNodes {
         for id in shapes {
             let (geometry, style) = doc.shape_mut(id)?;
             geometry.translate(delta);
-            *style = style.translated(delta);
+            *style = style.clone().translated(delta);
         }
         doc.touch();
         Ok(())

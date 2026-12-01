@@ -217,7 +217,7 @@ impl Tool for SelectTool {
                 self.gesture = None;
                 ToolOutput::select(Vec::new())
             }
-            InputEvent::Key(ToolKey::Enter) => ToolOutput::default(),
+            InputEvent::Key(ToolKey::Enter | ToolKey::Split | ToolKey::Join) => ToolOutput::default(),
         }
     }
 

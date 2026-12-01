@@ -29,6 +29,10 @@ pub enum ToolKey {
     Backspace,
     /// Удалить выделенное.
     Delete,
+    /// Разрезать контур в выбранном узле.
+    Split,
+    /// Соединить выбранные узлы или контуры.
+    Join,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,7 +1,7 @@
 use crate::{InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolKey, ToolOutput, writable_layer};
 use kurbo::{BezPath, Point};
 use ud_model::command::AddNode;
-use ud_model::{BezierNode, BezierPath, Geometry, Node, NodeId, NodeType, Paint};
+use ud_model::{BezierNode, BezierPath, Geometry, Node, NodeId, NodeType};
 
 /// Радиус захвата первого узла для замыкания контура, экранные пиксели.
 const CLOSE_RADIUS_PX: f64 = 8.0;
@@ -75,12 +75,9 @@ impl PenTool {
         if draft.path.nodes.len() < 2 {
             return ToolOutput::default();
         }
-        let mut style = ctx.style;
         // Открытый контур заливается как замкнутый прямой (как в Illustrator).
-        if style.fill.is_none() && style.stroke.is_none() {
-            style.fill = Some(Paint::Solid(ud_model::Rgba::BLACK));
-        }
-        let node = Node::shape("Кривая", Geometry::Bezier(draft.path), style);
+        let geometry = Geometry::Bezier(draft.path);
+        let node = Node::shape("Кривая", geometry.clone(), crate::new_shape_style(ctx, &geometry));
         ToolOutput::command(AddNode::new("кривая Безье", node, Some(draft.layer), None))
     }
 }
@@ -115,6 +112,7 @@ impl Tool for PenTool {
                 ToolOutput::default()
             }
             InputEvent::Key(ToolKey::Enter) => self.commit(ctx),
+            InputEvent::Key(ToolKey::Split | ToolKey::Join) => ToolOutput::default(),
             InputEvent::Key(ToolKey::Escape) => {
                 self.cancel();
                 ToolOutput::default()
@@ -133,7 +131,7 @@ impl Tool for PenTool {
 
     fn overlay(&self, ctx: &ToolCtx<'_>) -> Overlay {
         let Some(draft) = &self.draft else { return Overlay::default() };
-        let mut overlay = Overlay { preview: Some((draft.path.to_bezpath(), ctx.style)), ..Overlay::default() };
+        let mut overlay = Overlay { preview: Some((draft.path.to_bezpath(), ctx.style.clone())), ..Overlay::default() };
 
         if let (Some(hover), None, Some(last)) = (self.hover, draft.dragging, draft.path.nodes.last()) {
             let target = if Self::near_first(draft, hover, ctx) { draft.path.nodes[0].pos } else { hover };

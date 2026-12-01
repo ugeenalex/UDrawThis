@@ -192,6 +192,21 @@ impl Document {
         }
     }
 
+    /// Показать или скрыть узел. Вне истории: Ctrl+Z не должен прятать слои,
+    /// а отмена переименования — возвращать старую видимость.
+    pub fn set_visible(&mut self, id: NodeId, visible: bool) -> Result<(), DocumentError> {
+        self.node_mut(id)?.visible = visible;
+        self.touch();
+        Ok(())
+    }
+
+    /// Заблокировать или разблокировать узел (вне истории, как видимость).
+    pub fn set_locked(&mut self, id: NodeId, locked: bool) -> Result<(), DocumentError> {
+        self.node_mut(id)?.locked = locked;
+        self.touch();
+        Ok(())
+    }
+
     #[must_use]
     pub fn brush(&self, id: BrushId) -> Option<&BrushDef> {
         self.brushes.get(&id)

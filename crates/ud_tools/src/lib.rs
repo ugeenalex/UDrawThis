@@ -9,6 +9,7 @@ mod fill;
 pub mod hit;
 mod input;
 mod node_edit;
+pub mod path_edit;
 pub mod pathfinder;
 mod pen;
 mod pencil;
@@ -21,6 +22,7 @@ pub use bspline::BSplineTool;
 pub use fill::FillTool;
 pub use input::{InputEvent, Modifiers, PointerEvent, ToolKey};
 pub use node_edit::NodeTool;
+pub use path_edit::PathEditError;
 pub use pathfinder::{PathfinderError, pathfinder};
 pub use pen::PenTool;
 pub use pencil::PencilTool;
@@ -29,7 +31,17 @@ pub use shape::{ShapeKind, ShapeTool};
 pub use tool::{Overlay, OverlayHandle, Tool, ToolCtx, ToolCursor, ToolOutput, next_group};
 pub use ud_geom::BoolOp;
 
-use ud_model::{Document, NodeId};
+use ud_model::{Document, Geometry, NodeId, Paint, Rgba, Style};
+
+/// Стиль новой фигуры: градиенты подогнаны под её рамку, а фигура без заливки
+/// и обводки получает чёрную заливку, иначе она была бы невидимой.
+pub(crate) fn new_shape_style(ctx: &ToolCtx<'_>, geometry: &Geometry) -> Style {
+    let mut style = ctx.style.clone().fitted(kurbo::Shape::bounding_box(&geometry.to_bezpath()));
+    if style.fill.is_none() && style.stroke.is_none() {
+        style.fill = Some(Paint::Solid(Rgba::BLACK));
+    }
+    style
+}
 
 /// Проверяет, можно ли рисовать в слой; иначе — текст для строки состояния.
 pub(crate) fn writable_layer(doc: &Document, layer: Option<NodeId>) -> Result<NodeId, String> {

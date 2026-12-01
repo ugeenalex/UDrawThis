@@ -1,4 +1,5 @@
 use crate::hit::{distance_sq_to_path, shape_at};
+use crate::path_edit::{self, PathEditError, min_nodes};
 use crate::select::HIT_TOLERANCE_PX;
 use crate::{InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolKey, ToolOutput, next_group};
 use kurbo::{BezPath, CubicBez, ParamCurve, ParamCurveNearest, Point, Vec2};
@@ -34,7 +35,8 @@ struct Drag {
 #[derive(Debug, Default)]
 pub struct NodeTool {
     target: Option<NodeId>,
-    selected: Option<usize>,
+    /// Выбранные узлы; последний — основной (у него видны ручки).
+    selected: Vec<usize>,
     drag: Option<Drag>,
 }
 
@@ -72,7 +74,7 @@ impl NodeTool {
     }
 
     fn visible_handle_nodes(&self, path: &BezierPath) -> Vec<usize> {
-        let Some(i) = self.selected.filter(|&i| i < path.nodes.len()) else { return Vec::new() };
+        let Some(i) = self.primary().filter(|&i| i < path.nodes.len()) else { return Vec::new() };
         let n = path.nodes.len();
         let mut out = vec![i];
         if i > 0 || path.closed {
@@ -90,7 +92,12 @@ impl NodeTool {
         if let Some((id, geometry)) = self.target(ctx) {
             if let Some(grab) = self.grab_at(&geometry, p.pos, radius) {
                 if let Grab::Node(i) = grab {
-                    self.selected = Some(i);
+                    // Shift добавляет узел к выбранным (для соединения двух узлов).
+                    if !p.mods.shift {
+                        self.selected.clear();
+                    }
+                    self.selected.retain(|&k| k != i);
+                    self.selected.push(i);
                 }
                 self.target = Some(id);
                 self.drag = Some(Drag {
@@ -105,11 +112,11 @@ impl NodeTool {
             }
             if p.mods.ctrl && on_outline(&geometry, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) {
                 let (geometry, index) = insert_node(geometry, p.pos);
-                self.selected = Some(index);
+                self.selected = vec![index];
                 return ToolOutput::command(SetGeometry::new(id, geometry));
             }
         }
-        self.selected = None;
+        self.selected.clear();
         match shape_at(ctx.doc, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) {
             Some(hit) => {
                 self.target = Some(hit);
@@ -147,26 +154,68 @@ impl NodeTool {
         }
     }
 
+    fn primary(&self) -> Option<usize> {
+        self.selected.last().copied()
+    }
+
     fn delete_selected(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput {
-        let (Some((id, geometry)), Some(i)) = (self.target(ctx), self.selected) else { return ToolOutput::default() };
+        let Some((id, geometry)) = self.target(ctx) else { return ToolOutput::default() };
+        if self.selected.is_empty() {
+            return ToolOutput::default();
+        }
+        let mut doomed = self.selected.clone();
+        doomed.sort_unstable();
+        doomed.dedup();
+        let remove = |items: usize, closed: bool| {
+            doomed.last().is_some_and(|&i| i < items) && items - doomed.len() >= min_nodes(closed)
+        };
         let geometry = match geometry {
-            Geometry::Bezier(mut path) if path.nodes.len() > min_nodes(path.closed) && i < path.nodes.len() => {
-                path.nodes.remove(i);
+            Geometry::Bezier(mut path) if remove(path.nodes.len(), path.closed) => {
+                for &i in doomed.iter().rev() {
+                    path.nodes.remove(i);
+                }
                 Geometry::Bezier(path)
             }
-            Geometry::BSpline(mut spline) if spline.ctrl.len() > min_nodes(spline.closed) && i < spline.ctrl.len() => {
-                spline.ctrl.remove(i);
+            Geometry::BSpline(mut spline) if remove(spline.ctrl.len(), spline.closed) => {
+                for &i in doomed.iter().rev() {
+                    spline.ctrl.remove(i);
+                }
                 Geometry::BSpline(spline)
             }
-            _ => return ToolOutput::status("Нельзя удалить: в контуре останется слишком мало узлов"),
+            _ => return ToolOutput::status(PathEditError::TooFewNodes.message()),
         };
-        self.selected = None;
+        self.selected.clear();
         ToolOutput::command(SetGeometry::new(id, geometry))
     }
-}
 
-const fn min_nodes(closed: bool) -> usize {
-    if closed { 3 } else { 2 }
+    /// Ножницы: разрезать контур в основном выбранном узле.
+    fn split_selected(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput {
+        let (Some((id, _)), Some(i)) = (self.target(ctx), self.primary()) else {
+            return ToolOutput::status(PathEditError::NoNode.message());
+        };
+        match path_edit::split_commands(ctx.doc, id, i) {
+            Ok(commands) => {
+                self.selected.clear();
+                ToolOutput { commands, ..ToolOutput::default() }
+            }
+            Err(err) => ToolOutput::status(err.message()),
+        }
+    }
+
+    /// Два выбранных узла сливаются в один; без них — соединяются два выделенных контура.
+    fn join_selected(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput {
+        let result = match (self.target(ctx), &self.selected[..]) {
+            (Some((id, geometry)), &[.., i, j]) => path_edit::merge(&geometry, i, j).map(|(geometry, index)| {
+                self.selected = vec![index];
+                vec![Box::new(SetGeometry::new(id, geometry)) as Box<dyn ud_model::Command>]
+            }),
+            _ => path_edit::join_commands(ctx.doc, ctx.selection).inspect(|_| self.selected.clear()),
+        };
+        match result {
+            Ok(commands) => ToolOutput { commands, ..ToolOutput::default() },
+            Err(err) => ToolOutput::status(err.message()),
+        }
+    }
 }
 
 fn on_outline(geometry: &Geometry, pos: Point, tol: f64) -> bool {
@@ -304,7 +353,7 @@ impl Tool for NodeTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Тяните узлы и ручки (Alt — излом). Alt+клик — угол/гладкий, Ctrl+клик по контуру — новый узел, Delete — удалить узел."
+        "Тяните узлы и ручки (Alt — излом). Alt+клик — угол/гладкий, Shift+клик — ещё узел, Ctrl+клик по контуру — новый узел, Delete — удалить, C — разрезать в узле, Ctrl+J — соединить два узла."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
@@ -314,8 +363,10 @@ impl Tool for NodeTool {
             InputEvent::Move { .. } => ToolOutput::default(),
             InputEvent::Up(_) => self.on_up(),
             InputEvent::Key(ToolKey::Delete | ToolKey::Backspace) => self.delete_selected(ctx),
+            InputEvent::Key(ToolKey::Split) => self.split_selected(ctx),
+            InputEvent::Key(ToolKey::Join) => self.join_selected(ctx),
             InputEvent::Key(ToolKey::Enter) => {
-                self.selected = None;
+                self.selected.clear();
                 ToolOutput::default()
             }
             InputEvent::Key(ToolKey::Escape) => {
@@ -342,7 +393,7 @@ impl Tool for NodeTool {
                     path.nodes
                         .iter()
                         .enumerate()
-                        .map(|(i, n)| OverlayHandle::Node { pos: n.pos, highlighted: self.selected == Some(i) }),
+                        .map(|(i, n)| OverlayHandle::Node { pos: n.pos, highlighted: self.selected.contains(&i) }),
                 );
             }
             Geometry::BSpline(spline) => {
@@ -359,7 +410,7 @@ impl Tool for NodeTool {
                         .ctrl
                         .iter()
                         .enumerate()
-                        .map(|(i, &pos)| OverlayHandle::Control { pos, highlighted: self.selected == Some(i) }),
+                        .map(|(i, &pos)| OverlayHandle::Control { pos, highlighted: self.selected.contains(&i) }),
                 );
             }
             Geometry::Freehand { .. } | Geometry::Primitive(_) | Geometry::Compound(_) => {}
@@ -374,7 +425,7 @@ impl Tool for NodeTool {
 
     fn cancel(&mut self) {
         self.drag = None;
-        self.selected = None;
+        self.selected.clear();
         self.target = None;
     }
 

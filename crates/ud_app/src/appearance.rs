@@ -46,7 +46,7 @@ fn rgba([r, g, b, a]: [f32; 4]) -> Paint {
 }
 
 /// Цвет сплошной краски; у текстуры цвета нет.
-fn components(paint: Paint) -> Option<[f32; 4]> {
+fn components(paint: &Paint) -> Option<[f32; 4]> {
     paint.solid().map(|c| [c.r, c.g, c.b, c.a])
 }
 
@@ -55,10 +55,10 @@ impl Appearance {
     fn of(style: &Style, fallback: &Self) -> Self {
         Self {
             stroke: style.stroke.is_some(),
-            stroke_color: style.stroke.and_then(|s| components(s.paint)).unwrap_or(fallback.stroke_color),
-            width: style.stroke.map_or(fallback.width, |s| s.width),
+            stroke_color: style.stroke.as_ref().and_then(|s| components(&s.paint)).unwrap_or(fallback.stroke_color),
+            width: style.stroke.as_ref().map_or(fallback.width, |s| s.width),
             fill: style.fill.is_some(),
-            fill_color: style.fill.and_then(components).unwrap_or(fallback.fill_color),
+            fill_color: style.fill.as_ref().and_then(components).unwrap_or(fallback.fill_color),
         }
     }
 
@@ -101,16 +101,14 @@ impl Appearance {
 
     /// Переносит на стиль только поля, изменённые относительно `before`.
     /// Выбранный цвет заменяет и текстуру: как в Illustrator, образец перекрашивает заливку.
-    fn apply_diff(&self, before: &Self, style: &mut Style, template: StrokeStyle) {
+    fn apply_diff(&self, before: &Self, style: &mut Style, template: &StrokeStyle) {
         if self.fill != before.fill || self.fill_color != before.fill_color {
             style.fill = self.fill.then(|| rgba(self.fill_color));
         }
         if self.stroke != before.stroke {
-            style.stroke = self.stroke.then(|| StrokeStyle {
-                paint: rgba(self.stroke_color),
-                width: self.width,
-                ..style.stroke.unwrap_or(template)
-            });
+            let base = style.stroke.take().unwrap_or_else(|| template.clone());
+            style.stroke =
+                self.stroke.then(|| StrokeStyle { paint: rgba(self.stroke_color), width: self.width, ..base });
         }
         if let Some(stroke) = &mut style.stroke {
             if self.stroke_color != before.stroke_color {
@@ -172,8 +170,8 @@ pub fn apply(app: &mut UDrawApp, before: &Appearance, edit: &Appearance, kind: E
         .iter()
         .filter(|&&id| app.doc.doc.is_editable(id))
         .filter_map(|&id| {
-            let mut style = *app.doc.doc.shape(id)?.1;
-            edit.apply_diff(before, &mut style, template);
+            let mut style = app.doc.doc.shape(id)?.1.clone();
+            edit.apply_diff(before, &mut style, &template);
             Some(Box::new(SetStyle::new(id, style)) as Box<dyn Command>)
         })
         .collect();

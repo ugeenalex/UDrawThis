@@ -108,9 +108,7 @@ fn pen_enter_commits_open_path_and_escape_cancels() {
 fn locked_layer_rejects_drawing() {
     let mut doc = Document::default();
     let layer = doc.layers()[0];
-    let mut props = doc.node(layer).unwrap().props();
-    props.locked = true;
-    History::default().execute(&mut doc, Box::new(ud_model::command::SetNodeProps::new(layer, props))).unwrap();
+    doc.set_locked(layer, true).unwrap();
     let out = PencilTool::default().on_event(&InputEvent::Down(ev(0.0, 0.0)), &ctx(&doc));
     assert!(out.status.unwrap().contains("заблокирован"));
 }

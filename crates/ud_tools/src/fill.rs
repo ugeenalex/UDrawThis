@@ -15,11 +15,12 @@ impl FillTool {
             return ToolOutput::status("Под курсором нет фигуры");
         };
         let Some((_, current)) = ctx.doc.shape(id) else { return ToolOutput::default() };
-        let mut style = *current;
+        let bounds = ctx.doc.shape(id).map_or(kurbo::Rect::ZERO, |(g, _)| kurbo::Shape::bounding_box(&g.to_bezpath()));
+        let mut style = current.clone();
         if ev.mods.alt {
             style.fill = None;
         } else if ev.mods.shift {
-            let Some(paint) = ctx.style.stroke.map(|s| s.paint) else {
+            let Some(paint) = ctx.style.stroke.as_ref().map(|s| s.paint.clone().fitted(bounds)) else {
                 return ToolOutput::status("Включите обводку в настройках инструмента");
             };
             let Some(stroke) = &mut style.stroke else {
@@ -27,7 +28,7 @@ impl FillTool {
             };
             stroke.paint = paint;
         } else {
-            let Some(fill) = ctx.style.fill else {
+            let Some(fill) = ctx.style.fill.clone().map(|p| p.fitted(bounds)) else {
                 return ToolOutput::status("Включите заливку в настройках инструмента");
             };
             style.fill = Some(fill);

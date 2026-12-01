@@ -20,7 +20,7 @@ pub enum PathfinderError {
 }
 
 /// Редактируемые фигуры выделения в порядке отрисовки, снизу вверх.
-fn paint_order(doc: &Document, selection: &[NodeId]) -> Vec<NodeId> {
+pub(crate) fn paint_order(doc: &Document, selection: &[NodeId]) -> Vec<NodeId> {
     let mut out = Vec::new();
     for layer in doc.drawing_layers() {
         doc.visit_shapes(layer, &mut |id, _| {
@@ -51,7 +51,7 @@ pub fn pathfinder(doc: &Document, selection: &[NodeId], op: BoolOp) -> Result<Ve
 
     let source = if op == BoolOp::Subtract { shapes[0] } else { shapes[shapes.len() - 1] };
     let (_, style) = doc.shape(source).ok_or(PathfinderError::NeedTwoShapes)?;
-    let mut style = *style;
+    let mut style = style.clone();
     let geometry = if contours.len() == 1 {
         Geometry::Bezier(contours.pop().expect("один контур"))
     } else {

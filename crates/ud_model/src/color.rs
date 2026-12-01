@@ -42,6 +42,13 @@ impl Rgba {
     pub fn with_alpha_factor(self, factor: f32) -> Self {
         Self { a: (self.a * factor).clamp(0.0, 1.0), ..self }
     }
+
+    /// Линейная смесь: `t = 0` — `self`, `t = 1` — `other`.
+    #[must_use]
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * t.clamp(0.0, 1.0);
+        Self::new(mix(self.r, other.r), mix(self.g, other.g), mix(self.b, other.b), mix(self.a, other.a))
+    }
 }
 
 #[cfg(test)]

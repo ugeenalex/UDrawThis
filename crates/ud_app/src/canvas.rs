@@ -315,8 +315,8 @@ impl CanvasView {
         let tolerance = 0.25 / self.view.zoom;
 
         if let Some((path, style)) = &overlay.preview {
-            let (color, width) = style.stroke.map_or((accent, 1.0), |s| {
-                let [r, g, b, a] = s.paint.solid().unwrap_or(Rgba::BLACK).to_rgba8();
+            let (color, width) = style.stroke.as_ref().map_or((accent, 1.0), |s| {
+                let [r, g, b, a] = s.paint.preview_color().unwrap_or(Rgba::BLACK).to_rgba8();
                 #[allow(clippy::cast_possible_truncation)]
                 let w = (s.width * self.view.zoom).max(1.0) as f32;
                 (Color32::from_rgba_unmultiplied(r, g, b, a), w)

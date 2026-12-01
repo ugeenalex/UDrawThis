@@ -173,6 +173,7 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
             widgets::section(ui, "appearance", &title, |_| {}, |ui| appearance(app, ui));
             crate::images::texture_section(app, ui);
+            crate::gradient::section(app, ui);
             crate::pathfinder::section(app, ui);
             color::swatches_section(app, ui);
             crate::brushes::section(app, ui);

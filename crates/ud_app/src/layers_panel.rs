@@ -34,6 +34,13 @@ enum DropTarget {
     Into(NodeId),
 }
 
+/// Переключатель строки: глаз или замок. Меняется вне истории, как в Illustrator.
+#[derive(Clone, Copy, Debug)]
+enum Flag {
+    Visible(bool),
+    Locked(bool),
+}
+
 /// Строка списка: слой или папка на своей глубине.
 struct Row {
     id: NodeId,
@@ -137,6 +144,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     panel.refresh_thumbs(ui.ctx(), doc);
     let mut activate = None;
     let mut drop_target = None;
+    let mut flags: Vec<(NodeId, Flag)> = Vec::new();
     let pointer = ui.input(|i| i.pointer.latest_pos());
 
     egui::ScrollArea::vertical().id_salt("layers-list").auto_shrink([false, false]).show(ui, |ui| {
@@ -158,7 +166,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             let eye_icon = if props.visible { icons::EYE } else { icons::EYE_OFF };
             widgets::paint_icon_button(ui, eye_rect, eye_icon, true, props.visible, &eye);
             if eye.on_hover_text(tr("Видимость")).clicked() {
-                commands.push(set_props(id, &props, |p| p.visible = !props.visible));
+                flags.push((id, Flag::Visible(!props.visible)));
             }
             painter.vline(rect.left() + EYE_COLUMN + 4.0, rect.y_range(), Stroke::new(1.0, palette.bg));
 
@@ -196,7 +204,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 widgets::paint_icon_button(ui, lock_rect, icon, true, props.locked, &lock);
             }
             if lock.on_hover_text(tr("Блокировка")).clicked() {
-                commands.push(set_props(id, &props, |p| p.locked = !props.locked));
+                flags.push((id, Flag::Locked(!props.locked)));
             }
 
             let text_rect =
@@ -271,6 +279,15 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     if let Some(id) = activate {
         app.active_layer = Some(id);
+    }
+    for (id, flag) in flags {
+        let result = match flag {
+            Flag::Visible(v) => app.doc.doc.set_visible(id, v),
+            Flag::Locked(l) => app.doc.doc.set_locked(id, l),
+        };
+        if let Err(err) = result {
+            app.error(err.to_string());
+        }
     }
     app.execute_all(commands, None);
     let doc = &app.doc.doc;

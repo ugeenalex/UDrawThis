@@ -4,10 +4,11 @@
 use crate::app::UDrawApp;
 use crate::i18n::tr;
 use crate::icons;
+use crate::toolbox::ToolKind;
 use crate::widgets;
 use eframe::egui::{self, ImageSource};
 use ud_model::NodeId;
-use ud_tools::{BoolOp, PathfinderError};
+use ud_tools::{BoolOp, InputEvent, PathEditError, PathfinderError, ToolKey};
 
 /// Значок и подпись операции.
 const fn describe(op: BoolOp) -> (ImageSource<'static>, &'static str) {
@@ -20,6 +21,30 @@ const fn describe(op: BoolOp) -> (ImageSource<'static>, &'static str) {
 }
 
 impl UDrawApp {
+    /// Ножницы: инструмент «Узлы» разрезает контур в выбранном узле.
+    pub(crate) fn split_at_node(&mut self) {
+        if self.tools.kind() == ToolKind::Nodes {
+            self.dispatch_to_tool(&[InputEvent::Key(ToolKey::Split)]);
+        } else {
+            self.error(tr(PathEditError::NoNode.message()));
+        }
+    }
+
+    /// «Соединить»: два выбранных узла контура или два выделенных открытых контура.
+    pub(crate) fn join_paths(&mut self) {
+        if self.tools.kind() == ToolKind::Nodes {
+            self.dispatch_to_tool(&[InputEvent::Key(ToolKey::Join)]);
+            return;
+        }
+        match ud_tools::path_edit::join_commands(&self.doc.doc, &self.selection) {
+            Ok(commands) => {
+                self.execute_all(commands, None);
+                self.selection.retain(|&id| self.doc.doc.node(id).is_some());
+            }
+            Err(err) => self.error(tr(err.message())),
+        }
+    }
+
     /// Сколько выделенных фигур можно обработать.
     fn pathfinder_ready(&self) -> bool {
         self.selection.iter().filter(|&&id| self.doc.doc.is_editable(id)).count() >= 2
@@ -51,6 +76,18 @@ impl UDrawApp {
 
 /// Пункты подменю для меню «Правка» и правой кнопки на холсте.
 pub fn menu_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    let nodes = app.tools.kind() == ToolKind::Nodes;
+    if ui.add_enabled(nodes, egui::Button::new(tr("Разрезать в узле")).shortcut_text("C")).clicked() {
+        app.split_at_node();
+        ui.close();
+    }
+    if ui
+        .add_enabled(nodes || app.has_selection(), egui::Button::new(tr("Соединить")).shortcut_text("Ctrl+J"))
+        .clicked()
+    {
+        app.join_paths();
+        ui.close();
+    }
     ui.add_enabled_ui(app.pathfinder_ready(), |ui| {
         ui.menu_button(tr("Обработка контуров"), |ui| {
             for op in BoolOp::ALL {

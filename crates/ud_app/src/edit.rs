@@ -87,7 +87,7 @@ fn new_children(doc: &Document, layer: NodeId, before: &[NodeId]) -> Vec<NodeId>
 }
 
 impl UDrawApp {
-    fn has_selection(&self) -> bool {
+    pub(crate) fn has_selection(&self) -> bool {
         self.selection.iter().any(|&id| self.doc.doc.is_editable(id))
     }
 

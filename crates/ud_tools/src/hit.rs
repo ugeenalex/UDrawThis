@@ -36,7 +36,7 @@ pub fn hits_shape(doc: &Document, id: NodeId, pos: Point, tol: f64) -> bool {
 }
 
 fn stroke_half(style: &ud_model::Style) -> f64 {
-    style.stroke.map_or(0.0, |s| s.width * 0.5)
+    style.stroke.as_ref().map_or(0.0, |s| s.width * 0.5)
 }
 
 /// Верхняя редактируемая фигура под курсором.

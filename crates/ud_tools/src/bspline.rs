@@ -1,7 +1,7 @@
 use crate::{InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolKey, ToolOutput, writable_layer};
 use kurbo::{BezPath, Point};
 use ud_model::command::AddNode;
-use ud_model::{BSpline, Geometry, Node, NodeId, Paint, Rgba};
+use ud_model::{BSpline, Geometry, Node, NodeId};
 
 /// Радиус захвата первой точки для замыкания, экранные пиксели.
 const CLOSE_RADIUS_PX: f64 = 8.0;
@@ -44,11 +44,8 @@ impl BSplineTool {
         if spline.ctrl.len() < 2 {
             return ToolOutput::default();
         }
-        let mut style = ctx.style;
-        if style.fill.is_none() && style.stroke.is_none() {
-            style.fill = Some(Paint::Solid(Rgba::BLACK));
-        }
-        let node = Node::shape("B-сплайн", Geometry::BSpline(spline), style);
+        let geometry = Geometry::BSpline(spline);
+        let node = Node::shape("B-сплайн", geometry.clone(), crate::new_shape_style(ctx, &geometry));
         ToolOutput::command(AddNode::new("B-сплайн", node, Some(layer), None))
     }
 
@@ -87,6 +84,7 @@ impl Tool for BSplineTool {
                 ToolOutput::default()
             }
             InputEvent::Key(ToolKey::Enter) => self.commit(ctx),
+            InputEvent::Key(ToolKey::Split | ToolKey::Join) => ToolOutput::default(),
             InputEvent::Key(ToolKey::Escape) => {
                 self.cancel();
                 ToolOutput::default()
@@ -105,14 +103,14 @@ impl Tool for BSplineTool {
 
     fn overlay(&self, ctx: &ToolCtx<'_>) -> Overlay {
         let (Some(preview), Some((_, spline))) = (self.preview(ctx), &self.draft) else { return Overlay::default() };
-        let style = ctx.style;
+        let style = &ctx.style;
         let mut polygon = BezPath::new();
         for (i, &p) in preview.ctrl.iter().enumerate() {
             if i == 0 { polygon.move_to(p) } else { polygon.line_to(p) }
         }
         let closing = self.hover.is_some_and(|h| Self::near_first(spline, h, ctx));
         Overlay {
-            preview: Some((preview.to_bezpath(), style)),
+            preview: Some((preview.to_bezpath(), style.clone())),
             guides: vec![polygon],
             handles: spline
                 .ctrl

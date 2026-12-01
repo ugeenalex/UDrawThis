@@ -11,6 +11,7 @@ mod config;
 mod doc_state;
 mod edit;
 mod file_actions;
+mod gradient;
 mod i18n;
 mod icons;
 mod images;

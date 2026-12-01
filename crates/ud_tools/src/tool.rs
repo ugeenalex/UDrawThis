@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ud_model::{Command, Document, GroupKey, NodeId, Style};
 
 /// Контекст, который приложение передаёт инструменту на каждое событие.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ToolCtx<'a> {
     pub doc: &'a Document,
     /// Активный слой, куда добавляются фигуры.
