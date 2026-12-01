@@ -8,11 +8,12 @@ use eframe::egui;
 use std::path::{Path, PathBuf};
 use ud_export::{Exporter, PngLayersExporter, UkeyExporter};
 
-/// Действие, которое ждёт решения о несохранённых изменениях.
+/// Действие, которое ждёт решения о несохранённых изменениях активной вкладки.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingAction {
-    New,
-    Open,
+    /// Закрыть активную вкладку.
+    CloseTab,
+    /// Выйти: вкладки с изменениями закрываются по одной с вопросом.
     Quit,
 }
 
@@ -21,44 +22,49 @@ fn udt_dialog() -> rfd::FileDialog {
 }
 
 impl UDrawApp {
-    /// Выполняет действие сразу или спрашивает о несохранённых изменениях.
-    pub(crate) fn request(&mut self, action: PendingAction) {
-        self.finish_tool();
-        if self.doc.is_dirty() {
-            self.pending = Some(action);
-        } else {
-            self.perform(action);
+    /// «Открыть…»: можно выбрать несколько файлов, каждый — в своей вкладке.
+    pub(crate) fn open_dialog(&mut self) {
+        if let Some(paths) = udt_dialog().pick_files() {
+            for path in paths {
+                self.open_path(&path);
+            }
         }
     }
 
-    fn perform(&mut self, action: PendingAction) {
-        match action {
-            PendingAction::New => {
-                self.doc = DocState::new_document();
-                self.active_layer = None;
-                self.reset_document_refs();
-                self.canvas.fit_requested = true;
-                self.info("Новый документ");
-            }
-            PendingAction::Open => {
-                if let Some(path) = udt_dialog().pick_file() {
-                    self.open_path(&path);
-                }
-            }
-            PendingAction::Quit => {}
-        }
-    }
-
+    /// Открывает файл во вкладке: уже открытый — переключением на его вкладку,
+    /// пустая нетронутая вкладка заменяется.
     pub(crate) fn open_path(&mut self, path: &Path) {
-        match ud_io::load(path) {
+        let path = canonical(path).unwrap_or_else(|| path.to_owned());
+        if let Some(i) = self.tab_with_path(&path) {
+            self.switch_tab(i);
+            return;
+        }
+        match ud_io::load(&path) {
             Ok(doc) => {
-                self.doc = DocState::opened(doc, path.to_owned());
-                self.active_layer = None;
-                self.reset_document_refs();
-                self.canvas.fit_requested = true;
+                let opened = DocState::opened(doc, path.clone());
+                if self.active_is_pristine() {
+                    self.replace_active(opened)
+                } else {
+                    self.open_tab(opened)
+                }
                 self.info(format!("Открыт {}", path.display()));
             }
             Err(err) => self.error(format!("Не удалось открыть {}: {err}", path.display())),
+        }
+    }
+
+    /// Выход: спрашивает о каждой вкладке с несохранёнными изменениями.
+    pub(crate) fn request_quit(&mut self, ctx: &egui::Context) {
+        self.finish_tool();
+        match self.first_dirty_tab() {
+            Some(i) => {
+                self.switch_tab(i);
+                self.pending = Some(PendingAction::Quit);
+            }
+            None => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
     }
 
@@ -78,9 +84,16 @@ impl UDrawApp {
 
     fn save_to(&mut self, path: &Path) -> bool {
         self.finish_tool();
+        let open_elsewhere =
+            canonical(path).and_then(|p| self.tab_with_path(&p)).is_some_and(|i| i != self.tabs.active());
+        if open_elsewhere {
+            self.error(format!("{} уже открыт в другой вкладке", path.display()));
+            return false;
+        }
         match ud_io::save(&self.doc.doc, path) {
             Ok(()) => {
-                self.doc.mark_saved(path);
+                // Путь хранится каноническим: по нему вкладки узнают уже открытый файл.
+                self.doc.mark_saved(&canonical(path).unwrap_or_else(|| path.to_owned()));
                 self.info(format!("Сохранено: {}", path.display()));
                 true
             }
@@ -177,11 +190,13 @@ impl UDrawApp {
         if !proceed {
             return;
         }
-        if action == PendingAction::Quit {
-            self.allow_close = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else {
-            self.perform(action);
+        match action {
+            PendingAction::CloseTab => self.close_active_tab(),
+            PendingAction::Quit => {
+                // Решение принято — вкладка больше не мешает выходу, спрашиваем о следующей.
+                self.close_active_tab();
+                self.request_quit(ctx);
+            }
         }
     }
 }
@@ -191,6 +206,13 @@ enum Choice {
     Save,
     Discard,
     Cancel,
+}
+
+/// Канонический путь существующего файла; у ещё не созданного — канонический каталог и имя.
+fn canonical(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path)
+        .ok()
+        .or_else(|| Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?)))
 }
 
 fn with_extension(path: PathBuf, ext: &str) -> PathBuf {

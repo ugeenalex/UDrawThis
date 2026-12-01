@@ -40,3 +40,5 @@ pub const UNION: ImageSource<'static> = include_image!("../../../assets/icons/la
 pub const SUBTRACT: ImageSource<'static> = include_image!("../../../assets/icons/layers-subtract.svg");
 pub const INTERSECT: ImageSource<'static> = include_image!("../../../assets/icons/layers-intersect.svg");
 pub const EXCLUDE: ImageSource<'static> = include_image!("../../../assets/icons/layers-difference.svg");
+pub const PEN_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/ballpen-plus.svg");
+pub const PEN_MINUS: ImageSource<'static> = include_image!("../../../assets/icons/ballpen-minus.svg");

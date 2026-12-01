@@ -75,12 +75,16 @@ impl ShapeTool {
 }
 
 impl Tool for ShapeTool {
+    fn snaps(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         self.kind.name()
     }
 
     fn hint(&self) -> &'static str {
-        "Протяжка задаёт размер. Shift — равные стороны, Alt — от центра, Esc — отмена."
+        "Протяжка задаёт размер. Shift — равные стороны, Alt — от центра, Esc — отмена. Alt над контуром — добавить точку, над узлом — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {

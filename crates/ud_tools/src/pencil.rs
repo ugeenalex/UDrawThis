@@ -61,7 +61,7 @@ impl Tool for PencilTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Ведите с зажатой кнопкой. Сглаживание — в панели «Свойства»."
+        "Ведите с зажатой кнопкой. Сглаживание — в панели «Свойства». Alt над контуром — добавить точку, над узлом — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {

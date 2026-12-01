@@ -4,7 +4,7 @@
 //! Операции написаны один раз для узлов Безье и для контрольных точек
 //! B-сплайна через типаж [`Vertex`].
 
-use kurbo::{Point, Vec2};
+use kurbo::{CubicBez, ParamCurve, ParamCurveNearest, Point, Vec2};
 use ud_model::command::{AddNode, RemoveNode, SetGeometry};
 use ud_model::{BSpline, BezierNode, BezierPath, Command, Document, Geometry, Node, NodeId, NodeType};
 
@@ -259,6 +259,106 @@ pub fn join_commands(doc: &Document, selection: &[NodeId]) -> Result<Vec<Box<dyn
         }
     };
     Ok(vec![Box::new(SetGeometry::new(bottom, joined)), Box::new(RemoveNode::new(top))])
+}
+
+/// Вставка узла в ближайшую к `pos` точку контура без изменения формы.
+/// Возвращает геометрию и индекс нового узла.
+#[must_use]
+pub fn insert_node(geometry: Geometry, pos: Point) -> (Geometry, usize) {
+    match geometry {
+        Geometry::Bezier(mut path) => {
+            let n = path.nodes.len();
+            let segments = if path.closed { n } else { n - 1 };
+            let segment = |k: usize| {
+                let (a, b) = (path.nodes[k], path.nodes[(k + 1) % n]);
+                CubicBez::new(a.pos, a.out_point(), b.in_point(), b.pos)
+            };
+            let Some((k, t)) = (0..segments)
+                .map(|k| {
+                    let near = segment(k).nearest(pos, 1e-4);
+                    (k, near.t, near.distance_sq)
+                })
+                .min_by(|a, b| a.2.total_cmp(&b.2))
+                .map(|(k, t, _)| (k, t))
+            else {
+                return (Geometry::Bezier(path), 0);
+            };
+            let (a, b) = (path.nodes[k], path.nodes[(k + 1) % n]);
+            let node = if a.handle_out == Vec2::ZERO && b.handle_in == Vec2::ZERO {
+                BezierNode::corner(a.pos.lerp(b.pos, t))
+            } else {
+                let cubic = segment(k);
+                let (left, right) = (cubic.subsegment(0.0..t), cubic.subsegment(t..1.0));
+                path.nodes[k].handle_out = left.p1 - left.p0;
+                path.nodes[(k + 1) % n].handle_in = right.p2 - right.p3;
+                BezierNode {
+                    pos: left.p3,
+                    handle_in: left.p2 - left.p3,
+                    handle_out: right.p1 - right.p0,
+                    kind: NodeType::Smooth,
+                }
+            };
+            path.nodes.insert(k + 1, node);
+            (Geometry::Bezier(path), k + 1)
+        }
+        Geometry::BSpline(mut spline) => {
+            let index = bspline_insert_index(&spline, pos);
+            spline.ctrl.insert(index, pos);
+            (Geometry::BSpline(spline), index)
+        }
+        other => (other, 0),
+    }
+}
+
+/// Куда вставить контрольную точку: между соседями, обход через которых удлиняется меньше всего.
+fn bspline_insert_index(spline: &BSpline, pos: Point) -> usize {
+    let n = spline.ctrl.len();
+    let pairs = if spline.closed { n } else { n.saturating_sub(1) };
+    (0..pairs)
+        .min_by(|&i, &j| {
+            let cost = |k: usize| {
+                let (a, b) = (spline.ctrl[k], spline.ctrl[(k + 1) % n]);
+                a.distance(pos) + pos.distance(b) - a.distance(b)
+            };
+            cost(i).total_cmp(&cost(j))
+        })
+        .map_or(n, |k| k + 1)
+}
+
+/// Удаляет узлы `indices` (Безье или контрольные точки B-сплайна).
+pub fn remove_nodes(geometry: &Geometry, indices: &[usize]) -> Result<Geometry, PathEditError> {
+    let mut doomed = indices.to_vec();
+    doomed.sort_unstable();
+    doomed.dedup();
+    let allowed = |items: usize, closed: bool| {
+        doomed.last().is_some_and(|&i| i < items) && items - doomed.len() >= min_nodes(closed)
+    };
+    match geometry.clone() {
+        Geometry::Bezier(mut path) if allowed(path.nodes.len(), path.closed) => {
+            for &i in doomed.iter().rev() {
+                path.nodes.remove(i);
+            }
+            Ok(Geometry::Bezier(path))
+        }
+        Geometry::BSpline(mut spline) if allowed(spline.ctrl.len(), spline.closed) => {
+            for &i in doomed.iter().rev() {
+                spline.ctrl.remove(i);
+            }
+            Ok(Geometry::BSpline(spline))
+        }
+        Geometry::Bezier(_) | Geometry::BSpline(_) => Err(PathEditError::TooFewNodes),
+        _ => Err(PathEditError::NoNode),
+    }
+}
+
+/// Узлы, по которым правится контур: точки Безье или контрольные точки B-сплайна.
+#[must_use]
+pub fn node_points(geometry: &Geometry) -> Vec<Point> {
+    match geometry {
+        Geometry::Bezier(path) => path.nodes.iter().map(|n| n.pos).collect(),
+        Geometry::BSpline(spline) => spline.ctrl.clone(),
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(test)]

@@ -61,6 +61,22 @@ impl RemovedSubtree {
     }
 }
 
+/// Направляющие в координатах документа.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Guides {
+    /// Вертикальные линии: координата X.
+    pub vertical: Vec<f64>,
+    /// Горизонтальные линии: координата Y.
+    pub horizontal: Vec<f64>,
+}
+
+impl Guides {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.vertical.is_empty() && self.horizontal.is_empty()
+    }
+}
+
 static REVISION: AtomicU64 = AtomicU64::new(1);
 
 fn next_revision() -> u64 {
@@ -83,6 +99,9 @@ pub struct Document {
     images: BTreeMap<ImageId, ImageAsset>,
     #[serde(default)]
     pub export: ExportLinks,
+    /// Направляющие: вспомогательные линии вида, в рисунок и экспорт не попадают.
+    #[serde(default)]
+    pub guides: Guides,
     /// Глобально уникальная ревизия: ключ кэшей рендера. Меняется при любой правке.
     #[serde(skip, default = "next_revision")]
     revision: u64,
@@ -113,6 +132,7 @@ impl Document {
             brushes: BTreeMap::new(),
             images: BTreeMap::new(),
             export: ExportLinks::default(),
+            guides: Guides::default(),
             revision: next_revision(),
         };
         doc.insert_node(Node::layer(layer_name), None, None).expect("вставка слоя в корень не может упасть");

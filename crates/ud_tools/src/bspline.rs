@@ -65,12 +65,16 @@ impl BSplineTool {
 }
 
 impl Tool for BSplineTool {
+    fn snaps(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "B-spline"
     }
 
     fn hint(&self) -> &'static str {
-        "Клик — контрольная точка. Клик по первой точке замыкает, Enter — готово, Esc — отмена, Backspace — убрать точку."
+        "Клик — контрольная точка. Клик по первой точке замыкает, Enter — готово, Esc — отмена, Backspace — убрать точку. Alt над контуром — добавить точку, над узлом — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {

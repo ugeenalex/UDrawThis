@@ -125,6 +125,17 @@ impl Gradient {
         vec![GradientStop { offset: 0.0, color: a }, GradientStop { offset: 1.0, color: b }]
     }
 
+    /// Опорные точки для градиента из краски: у градиента — его же, у цвета —
+    /// от этого цвета к нему же прозрачному (без краски — от `fallback`).
+    #[must_use]
+    pub fn seed_stops(paint: Option<&Paint>, fallback: Rgba) -> Vec<GradientStop> {
+        if let Some(g) = paint.and_then(Paint::gradient) {
+            return g.stops.clone();
+        }
+        let color = paint.and_then(Paint::solid).unwrap_or(fallback);
+        Self::two_stops(color, color.with_alpha_factor(0.0))
+    }
+
     /// Угол оси в градусах.
     #[must_use]
     pub fn angle_deg(&self) -> f64 {
@@ -137,6 +148,102 @@ impl Gradient {
         let pivot = if self.kind == GradientKind::Radial { self.start } else { self.start.midpoint(self.end) };
         let rotate = Affine::rotate_about(angle_deg.to_radians() - (self.end - self.start).angle(), pivot);
         Self { start: rotate * self.start, end: rotate * self.end, ..self }
+    }
+
+    /// Доля оси 0..=1, где на ней показывается опорная точка `offset`:
+    /// у цилиндра точки задают первую половину оси, вторая — отражение.
+    #[must_use]
+    pub fn axis_t(&self, offset: f32) -> f64 {
+        let t = f64::from(offset);
+        if self.kind == GradientKind::Cylinder { t / 2.0 } else { t }
+    }
+
+    /// Обратное к [`Self::axis_t`]: положение опорной точки по доле оси.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn offset_at_axis(&self, t: f64) -> f32 {
+        let t = if self.kind == GradientKind::Cylinder { t * 2.0 } else { t };
+        t.clamp(0.0, 1.0) as f32
+    }
+
+    /// Точка на оси в доле `t`.
+    #[must_use]
+    pub fn axis_point(&self, t: f64) -> Point {
+        self.start.lerp(self.end, t)
+    }
+
+    /// Проекция точки на ось: доля оси без ограничения 0..=1.
+    #[must_use]
+    pub fn project(&self, pos: Point) -> f64 {
+        let axis = self.end - self.start;
+        let len2 = axis.hypot2();
+        if len2 < 1e-12 { 0.0 } else { (pos - self.start).dot(axis) / len2 }
+    }
+
+    /// Вставляет точку с цветом градиента в этом месте; возвращает её индекс.
+    pub fn insert_stop(&mut self, offset: f32) -> usize {
+        self.sort_stops();
+        // Цвет берётся вдоль заданных точек, без отражения цилиндра.
+        let plain = Self { kind: GradientKind::Linear, ..self.clone() };
+        let color = plain.color_at(offset);
+        let index = self.stops.iter().position(|s| s.offset > offset).unwrap_or(self.stops.len());
+        self.stops.insert(index, GradientStop { offset, color });
+        index
+    }
+
+    /// Двигает точку `index` в `offset`; возвращает её новый индекс после сортировки.
+    pub fn move_stop(&mut self, index: usize, offset: f32) -> usize {
+        let Some(stop) = self.stops.get_mut(index) else { return index };
+        stop.offset = offset.clamp(0.0, 1.0);
+        let moved = *stop;
+        self.sort_stops();
+        // Совпадающие положения: ищем ту же точку по значению, начиная с прежнего места.
+        self.stops.iter().position(|s| *s == moved).unwrap_or(index)
+    }
+
+    /// Убирает точку, если после этого их останется хотя бы две.
+    pub fn remove_stop(&mut self, index: usize) -> bool {
+        if self.stops.len() <= 2 || index >= self.stops.len() {
+            return false;
+        }
+        self.stops.remove(index);
+        true
+    }
+
+    /// Точки в обратном порядке: цвета меняются местами вдоль оси.
+    #[must_use]
+    pub fn reversed(mut self) -> Self {
+        for stop in &mut self.stops {
+            stop.offset = 1.0 - stop.offset;
+        }
+        self.stops.reverse();
+        self
+    }
+
+    fn sort_stops(&mut self) {
+        self.stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    }
+
+    /// Длина оси.
+    #[must_use]
+    pub fn length(&self) -> f64 {
+        self.start.distance(self.end)
+    }
+
+    /// Та же ось с новой длиной: линейный растягивается от середины, радиальный — от центра.
+    #[must_use]
+    pub fn with_length(self, length: f64) -> Self {
+        let axis = self.end - self.start;
+        let old = axis.hypot();
+        if old < 1e-9 {
+            return self;
+        }
+        let k = length.max(1e-3) / old;
+        if self.kind == GradientKind::Radial {
+            return Self { end: self.start + axis * k, ..self };
+        }
+        let mid = self.start.midpoint(self.end);
+        Self { start: mid - axis * (k / 2.0), end: mid + axis * (k / 2.0), ..self }
     }
 
     /// Опорные точки для отрисовки вдоль оси от начала к концу:
@@ -256,6 +363,55 @@ impl Default for StrokeStyle {
     }
 }
 
+/// Какая краска фигуры имеется в виду: заливка или краска обводки.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaintTarget {
+    #[default]
+    Fill,
+    Stroke,
+}
+
+impl PaintTarget {
+    #[must_use]
+    pub const fn other(self) -> Self {
+        match self {
+            Self::Fill => Self::Stroke,
+            Self::Stroke => Self::Fill,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fill => "Заливка",
+            Self::Stroke => "Обводка",
+        }
+    }
+
+    /// Краска цели у стиля.
+    #[must_use]
+    pub fn paint(self, style: &Style) -> Option<&Paint> {
+        match self {
+            Self::Fill => style.fill.as_ref(),
+            Self::Stroke => style.stroke.as_ref().map(|s| &s.paint),
+        }
+    }
+
+    /// Изменяемая краска цели; у фигуры без обводки её нет.
+    pub fn paint_mut(self, style: &mut Style) -> Option<&mut Paint> {
+        match self {
+            Self::Fill => style.fill.as_mut(),
+            Self::Stroke => style.stroke.as_mut().map(|s| &mut s.paint),
+        }
+    }
+
+    /// Градиент цели, если краска — градиент.
+    #[must_use]
+    pub fn gradient(self, style: &Style) -> Option<&Gradient> {
+        self.paint(style)?.gradient()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Style {
     pub fill: Option<Paint>,
@@ -289,6 +445,30 @@ impl Style {
         self.transformed(Affine::translate(delta))
     }
 
+    /// Кисть обводки, если обводка рисуется кистью.
+    #[must_use]
+    pub fn brush(&self) -> Option<BrushId> {
+        self.stroke.as_ref().and_then(|s| s.brush)
+    }
+
+    /// Стиль со ссылками на кисть и картинки другого документа (перенос копированием).
+    #[must_use]
+    pub fn remapped(mut self, brush: impl Fn(BrushId) -> Option<BrushId>, image: impl Fn(ImageId) -> ImageId) -> Self {
+        let remap = |paint: &mut Paint| {
+            if let Paint::Texture(t) = paint {
+                t.image = image(t.image);
+            }
+        };
+        if let Some(fill) = &mut self.fill {
+            remap(fill);
+        }
+        if let Some(stroke) = &mut self.stroke {
+            remap(&mut stroke.paint);
+            stroke.brush = stroke.brush.and_then(&brush);
+        }
+        self
+    }
+
     /// Картинки, на которые ссылаются заливка и обводка.
     pub fn images(&self) -> impl Iterator<Item = ImageId> {
         [self.fill.as_ref(), self.stroke.as_ref().map(|s| &s.paint)]
@@ -301,5 +481,45 @@ impl Style {
 impl Default for Style {
     fn default() -> Self {
         Self { fill: None, fill_rule: FillRule::NonZero, stroke: Some(StrokeStyle::default()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gradient(kind: GradientKind) -> Gradient {
+        Gradient {
+            kind,
+            stops: Gradient::two_stops(Rgba::BLACK, Rgba::WHITE),
+            start: Point::new(0.0, 0.0),
+            end: Point::new(100.0, 0.0),
+        }
+    }
+
+    #[test]
+    fn stops_insert_move_remove_keep_order() {
+        let mut g = gradient(GradientKind::Linear);
+        let i = g.insert_stop(0.5);
+        assert_eq!(i, 1);
+        assert!((g.stops[1].color.r - 0.5).abs() < 1e-6);
+        // Точка проходит через соседнюю и меняет индекс.
+        assert_eq!(g.move_stop(0, 0.75), 1);
+        assert_eq!(g.move_stop(1, 0.1), 0);
+        assert!(g.stops.windows(2).all(|w| w[0].offset <= w[1].offset));
+        assert!(g.remove_stop(0));
+        assert!(!g.remove_stop(0), "меньше двух точек не бывает");
+    }
+
+    #[test]
+    fn axis_mapping_respects_cylinder_and_projection() {
+        let g = gradient(GradientKind::Cylinder);
+        assert!((g.axis_t(1.0) - 0.5).abs() < 1e-9);
+        assert!((g.offset_at_axis(0.25) - 0.5).abs() < 1e-6);
+        assert!((g.project(Point::new(25.0, 40.0)) - 0.25).abs() < 1e-9);
+        let long = gradient(GradientKind::Linear).with_length(200.0);
+        assert_eq!((long.start.x, long.end.x), (-50.0, 150.0));
+        let r = gradient(GradientKind::Linear).reversed();
+        assert_eq!(r.stops[0].color, Rgba::WHITE);
     }
 }

@@ -1,10 +1,10 @@
 use crate::hit::{distance_sq_to_path, shape_at};
-use crate::path_edit::{self, PathEditError, min_nodes};
+use crate::path_edit::{self, PathEditError};
 use crate::select::HIT_TOLERANCE_PX;
 use crate::{InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolKey, ToolOutput, next_group};
-use kurbo::{BezPath, CubicBez, ParamCurve, ParamCurveNearest, Point, Vec2};
+use kurbo::{BezPath, Point, Vec2};
 use ud_model::command::SetGeometry;
-use ud_model::{BSpline, BezierNode, BezierPath, Geometry, GroupKey, NodeId, NodeType};
+use ud_model::{BezierNode, BezierPath, Geometry, GroupKey, NodeId, NodeType};
 
 /// Радиус захвата узла или ручки, экранные пиксели.
 const GRAB_RADIUS_PX: f64 = 7.0;
@@ -111,7 +111,7 @@ impl NodeTool {
                 return ToolOutput::default();
             }
             if p.mods.ctrl && on_outline(&geometry, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) {
-                let (geometry, index) = insert_node(geometry, p.pos);
+                let (geometry, index) = path_edit::insert_node(geometry, p.pos);
                 self.selected = vec![index];
                 return ToolOutput::command(SetGeometry::new(id, geometry));
             }
@@ -163,29 +163,13 @@ impl NodeTool {
         if self.selected.is_empty() {
             return ToolOutput::default();
         }
-        let mut doomed = self.selected.clone();
-        doomed.sort_unstable();
-        doomed.dedup();
-        let remove = |items: usize, closed: bool| {
-            doomed.last().is_some_and(|&i| i < items) && items - doomed.len() >= min_nodes(closed)
-        };
-        let geometry = match geometry {
-            Geometry::Bezier(mut path) if remove(path.nodes.len(), path.closed) => {
-                for &i in doomed.iter().rev() {
-                    path.nodes.remove(i);
-                }
-                Geometry::Bezier(path)
+        match path_edit::remove_nodes(&geometry, &self.selected) {
+            Ok(geometry) => {
+                self.selected.clear();
+                ToolOutput::command(SetGeometry::new(id, geometry))
             }
-            Geometry::BSpline(mut spline) if remove(spline.ctrl.len(), spline.closed) => {
-                for &i in doomed.iter().rev() {
-                    spline.ctrl.remove(i);
-                }
-                Geometry::BSpline(spline)
-            }
-            _ => return ToolOutput::status(PathEditError::TooFewNodes.message()),
-        };
-        self.selected.clear();
-        ToolOutput::command(SetGeometry::new(id, geometry))
+            Err(err) => ToolOutput::status(err.message()),
+        }
     }
 
     /// Ножницы: разрезать контур в основном выбранном узле.
@@ -282,69 +266,6 @@ fn toggle_node_type(path: &mut BezierPath, i: usize) {
     node.kind = NodeType::Smooth;
     node.handle_in = -dir * prev.map_or(0.0, |a| a.distance(pos) / 3.0);
     node.handle_out = dir * next.map_or(0.0, |b| b.distance(pos) / 3.0);
-}
-
-/// Вставка узла в ближайшую к `pos` точку контура без изменения формы.
-/// Возвращает геометрию и индекс нового узла.
-fn insert_node(geometry: Geometry, pos: Point) -> (Geometry, usize) {
-    match geometry {
-        Geometry::Bezier(mut path) => {
-            let n = path.nodes.len();
-            let segments = if path.closed { n } else { n - 1 };
-            let segment = |k: usize| {
-                let (a, b) = (path.nodes[k], path.nodes[(k + 1) % n]);
-                CubicBez::new(a.pos, a.out_point(), b.in_point(), b.pos)
-            };
-            let Some((k, t)) = (0..segments)
-                .map(|k| {
-                    let near = segment(k).nearest(pos, 1e-4);
-                    (k, near.t, near.distance_sq)
-                })
-                .min_by(|a, b| a.2.total_cmp(&b.2))
-                .map(|(k, t, _)| (k, t))
-            else {
-                return (Geometry::Bezier(path), 0);
-            };
-            let (a, b) = (path.nodes[k], path.nodes[(k + 1) % n]);
-            let node = if a.handle_out == Vec2::ZERO && b.handle_in == Vec2::ZERO {
-                BezierNode::corner(a.pos.lerp(b.pos, t))
-            } else {
-                let cubic = segment(k);
-                let (left, right) = (cubic.subsegment(0.0..t), cubic.subsegment(t..1.0));
-                path.nodes[k].handle_out = left.p1 - left.p0;
-                path.nodes[(k + 1) % n].handle_in = right.p2 - right.p3;
-                BezierNode {
-                    pos: left.p3,
-                    handle_in: left.p2 - left.p3,
-                    handle_out: right.p1 - right.p0,
-                    kind: NodeType::Smooth,
-                }
-            };
-            path.nodes.insert(k + 1, node);
-            (Geometry::Bezier(path), k + 1)
-        }
-        Geometry::BSpline(mut spline) => {
-            let index = bspline_insert_index(&spline, pos);
-            spline.ctrl.insert(index, pos);
-            (Geometry::BSpline(spline), index)
-        }
-        other => (other, 0),
-    }
-}
-
-/// Куда вставить контрольную точку: между соседями, обход через которых удлиняется меньше всего.
-fn bspline_insert_index(spline: &BSpline, pos: Point) -> usize {
-    let n = spline.ctrl.len();
-    let pairs = if spline.closed { n } else { n.saturating_sub(1) };
-    (0..pairs)
-        .min_by(|&i, &j| {
-            let cost = |k: usize| {
-                let (a, b) = (spline.ctrl[k], spline.ctrl[(k + 1) % n]);
-                a.distance(pos) + pos.distance(b) - a.distance(b)
-            };
-            cost(i).total_cmp(&cost(j))
-        })
-        .map_or(n, |k| k + 1)
 }
 
 impl Tool for NodeTool {

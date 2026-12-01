@@ -1,6 +1,6 @@
 use crate::about::AboutWindow;
 use crate::brushes::BrushesPanel;
-use crate::canvas::CanvasView;
+use crate::canvas::{CanvasView, InputMode};
 use crate::color::ColorUi;
 use crate::config::AppConfig;
 use crate::doc_state::DocState;
@@ -10,6 +10,7 @@ use crate::i18n::{self, tr};
 use crate::layers_panel::{self, LayersPanel};
 use crate::panels;
 use crate::settings::ToolSettings;
+use crate::tabs::Tabs;
 use crate::theme;
 use crate::toolbox::{ToolBox, ToolKind};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
@@ -42,12 +43,18 @@ pub struct UDrawApp {
     pub(crate) color: ColorUi,
     pub(crate) about: AboutWindow,
     /// Скопированные фигуры (Ctrl+C) и сколько раз их вставили подряд (для сдвига).
-    pub(crate) clipboard: Vec<Node>,
+    pub(crate) clipboard: Option<crate::transfer::NodeClip>,
     pub(crate) paste_count: u32,
+    /// Текст для системного буфера после копирования: без него egui не присылает
+    /// событие вставки по Ctrl+V, если системный буфер пуст.
+    pub(crate) clipboard_note: Option<String>,
     /// Поворот из поля «Поворот» для текущего выделения.
     pub(crate) rotation_field: Option<(Vec<NodeId>, f64)>,
     pub(crate) status: Status,
     pub(crate) pending: Option<PendingAction>,
+    pub(crate) tabs: Tabs,
+    /// Скопированное оформление («Скопировать свойства»), общее для всех вкладок.
+    pub(crate) style_clipboard: Option<crate::transfer::StyleClip>,
     pub(crate) allow_close: bool,
     /// Жест правки из панели (ползунок, цвет, поле): один шаг истории до отпускания.
     ui_group: Option<GroupKey>,
@@ -55,7 +62,7 @@ pub struct UDrawApp {
 }
 
 impl UDrawApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         // Ctrl+/Ctrl− масштабируют холст; масштаб интерфейса — в меню «Настройки».
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -74,17 +81,20 @@ impl UDrawApp {
             brushes_panel: BrushesPanel::default(),
             color: ColorUi::default(),
             about: AboutWindow::default(),
-            clipboard: Vec::new(),
+            clipboard: None,
             paste_count: 0,
+            clipboard_note: None,
             rotation_field: None,
             status: Status::default(),
             pending: None,
+            tabs: Tabs::default(),
+            style_clipboard: None,
             allow_close: false,
             ui_group: None,
             title: String::new(),
         };
         app.apply_config(&cc.egui_ctx);
-        if let Some(path) = file {
+        for path in files {
             app.open_path(&path);
         }
         app.after_change();
@@ -140,7 +150,14 @@ impl UDrawApp {
     /// Закрывает жест правки из панели, когда кнопка отпущена и ничего не в фокусе.
     fn seal_ui_edit(&mut self, ctx: &egui::Context) {
         let editing = ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some());
-        if !editing && self.ui_group.take().is_some() {
+        if !editing {
+            self.seal_ui_group();
+        }
+    }
+
+    /// Закрывает жест правки из панели немедленно (смена вкладки).
+    pub(crate) fn seal_ui_group(&mut self) {
+        if self.ui_group.take().is_some() {
             self.doc.history.seal();
         }
     }
@@ -152,15 +169,6 @@ impl UDrawApp {
             self.active_layer = doc.drawing_layers().last().copied();
         }
         self.selection.retain(|&id| doc.shape(id).is_some());
-    }
-
-    /// Новый документ: старые ключи узлов в выделении и черновиках инструментов недействительны.
-    pub(crate) fn reset_document_refs(&mut self) {
-        self.selection.clear();
-        if let Some(tool) = self.tools.current() {
-            tool.cancel();
-        }
-        self.after_change();
     }
 
     fn tool_ctx(&self) -> ToolCtx<'_> {
@@ -241,6 +249,11 @@ impl UDrawApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Пока открыт вопрос о несохранённых изменениях, вкладки и файлы не трогаем:
+        // ответ относится к вкладке, о которой спросили.
+        if self.pending.is_some() {
+            return;
+        }
         let typing = ctx.egui_wants_keyboard_input();
         let cmd = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
         let cmd_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
@@ -258,10 +271,18 @@ impl UDrawApp {
             self.undo();
         }
         if pressed(cmd(Key::N)) {
-            self.request(PendingAction::New);
+            self.new_tab();
         }
         if pressed(cmd(Key::O)) {
-            self.request(PendingAction::Open);
+            self.open_dialog();
+        }
+        if pressed(cmd(Key::W)) {
+            self.request_close_tab(self.tabs.active());
+        }
+        if pressed(KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)) {
+            self.cycle_tab(false);
+        } else if pressed(KeyboardShortcut::new(Modifiers::CTRL, Key::Tab)) {
+            self.cycle_tab(true);
         }
         if pressed(cmd(Key::E)) {
             self.update_ukey_export();
@@ -271,6 +292,18 @@ impl UDrawApp {
         }
         if !typing {
             self.handle_edit_shortcuts(ctx);
+        }
+        let toggle: Option<fn(&mut crate::guides::ViewSettings)> = if pressed(cmd_shift(Key::Semicolon)) {
+            Some(|v| v.snap = !v.snap)
+        } else if pressed(cmd(Key::Semicolon)) {
+            Some(|v| v.guides = !v.guides)
+        } else if pressed(cmd(Key::R)) {
+            Some(|v| v.rulers = !v.rulers)
+        } else {
+            None
+        };
+        if let Some(toggle) = toggle {
+            self.update_config(ctx, |c| toggle(&mut c.view));
         }
         if pressed(cmd(Key::Num0)) {
             self.canvas.fit_requested = true;
@@ -381,7 +414,6 @@ impl UDrawApp {
     fn update_title(&mut self, ctx: &egui::Context) {
         let dirty = if self.doc.is_dirty() { "*" } else { "" };
         let name = self.doc.display_name();
-        let name = if self.doc.path.is_none() { tr(&name).to_owned() } else { name };
         let title = format!("{name}{dirty} — UDrawThis");
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -390,15 +422,32 @@ impl UDrawApp {
     }
 
     fn handle_close_request(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.doc.is_dirty() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.first_dirty_tab().is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.pending = Some(PendingAction::Quit);
+            if self.pending.is_none() {
+                self.request_quit(ctx);
+            }
         }
     }
 
     fn canvas_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
-        let pan_only = self.tools.kind() == ToolKind::Pan;
-        let (response, events) = self.canvas.handle_input(ui, &self.doc.doc, pan_only);
+        let kind = self.tools.kind();
+        let pan_only = kind == ToolKind::Pan;
+        let snap = self.config.view.snap && self.tools.current_ref().is_some_and(|t| t.snaps());
+        // Существующие направляющие двигает только выбор, иначе щелчок по направляющей
+        // инструментом рисования уводил бы её вместо точки.
+        let grab_guides = kind == ToolKind::Select;
+        let mut guides = self.doc.doc.guides.clone();
+        let (response, events) = self.canvas.handle_input(
+            ui,
+            &self.doc.doc,
+            &mut guides,
+            InputMode { view: self.config.view, pan_only, snap, grab_guides },
+        );
+        if guides != self.doc.doc.guides {
+            self.doc.doc.guides = guides;
+            self.doc.mark_meta_dirty();
+        }
         let rect = response.rect;
         self.dispatch_to_tool(&events);
         // Правая кнопка по невыделенной фигуре сначала выделяет её, как в Illustrator.
@@ -417,8 +466,7 @@ impl UDrawApp {
         }
         response.context_menu(|ui| crate::edit::context_menu(self, ui));
         let overlay = self.tools.current_ref().map_or_else(Overlay::default, |t| t.overlay(&self.tool_ctx()));
-        self.canvas.paint(ui, rect, &self.doc.doc, &overlay, render_state);
-        let kind = self.tools.kind();
+        self.canvas.paint(ui, rect, &self.doc.doc, &overlay, self.config.view, render_state);
         let (cursor, badge) = match self.tools.current_ref().and_then(ud_tools::Tool::cursor) {
             Some(ToolCursor::Move) => (egui::CursorIcon::Move, None),
             Some(ToolCursor::ResizeHorizontal) => (egui::CursorIcon::ResizeHorizontal, None),
@@ -426,6 +474,9 @@ impl UDrawApp {
             Some(ToolCursor::ResizeNwSe) => (egui::CursorIcon::ResizeNwSe, None),
             Some(ToolCursor::ResizeNeSw) => (egui::CursorIcon::ResizeNeSw, None),
             Some(ToolCursor::Rotate) => (egui::CursorIcon::Default, Some(crate::icons::ROTATE_CW)),
+            Some(ToolCursor::AddNode) => (egui::CursorIcon::Default, Some(crate::icons::PEN_PLUS)),
+            Some(ToolCursor::RemoveNode) => (egui::CursorIcon::Default, Some(crate::icons::PEN_MINUS)),
+            Some(ToolCursor::GradientHandle) => (egui::CursorIcon::Grab, None),
             None => (kind.cursor(), kind.badge()),
         };
         self.canvas.paint_tool_cursor(ui, rect, cursor, badge);
@@ -456,7 +507,11 @@ impl eframe::App for UDrawApp {
         let ctx = ui.ctx().clone();
         let palette = theme::palette(&ctx);
         self.handle_close_request(&ctx);
+        self.tools.gradient_mut().set_target(self.color.target);
         self.handle_shortcuts(&ctx);
+        if let Some(note) = self.clipboard_note.take() {
+            ctx.copy_text(note);
+        }
         self.update_title(&ctx);
 
         let bar = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(6, 2));
@@ -483,6 +538,15 @@ impl eframe::App for UDrawApp {
             .show(ui, |ui| panels::toolbar(self, ui));
 
         let render_state = frame.wgpu_render_state().cloned();
+        egui::Panel::top("tabs")
+            .frame(egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin {
+                left: 4,
+                right: 4,
+                top: 4,
+                bottom: 0,
+            }))
+            .resizable(false)
+            .show(ui, |ui| crate::tabs::tab_bar(self, ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_ui(ui, render_state.as_ref()));
 
         crate::color::picker_window(self, &ctx);
