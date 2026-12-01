@@ -1,6 +1,6 @@
-use crate::{BrushDef, BrushId, Geometry, Node, NodeId, NodeKind, Rgba, Style};
+use crate::{BrushDef, BrushId, Geometry, ImageAsset, ImageId, Node, NodeId, NodeKind, Rgba, Style};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -40,6 +40,8 @@ pub enum DocumentError {
     MissingBrush(BrushId),
     #[error("узел {0} не фигура")]
     NotAShape(NodeId),
+    #[error("{0} не найдена")]
+    MissingImage(ImageId),
 }
 
 /// Поддерево, вынутое из документа; возвращается на то же место через
@@ -76,6 +78,9 @@ pub struct Document {
     /// Кисти документа (общий счётчик ключей с узлами).
     #[serde(default)]
     brushes: BTreeMap<BrushId, BrushDef>,
+    /// Картинки для текстур, текстурных кистей и референсов (общий счётчик ключей).
+    #[serde(default)]
+    images: BTreeMap<ImageId, ImageAsset>,
     #[serde(default)]
     pub export: ExportLinks,
     /// Глобально уникальная ревизия: ключ кэшей рендера. Меняется при любой правке.
@@ -106,6 +111,7 @@ impl Document {
             root_layers: Vec::new(),
             next_id: 1,
             brushes: BTreeMap::new(),
+            images: BTreeMap::new(),
             export: ExportLinks::default(),
             revision: next_revision(),
         };
@@ -218,6 +224,50 @@ impl Document {
         self.brushes.get_mut(&id).ok_or(DocumentError::MissingBrush(id))
     }
 
+    /// Добавляет картинку. Это хранилище, а не правка рисунка, поэтому оно вне
+    /// истории: картинку используют следующие команды, а лишние не сохраняются.
+    pub fn add_image(&mut self, asset: ImageAsset) -> ImageId {
+        let id = ImageId::from_raw(self.next_id);
+        self.next_id += 1;
+        self.images.insert(id, asset);
+        self.touch();
+        id
+    }
+
+    #[must_use]
+    pub fn image(&self, id: ImageId) -> Option<&ImageAsset> {
+        self.images.get(&id)
+    }
+
+    /// Для загрузчика: декодированные пиксели после чтения файла.
+    pub fn image_mut(&mut self, id: ImageId) -> Option<&mut ImageAsset> {
+        self.touch();
+        self.images.get_mut(&id)
+    }
+
+    pub fn images(&self) -> impl Iterator<Item = (ImageId, &ImageAsset)> {
+        self.images.iter().map(|(&id, a)| (id, a))
+    }
+
+    /// Картинки, на которые ссылаются фигуры и кисти.
+    #[must_use]
+    pub fn used_images(&self) -> BTreeSet<ImageId> {
+        let shapes = self.nodes.values().filter_map(|n| match &n.kind {
+            NodeKind::Shape { style, .. } => Some(style.images()),
+            NodeKind::Layer { .. } => None,
+        });
+        shapes.flatten().chain(self.brushes.values().filter_map(|b| b.kind.image())).collect()
+    }
+
+    /// Копия без картинок, на которые никто не ссылается (для сохранения).
+    #[must_use]
+    pub fn without_unused_images(&self) -> Self {
+        let used = self.used_images();
+        let mut doc = self.clone();
+        doc.images.retain(|id, _| used.contains(id));
+        doc
+    }
+
     /// Слои верхнего уровня снизу вверх.
     #[must_use]
     pub fn layers(&self) -> &[NodeId] {
@@ -303,6 +353,20 @@ impl Document {
         let mut out = Vec::new();
         walk(self, &self.root_layers, &mut out);
         out
+    }
+
+    /// Слои, которые уходят в экспорт: [`Self::drawing_layers`] без референсов
+    /// и без слоёв внутри папок-референсов.
+    #[must_use]
+    pub fn export_layers(&self) -> Vec<NodeId> {
+        let in_reference = |mut id: NodeId| loop {
+            match self.nodes.get(&id) {
+                Some(n) if n.is_reference() => return true,
+                Some(Node { parent: Some(p), .. }) => id = *p,
+                _ => return false,
+            }
+        };
+        self.drawing_layers().into_iter().filter(|&id| !in_reference(id)).collect()
     }
 
     /// Видимость и прозрачность слоя с учётом папок, в которых он лежит.
@@ -442,7 +506,10 @@ impl Document {
             if (parent.is_none() || parent_is_folder) && !node.is_layer() {
                 return Err(DocumentError::NotAContainer(id));
             }
-            if id.raw() >= self.next_id || self.brushes.keys().any(|b| b.raw() == id.raw()) {
+            if id.raw() >= self.next_id
+                || self.brushes.keys().any(|b| b.raw() == id.raw())
+                || self.images.keys().any(|i| i.raw() == id.raw())
+            {
                 return Err(DocumentError::BrokenLink(id));
             }
             reachable += 1;
@@ -450,6 +517,9 @@ impl Document {
         }
         if let Some(b) = self.brushes.keys().find(|b| b.raw() >= self.next_id) {
             return Err(DocumentError::MissingBrush(*b));
+        }
+        if let Some(i) = self.images.keys().find(|i| i.raw() >= self.next_id) {
+            return Err(DocumentError::MissingImage(*i));
         }
         if reachable != self.nodes.len() {
             let orphan =
@@ -528,6 +598,25 @@ mod tests {
         doc.reparent(layer, old_parent, old_index).unwrap();
         assert_eq!(doc.layers(), &[layer, folder]);
         doc.validate().unwrap();
+    }
+
+    #[test]
+    fn reference_layers_are_not_exported() {
+        let mut doc = Document::default();
+        let layer = doc.layers()[0];
+        let reference = doc.insert_node(Node::reference("Референс"), None, None).unwrap();
+        assert_eq!(doc.drawing_layers(), vec![layer, reference]);
+        assert_eq!(doc.export_layers(), vec![layer]);
+    }
+
+    #[test]
+    fn unused_images_are_dropped_on_save_copy() {
+        let mut doc = Document::default();
+        let px = crate::Pixels::new(1, 1, vec![0, 0, 0, 255]).unwrap();
+        let id = doc.add_image(ImageAsset::new("a", "png", std::sync::Arc::from(&b""[..]), px));
+        assert!(doc.image(id).is_some());
+        doc.validate().unwrap();
+        assert!(doc.without_unused_images().image(id).is_none());
     }
 
     #[test]

@@ -141,21 +141,72 @@ fn profile_factor(t: f64, start: f64, end: f64, min: f64) -> f64 {
     min + (1.0 - min) * rise.min(fall)
 }
 
-fn tip_at(kind: &BrushKind, half: f64, t: f64, closed: bool) -> Tip {
+fn tip_at(kind: &BrushKind, half: f64, t: f64) -> Tip {
     match *kind {
         BrushKind::Profile { taper_start, taper_end, taper_min } => {
-            let factor = if closed {
-                1.0
-            } else {
-                profile_factor(t, f64::from(taper_start), f64::from(taper_end), f64::from(taper_min))
-            };
+            let factor = profile_factor(t, f64::from(taper_start), f64::from(taper_end), f64::from(taper_min));
             Tip::Circle { radius: half * factor }
         }
         BrushKind::Calligraphic { angle, roundness } => {
             let u = Vec2::from_angle(f64::from(angle).to_radians());
             Tip::Ellipse { a: half, b: half * f64::from(roundness).clamp(0.05, 1.0), u, v: u.turn_90() }
         }
+        BrushKind::Stamp { .. } => Tip::Circle { radius: half },
     }
+}
+
+/// Штамп текстурной кисти: центр и угол направления пути (радианы).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stamp {
+    pub center: Point,
+    pub angle: f64,
+}
+
+/// Минимальный шаг штампов в единицах документа: защита от миллионов штампов.
+const MIN_STAMP_STEP: f64 = 0.25;
+
+/// Штампы вдоль `path` через каждые `step` единиц длины, начиная с начала подпути.
+#[must_use]
+pub fn stamps(path: &BezPath, step: f64, tolerance: f64) -> Vec<Stamp> {
+    let step = step.max(MIN_STAMP_STEP);
+    let mut out = Vec::new();
+    for line in flatten(path, tolerance) {
+        let pts = &line.points;
+        let mut segments: Vec<(Point, Point)> = pts.windows(2).map(|w| (w[0], w[1])).collect();
+        if line.closed && pts.len() > 2 {
+            segments.push((pts[pts.len() - 1], pts[0]));
+        }
+        let Some(&(first, first_end)) = segments.first() else {
+            // Одиночная точка: один штамп.
+            out.extend(pts.first().map(|&center| Stamp { center, angle: 0.0 }));
+            continue;
+        };
+        out.push(Stamp { center: first, angle: (first_end - first).atan2() });
+        // Сколько длины осталось пройти до следующего штампа.
+        let mut until_next = step;
+        for (a, b) in segments {
+            let d = b - a;
+            let len = d.hypot();
+            if len < 1e-12 {
+                continue;
+            }
+            let angle = d.atan2();
+            let mut walked = 0.0;
+            while len - walked >= until_next {
+                walked += until_next;
+                out.push(Stamp { center: a + d * (walked / len), angle });
+                until_next = step;
+            }
+            until_next -= len - walked;
+        }
+    }
+    out
+}
+
+/// Шаг штампов кисти `Stamp` при ширине обводки `width`.
+#[must_use]
+pub fn stamp_step(spacing: f32, width: f64) -> f64 {
+    f64::from(spacing).clamp(0.05, 4.0) * width
 }
 
 /// Контур мазка кистью вдоль `path` шириной `width`.
@@ -166,9 +217,23 @@ pub fn outline(path: &BezPath, width: f64, kind: &BrushKind, tolerance: f64) -> 
     if half <= MIN_HALF_WIDTH {
         return out;
     }
+    if let BrushKind::Stamp { spacing, .. } = *kind {
+        // Для выделения и габаритов хватает квадратов штампов.
+        for stamp in stamps(path, stamp_step(spacing, width), tolerance) {
+            let rect = kurbo::Rect::from_center_size(stamp.center, (width, width));
+            out.extend(kurbo::Shape::path_elements(&rect, tolerance));
+        }
+        return out;
+    }
     let tapered = matches!(kind, BrushKind::Profile { .. });
     for mut line in flatten(path, tolerance) {
-        if tapered && !line.closed {
+        if tapered {
+            // Замкнутый контур сужается в первом узле, как в Illustrator: обходим его
+            // как открытый, который начинается и кончается в одной точке.
+            if line.closed && line.points.len() > 2 {
+                line.points.push(line.points[0]);
+                line.closed = false;
+            }
             line.resample(tolerance);
         }
         stamp_polyline(&line, half, kind, tolerance, &mut out);
@@ -189,10 +254,8 @@ fn stamp_polyline(line: &Polyline, half: f64, kind: &BrushKind, tolerance: f64, 
     } else {
         lengths.last().copied().unwrap_or(0.0)
     };
-    let tips: Vec<Tip> = lengths[..pts.len()]
-        .iter()
-        .map(|&s| tip_at(kind, half, if total > 0.0 { s / total } else { 0.0 }, line.closed))
-        .collect();
+    let tips: Vec<Tip> =
+        lengths[..pts.len()].iter().map(|&s| tip_at(kind, half, if total > 0.0 { s / total } else { 0.0 })).collect();
 
     for (p, tip) in pts.iter().zip(&tips) {
         if tip.is_visible() {
@@ -228,6 +291,24 @@ mod tests {
         p.move_to((0.0, 0.0));
         p.line_to((len, 0.0));
         p
+    }
+
+    #[test]
+    fn closed_path_tapers_at_first_node() {
+        let mut square = BezPath::new();
+        square.move_to((0.0, 0.0));
+        square.line_to((100.0, 0.0));
+        square.line_to((100.0, 100.0));
+        square.line_to((0.0, 100.0));
+        square.close_path();
+        let kind = BrushKind::Profile { taper_start: 0.2, taper_end: 0.2, taper_min: 0.0 };
+        let out = outline(&square, 10.0, &kind, 0.05);
+        // У первого узла (0, 0) мазок сходит на нет, на середине стороны — полная ширина.
+        let wide = Point::new(104.0, 50.0);
+        for near_start in [Point::new(3.0, 10.0), Point::new(10.0, 3.0)] {
+            assert!(out.winding(near_start) == 0, "у начала сужение: {near_start:?}");
+        }
+        assert!(out.winding(wide) != 0, "в середине полная ширина");
     }
 
     #[test]
@@ -296,5 +377,13 @@ mod tests {
         let out = outline(&p, 10.0, &kind, 0.05);
         assert!(out.contains(Point::new(48.0, 2.0)));
         assert!(out.contains(Point::new(25.0, 2.0)));
+    }
+
+    #[test]
+    fn stamps_are_spaced_along_path() {
+        let s = stamps(&line(100.0), 25.0, 0.05);
+        let xs: Vec<f64> = s.iter().map(|s| s.center.x.round()).collect();
+        assert_eq!(xs, vec![0.0, 25.0, 50.0, 75.0, 100.0]);
+        assert!(s.iter().all(|s| s.angle.abs() < 1e-9));
     }
 }

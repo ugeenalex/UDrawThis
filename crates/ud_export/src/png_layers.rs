@@ -39,7 +39,7 @@ impl Exporter for PngLayersExporter {
         let mut report = ExportReport::default();
         let mut layers = Vec::new();
         // Папки не экспортируются: их видимость и прозрачность переходят на вложенные слои.
-        for (z, id) in doc.drawing_layers().into_iter().enumerate() {
+        for (z, id) in doc.export_layers().into_iter().enumerate() {
             let Some(node) = doc.node(id) else { continue };
             let (visible, opacity) = doc.effective_visibility(id);
             let raster = rasterize_layer(doc, id)?;

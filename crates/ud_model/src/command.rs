@@ -23,6 +23,8 @@ pub trait Command: Debug + Send + Any {
     }
 }
 
+// Узел ждёт применения один раз, а команд в истории немного: Box не нужен.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 enum AddState {
     Pending(Node),
@@ -327,23 +329,26 @@ impl Command for SetGeometry {
     }
 }
 
-/// Заменить геометрию нескольких фигур сразу (трансформация выделения).
-/// В жесте поглощает следующие шаги с тем же набором фигур: хранится исходная геометрия.
+/// Заменить геометрию и стиль нескольких фигур сразу (трансформация выделения:
+/// текстуры заливок едут вместе с фигурами).
+/// В жесте поглощает следующие шаги с тем же набором фигур: хранится исходное состояние.
 #[derive(Debug)]
 pub struct SetGeometries {
     label: &'static str,
-    items: Vec<(NodeId, Geometry)>,
+    items: Vec<(NodeId, Geometry, Style)>,
 }
 
 impl SetGeometries {
     #[must_use]
-    pub fn new(label: &'static str, items: Vec<(NodeId, Geometry)>) -> Self {
+    pub fn new(label: &'static str, items: Vec<(NodeId, Geometry, Style)>) -> Self {
         Self { label, items }
     }
 
     fn swap(&mut self, doc: &mut Document) -> Result<(), CommandError> {
-        for (id, geometry) in &mut self.items {
-            std::mem::swap(doc.shape_mut(*id)?.0, geometry);
+        for (id, geometry, style) in &mut self.items {
+            let (g, s) = doc.shape_mut(*id)?;
+            std::mem::swap(g, geometry);
+            std::mem::swap(s, style);
         }
         doc.touch();
         Ok(())
@@ -423,7 +428,9 @@ impl TranslateNodes {
         shapes.sort_unstable();
         shapes.dedup();
         for id in shapes {
-            doc.shape_mut(id)?.0.translate(delta);
+            let (geometry, style) = doc.shape_mut(id)?;
+            geometry.translate(delta);
+            *style = style.translated(delta);
         }
         doc.touch();
         Ok(())

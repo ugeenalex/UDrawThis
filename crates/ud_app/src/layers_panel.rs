@@ -1,7 +1,8 @@
 //! Панель «Слои» по расположению как в Photoshop: сверху режим наложения и
 //! непрозрачность активного слоя, список с видимостью, миниатюрой, именем и
-//! замком, внизу кнопки «Новый слой», «Новая папка», «Удалить». Слои и папки
-//! перетаскиваются: между строками — порядок, на папку — внутрь неё.
+//! замком, внизу кнопки «Добавить картинку», «Добавить референс», «Новый слой»,
+//! «Новая папка», «Удалить». Слои и папки перетаскиваются: между строками —
+//! порядок, на папку — внутрь неё.
 
 use crate::app::UDrawApp;
 use crate::i18n::tr;
@@ -119,11 +120,12 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let place = insert_place(&app.doc.doc, app.active_layer).0;
     let siblings_before = app.doc.doc.children_of(place).to_vec();
 
-    // Кнопки внизу панели.
-    egui::Panel::bottom("layers-buttons")
+    // Кнопки внизу панели; вставка картинки открывает диалог, поэтому идёт после панели.
+    let picture = egui::Panel::bottom("layers-buttons")
         .frame(egui::Frame::new().fill(palette.header))
         .resizable(false)
-        .show(ui, |ui| bottom_bar(app, ui, &mut commands));
+        .show(ui, |ui| bottom_bar(app, ui, &mut commands))
+        .inner;
 
     widgets::panel_header(ui, tr("Слои"));
     let opacity_edit = top_controls(app, ui, &mut commands);
@@ -179,6 +181,11 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 let thumb_rect = Rect::from_min_size(Pos2::new(x, rect.center().y - THUMB.y / 2.0), THUMB);
                 panel.paint_thumb(ui, thumb_rect, doc, id);
                 x += THUMB.x + 8.0;
+            }
+            if node.is_reference() {
+                let mark = Rect::from_center_size(Pos2::new(x + 8.0, rect.center().y), Vec2::splat(16.0));
+                egui::Image::new(icons::REFERENCE).tint(palette.text_weak).paint_at(ui, mark);
+                x += 22.0;
             }
 
             // Замок справа: виден, когда слой заблокирован или строка под курсором.
@@ -237,7 +244,13 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 paint_drop_marker(ui, rect, target, palette.accent);
                 drop_target = Some(target);
             }
-            let response = response.on_hover_text(tr("Двойной клик — переименовать, перетаскивание — порядок"));
+            let hint = tr("Двойной клик — переименовать, перетаскивание — порядок");
+            let response = if node.is_reference() {
+                response
+                    .on_hover_text(format!("{}\n{hint}", tr("Референс: виден при рисовании, в экспорт не попадает")))
+            } else {
+                response.on_hover_text(hint)
+            };
             if response.clicked() || response.drag_started() {
                 activate = Some(id);
             }
@@ -267,6 +280,9 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     // Непрозрачность перетаскиванием: один шаг истории на весь жест.
     if let Some(cmd) = opacity_edit {
         app.execute_ui_edit(vec![cmd]);
+    }
+    if let Some(reference) = picture {
+        app.add_picture(reference);
     }
 }
 
@@ -318,11 +334,13 @@ fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Co
     opacity_edit
 }
 
-fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Command>>) {
+/// Кнопки внизу панели. Возвращает просьбу вставить картинку: `true` — как референс.
+fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Command>>) -> Option<bool> {
     let doc = &app.doc.doc;
     let active = app.active_layer;
     // Последний слой с фигурами не удаляется: рисовать было бы некуда.
     let remaining = active.map_or(0, |a| doc.drawing_layers().into_iter().filter(|&l| !doc.is_inside(l, a)).count());
+    let mut picture = None;
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), theme::HEADER_HEIGHT),
         egui::Layout::right_to_left(egui::Align::Center),
@@ -344,8 +362,27 @@ fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Comm
                 let name = doc.unique_layer_name(tr("Слой"));
                 commands.push(Box::new(AddNode::new("новый слой", Node::layer(name), parent, index)));
             }
+            ui.separator();
+            if widgets::icon_button(
+                ui,
+                icons::REFERENCE,
+                true,
+                tr("Добавить референс: картинка для обрисовки в отдельном слое"),
+            )
+            .clicked()
+            {
+                picture = Some(true);
+            }
+            let can_insert = app.drawing_layer().is_some();
+            if widgets::icon_button(ui, icons::PHOTO_PLUS, can_insert, tr("Добавить картинку в активный слой"))
+                .clicked()
+                && can_insert
+            {
+                picture = Some(false);
+            }
         },
     );
+    picture
 }
 
 impl LayersPanel {

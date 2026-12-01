@@ -34,6 +34,10 @@ flatpak build-update-repo $SIGN --generate-static-deltas --prune "$REPO"
 mkdir -p "$SITE"
 cp -a "$REPO" "$SITE/repo"
 
+# Версия для проверки обновлений в окне «О программе».
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+printf '{ "version": "%s" }\n' "$VERSION" > "$SITE/version.json"
+
 cat > "$SITE/udrawthis.flatpakrepo" <<REPOFILE
 [Flatpak Repo]
 Title=UDrawThis

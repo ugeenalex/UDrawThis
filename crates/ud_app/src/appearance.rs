@@ -45,9 +45,9 @@ fn rgba([r, g, b, a]: [f32; 4]) -> Paint {
     Paint::Solid(Rgba::new(r, g, b, a))
 }
 
-fn components(paint: Paint) -> [f32; 4] {
-    let Paint::Solid(c) = paint;
-    [c.r, c.g, c.b, c.a]
+/// Цвет сплошной краски; у текстуры цвета нет.
+fn components(paint: Paint) -> Option<[f32; 4]> {
+    paint.solid().map(|c| [c.r, c.g, c.b, c.a])
 }
 
 impl Appearance {
@@ -55,10 +55,10 @@ impl Appearance {
     fn of(style: &Style, fallback: &Self) -> Self {
         Self {
             stroke: style.stroke.is_some(),
-            stroke_color: style.stroke.map_or(fallback.stroke_color, |s| components(s.paint)),
+            stroke_color: style.stroke.and_then(|s| components(s.paint)).unwrap_or(fallback.stroke_color),
             width: style.stroke.map_or(fallback.width, |s| s.width),
             fill: style.fill.is_some(),
-            fill_color: style.fill.map_or(fallback.fill_color, components),
+            fill_color: style.fill.and_then(components).unwrap_or(fallback.fill_color),
         }
     }
 
@@ -100,6 +100,7 @@ impl Appearance {
     }
 
     /// Переносит на стиль только поля, изменённые относительно `before`.
+    /// Выбранный цвет заменяет и текстуру: как в Illustrator, образец перекрашивает заливку.
     fn apply_diff(&self, before: &Self, style: &mut Style, template: StrokeStyle) {
         if self.fill != before.fill || self.fill_color != before.fill_color {
             style.fill = self.fill.then(|| rgba(self.fill_color));

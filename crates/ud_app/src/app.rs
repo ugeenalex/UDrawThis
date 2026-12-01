@@ -1,3 +1,4 @@
+use crate::about::AboutWindow;
 use crate::brushes::BrushesPanel;
 use crate::canvas::CanvasView;
 use crate::color::ColorUi;
@@ -39,6 +40,7 @@ pub struct UDrawApp {
     pub(crate) layers_panel: LayersPanel,
     pub(crate) brushes_panel: BrushesPanel,
     pub(crate) color: ColorUi,
+    pub(crate) about: AboutWindow,
     /// Скопированные фигуры (Ctrl+C) и сколько раз их вставили подряд (для сдвига).
     pub(crate) clipboard: Vec<Node>,
     pub(crate) paste_count: u32,
@@ -71,6 +73,7 @@ impl UDrawApp {
             layers_panel: LayersPanel::default(),
             brushes_panel: BrushesPanel::default(),
             color: ColorUi::default(),
+            about: AboutWindow::default(),
             clipboard: Vec::new(),
             paste_count: 0,
             rotation_field: None,
@@ -477,6 +480,7 @@ impl eframe::App for UDrawApp {
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_ui(ui, render_state.as_ref()));
 
         crate::color::picker_window(self, &ctx);
+        self.about.ui(&ctx);
         self.show_pending_dialog(&ctx);
         self.seal_ui_edit(&ctx);
     }

@@ -9,7 +9,7 @@ use crate::theme;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use eframe::egui_wgpu;
 use kurbo::{Affine, BezPath, PathEl, Point};
-use ud_model::{Document, Paint};
+use ud_model::{Document, Rgba};
 use ud_tools::{InputEvent, Modifiers, Overlay, OverlayHandle, PointerEvent};
 
 const MIN_ZOOM: f64 = 0.05;
@@ -316,8 +316,7 @@ impl CanvasView {
 
         if let Some((path, style)) = &overlay.preview {
             let (color, width) = style.stroke.map_or((accent, 1.0), |s| {
-                let Paint::Solid(c) = s.paint;
-                let [r, g, b, a] = c.to_rgba8();
+                let [r, g, b, a] = s.paint.solid().unwrap_or(Rgba::BLACK).to_rgba8();
                 #[allow(clippy::cast_possible_truncation)]
                 let w = (s.width * self.view.zoom).max(1.0) as f32;
                 (Color32::from_rgba_unmultiplied(r, g, b, a), w)

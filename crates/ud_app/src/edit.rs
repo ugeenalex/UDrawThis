@@ -352,6 +352,7 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
             app.selection.clear();
         }
     });
+    crate::pathfinder::menu_items(app, ui);
     ui.separator();
     if item(ui, has, "Разложить по слоям", "") {
         app.release_to_layers();

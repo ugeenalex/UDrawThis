@@ -3,13 +3,15 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ugeenalex/udrawthis"
 
 [workspace.dependencies]
+# Проверка обновлений в «О программе»: блокирующий клиент в фоновом потоке, TLS на rustls.
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 ud_model = { path = "crates/ud_model" }
 ud_geom = { path = "crates/ud_geom" }
 ud_brush = { path = "crates/ud_brush" }
@@ -27,6 +29,10 @@ serde_json = "1"
 ron = "0.12"
 thiserror = "2"
 tiny-skia = "0.12"
+# Булевы операции над многоугольниками (контуры сплющиваются, результат подгоняется кривыми).
+i_overlay = "9.2"
+# Картинки для текстур и референсов: только PNG и JPEG.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"] }
 vello = "0.12"

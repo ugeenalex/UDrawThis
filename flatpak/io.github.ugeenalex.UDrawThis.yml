@@ -11,6 +11,8 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
+  # Только для проверки обновлений в «О программе» (version.json на GitHub Pages).
+  - --share=network
   # Экспорт пишет PNG-спрайты рядом с выбранным .ukey, а портал выбора файла
   # даёт доступ только к самому файлу, поэтому нужен доступ к домашней папке.
   - --filesystem=home

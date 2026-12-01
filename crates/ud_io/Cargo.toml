@@ -12,6 +12,7 @@ serde.workspace = true
 ron.workspace = true
 zip.workspace = true
 thiserror.workspace = true
+image.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

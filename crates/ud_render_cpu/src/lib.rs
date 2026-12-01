@@ -2,9 +2,12 @@
 //! тестов и (в v0.1) превью холста.
 
 use kurbo::{Affine, BezPath, PathEl};
-use tiny_skia::{Color, FillRule as SkFillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{
+    Color, FillRule as SkFillRule, FilterQuality, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, PixmapRef,
+    Shader, SpreadMode, Transform,
+};
 use ud_model::{BlendMode, FillRule, Rgba};
-use ud_scene::{DrawOp, RenderBackend};
+use ud_scene::{DrawOp, OpPaint, RenderBackend};
 
 pub use tiny_skia;
 
@@ -41,12 +44,11 @@ impl RenderBackend for CpuBackend {
                     };
                     dst.draw_pixmap(0, 0, frame.pixmap.as_ref(), &paint, Transform::identity(), None);
                 }
-                DrawOp::Fill { path, rule, color } => {
+                DrawOp::Fill { path, rule, paint } => {
                     let Some(sk_path) = to_sk_path(path) else { continue };
+                    let Some(shader) = to_shader(paint) else { continue };
                     let dst = stack.last_mut().map_or(&mut *target, |f| &mut f.pixmap);
-                    let mut paint = Paint::default();
-                    paint.set_color(to_sk_color(*color));
-                    paint.anti_alias = true;
+                    let paint = Paint { shader, anti_alias: true, ..Paint::default() };
                     dst.fill_path(&sk_path, &paint, map_rule(*rule), xf, None);
                 }
             }
@@ -65,6 +67,19 @@ pub fn render_to_pixmap(ops: &[DrawOp], width: u32, height: u32, transform: Affi
     let mut pixmap = Pixmap::new(width.max(1), height.max(1))?;
     CpuBackend.render(ops, transform, &mut pixmap);
     Some(pixmap)
+}
+
+/// Шейдер краски; картинка читается из общего буфера без копирования.
+fn to_shader(paint: &OpPaint) -> Option<Shader<'_>> {
+    match paint {
+        OpPaint::Solid(color) => Some(Shader::SolidColor(to_sk_color(*color))),
+        OpPaint::Image { pixels, transform, opacity, repeat } => {
+            let pixmap = PixmapRef::from_bytes(pixels.data(), pixels.width(), pixels.height())?;
+            let spread = if *repeat { SpreadMode::Repeat } else { SpreadMode::Pad };
+            // Матрица шейдера задаётся в координатах документа; fill_path добавит вид сам.
+            Some(Pattern::new(pixmap, spread, FilterQuality::Bilinear, *opacity, to_sk_transform(*transform)))
+        }
+    }
 }
 
 fn to_sk_transform(a: Affine) -> Transform {
@@ -141,7 +156,19 @@ mod tests {
     use kurbo::{Rect, Shape};
 
     fn fill(rect: Rect, color: Rgba) -> DrawOp {
-        DrawOp::Fill { path: rect.to_path(0.1), rule: FillRule::NonZero, color }
+        DrawOp::solid(rect.to_path(0.1), FillRule::NonZero, color)
+    }
+
+    #[test]
+    fn image_paint_repeats_texture() {
+        // Картинка 2×1: красный и синий пиксель, масштаб 5 и повтор.
+        let px = ud_model::Pixels::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+        let paint = OpPaint::Image { pixels: px, transform: Affine::scale(5.0), opacity: 1.0, repeat: true };
+        let ops = [DrawOp::Fill { path: Rect::new(0.0, 0.0, 40.0, 10.0).to_path(0.1), rule: FillRule::NonZero, paint }];
+        let out = render_to_pixmap(&ops, 40, 10, Affine::IDENTITY).unwrap();
+        assert_eq!(out.pixel(2, 5).unwrap().red(), 255);
+        assert_eq!(out.pixel(7, 5).unwrap().blue(), 255);
+        assert_eq!(out.pixel(22, 5).unwrap().red(), 255, "повтор через 10 пикселей");
     }
 
     #[test]

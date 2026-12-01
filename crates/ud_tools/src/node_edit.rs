@@ -67,7 +67,7 @@ impl NodeTool {
                 handle.or_else(|| path.nodes.iter().rposition(|n| near(n.pos)).map(Grab::Node))
             }
             Geometry::BSpline(spline) => spline.ctrl.iter().rposition(|&p| near(p)).map(Grab::Node),
-            Geometry::Freehand { .. } | Geometry::Primitive(_) => None,
+            Geometry::Freehand { .. } | Geometry::Primitive(_) | Geometry::Compound(_) => None,
         }
     }
 
@@ -362,7 +362,7 @@ impl Tool for NodeTool {
                         .map(|(i, &pos)| OverlayHandle::Control { pos, highlighted: self.selected == Some(i) }),
                 );
             }
-            Geometry::Freehand { .. } | Geometry::Primitive(_) => {}
+            Geometry::Freehand { .. } | Geometry::Primitive(_) | Geometry::Compound(_) => {}
         }
         overlay
     }
