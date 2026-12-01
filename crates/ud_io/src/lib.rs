@@ -72,7 +72,7 @@ pub fn decode_image(name: &str, bytes: Vec<u8>, max_side: u32) -> Result<ImageAs
 /// RGBA8 с премультиплицированной альфой: так пиксели читают оба рендера без копий.
 fn premultiplied(rgba: &image::RgbaImage) -> Pixels {
     let mut data = rgba.as_raw().clone();
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         let a = u16::from(px[3]);
         for c in &mut px[..3] {
             // (c·a + 127) / 255 не превышает 255.

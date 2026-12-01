@@ -94,7 +94,7 @@ impl Pixels {
     #[must_use]
     pub fn tinted(&self, rgb: [f32; 3], alpha: f32) -> Self {
         let mut data = Vec::with_capacity(self.data.len());
-        for px in self.data.chunks_exact(4) {
+        for px in self.data.as_chunks::<4>().0 {
             let a = f32::from(px[3]) / 255.0 * alpha.clamp(0.0, 1.0);
             // Значения уже в 0..=255, приведение безопасно.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
