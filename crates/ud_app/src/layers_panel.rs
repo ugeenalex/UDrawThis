@@ -502,7 +502,7 @@ fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Co
                 commands.extend(targets.iter().map(|(id, p)| set_props(*id, p, |p| p.blend = blend)));
             }
             let mut opacity = props.opacity * 100.0;
-            let field = egui::DragValue::new(&mut opacity).range(0.0..=100.0).suffix(" %").max_decimals(0);
+            let field = widgets::value_field(&mut opacity, 0.0..=100.0).suffix(" %").max_decimals(0);
             let response = ui.add_sized([field_width, theme::FIELD_HEIGHT], field).on_hover_text(tr("Непрозрачность"));
             if response.changed() {
                 opacity_edit =

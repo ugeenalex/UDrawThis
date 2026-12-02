@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.8.4" date="2026-12-02">
+      <description>
+        <p>Fixed Undo (Ctrl+Z) that stopped working while a flat shape such as a straight horizontal or vertical line was selected: the Size field silently rounded its zero height up and added an empty Scale step to the history on every frame. Number fields in the Properties and Layers panels now change the document only when edited.</p>
+      </description>
+    </release>
     <release version="0.8.3" date="2026-12-02">
       <description>
         <p>Selection is shared between the Layers panel and the canvas: selecting layers selects their shapes, and selecting shapes on the canvas (including Shift and Ctrl) marks every layer they belong to.</p>

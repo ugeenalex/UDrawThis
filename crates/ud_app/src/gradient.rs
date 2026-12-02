@@ -123,7 +123,7 @@ fn editor(ui: &mut egui::Ui, gradient: &Gradient, active: &mut Option<usize>, on
             action = set(Edit::Stops(stops), true);
         }
         let mut percent = f64::from(stop.offset) * 100.0;
-        let field = egui::DragValue::new(&mut percent).range(0.0..=100.0).suffix(" %").max_decimals(1).speed(0.5);
+        let field = widgets::value_field(&mut percent, 0.0..=100.0).suffix(" %").max_decimals(1).speed(0.5);
         if ui.add(field).on_hover_text(tr("Положение")).changed() {
             let mut g = Gradient { stops: stops.clone(), ..gradient.clone() };
             #[allow(clippy::cast_possible_truncation)]
@@ -152,14 +152,14 @@ fn editor(ui: &mut egui::Ui, gradient: &Gradient, active: &mut Option<usize>, on
     widgets::prop_row(ui, tr("Угол"), |ui| {
         let mut angle = gradient.angle_deg();
         let dial = angle_dial(ui, &mut angle);
-        let field = ui.add(egui::DragValue::new(&mut angle).range(-180.0..=180.0).suffix(" °").max_decimals(1));
+        let field = ui.add(widgets::value_field(&mut angle, -180.0..=180.0).suffix(" °").max_decimals(1));
         if dial.changed() || field.changed() {
             action = set(Edit::Angle(angle), true);
         }
     });
     widgets::prop_row(ui, tr("Длина"), |ui| {
         let mut length = gradient.length();
-        let field = egui::DragValue::new(&mut length).range(1.0..=100_000.0).suffix(" px").max_decimals(1);
+        let field = widgets::value_field(&mut length, 1.0..=100_000.0).suffix(" px").max_decimals(1);
         if ui.add(field).changed() {
             action = set(Edit::Length(length), true);
         }
