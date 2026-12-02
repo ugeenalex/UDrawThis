@@ -157,19 +157,40 @@ fn node_tool_inserts_deletes_and_toggles() {
     let a = h.add(line_path(), Style::default());
     h.selection = vec![a];
     let mut tool = NodeTool::default();
-    h.click(&mut tool, Point::new(50.0, 0.5), Modifiers { ctrl: true, ..NONE });
-    let Geometry::Bezier(path) = h.geometry(a) else { panic!() };
-    assert_eq!(path.nodes.len(), 3);
-    assert!((path.nodes[1].pos - Point::new(50.0, 0.0)).hypot() < 0.1);
+    let alt = Modifiers { alt: true, ..NONE };
+    let ctrl = Modifiers { ctrl: true, ..NONE };
+    let nodes = |h: &Harness| match h.geometry(a) {
+        Geometry::Bezier(path) => path.nodes,
+        other => panic!("ожидался контур Безье, а не {other:?}"),
+    };
 
-    h.click(&mut tool, Point::new(50.0, 0.0), Modifiers { alt: true, ..NONE });
-    let Geometry::Bezier(path) = h.geometry(a) else { panic!() };
-    assert_eq!(path.nodes[1].kind, NodeType::Smooth);
-    assert!(path.nodes[1].handle_out.x > 0.0);
+    // Ctrl по контуру больше не добавляет точку.
+    h.click(&mut tool, Point::new(50.0, 0.5), ctrl);
+    assert_eq!(nodes(&h).len(), 2);
 
+    h.send(&mut tool, InputEvent::Move { ev: at(Point::new(50.0, 0.5), alt), pressed: false });
+    assert_eq!(tool.cursor(), Some(ToolCursor::AddNode), "над контуром с Alt — «+»");
+    h.send(&mut tool, InputEvent::Move { ev: at(Point::new(50.0, 0.5), NONE), pressed: false });
+    assert_eq!(tool.cursor(), None, "без Alt — обычный значок инструмента");
+
+    h.click(&mut tool, Point::new(50.0, 0.5), alt);
+    let path = nodes(&h);
+    assert_eq!(path.len(), 3);
+    assert!((path[1].pos - Point::new(50.0, 0.0)).hypot() < 0.1);
+    assert_eq!(tool.cursor(), Some(ToolCursor::RemoveNode), "после добавления курсор над новым узлом — «−»");
+
+    h.click(&mut tool, Point::new(50.0, 0.0), ctrl);
+    let path = nodes(&h);
+    assert_eq!(path[1].kind, NodeType::Smooth, "Ctrl+клик по узлу — угол/гладкий");
+    assert!(path[1].handle_out.x > 0.0);
+
+    h.click(&mut tool, Point::new(50.0, 0.0), alt);
+    assert_eq!(nodes(&h).len(), 2, "Alt+клик по узлу удаляет его");
+
+    h.click(&mut tool, Point::new(30.0, 0.0), alt);
+    h.click(&mut tool, Point::new(30.0, 0.0), NONE);
     h.send(&mut tool, InputEvent::Key(ToolKey::Delete));
-    let Geometry::Bezier(path) = h.geometry(a) else { panic!() };
-    assert_eq!(path.nodes.len(), 2);
+    assert_eq!(nodes(&h).len(), 2, "Delete удаляет выбранный узел");
 }
 
 #[test]

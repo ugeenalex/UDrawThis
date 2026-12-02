@@ -94,8 +94,8 @@ const PAIRS: &[(&str, &str)] = &[
         "Click to select, Shift to add/remove, drag to move or marquee-select. Box handles resize (Shift keeps proportions, Alt from center), outside a corner rotates (Shift snaps to 15°). Delete removes.",
     ),
     (
-        "Тяните узлы и ручки (Alt — излом). Alt+клик — угол/гладкий, Shift+клик — ещё узел, Ctrl+клик по контуру — новый узел, Delete — удалить, C — разрезать в узле, Ctrl+J — соединить два узла.",
-        "Drag nodes and handles (Alt breaks). Alt+click toggles corner/smooth, Shift+click adds a node to the selection, Ctrl+click on the path inserts a node, Delete removes, C splits at the node, Ctrl+J joins two nodes.",
+        "Тяните узлы и ручки (Alt — излом). Alt+клик по контуру — новый узел, Alt+клик по узлу — удалить его, Ctrl+клик — угол/гладкий, Shift+клик — ещё узел, Delete — удалить выбранные, C — разрезать в узле, Ctrl+J — соединить два узла.",
+        "Drag nodes and handles (Alt breaks). Alt+click on the path inserts a node, Alt+click on a node removes it, Ctrl+click toggles corner/smooth, Shift+click adds a node to the selection, Delete removes the selected, C splits at the node, Ctrl+J joins two nodes.",
     ),
     (
         "Ведите с зажатой кнопкой. Сглаживание — в панели «Свойства». Alt над контуром — добавить точку, над узлом — удалить.",

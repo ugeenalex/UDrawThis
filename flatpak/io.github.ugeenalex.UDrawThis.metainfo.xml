@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.8.1" date="2026-12-02">
+      <description>
+        <p>Fixed layer renaming that never finished and kept the keyboard focus, which blocked every other text field. The Node tool now adds a point with Alt+click on a path and removes a node with Alt+click on it (Ctrl+click toggles corner/smooth). A plus or minus badge next to the cursor shows which action Alt will perform.</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-01">
       <description>
         <p>Document tabs with copy and paste of shapes between them. On-canvas gradient editing with the Gradient tool (G) and an Illustrator-like gradient panel with a stop ramp, angle dial and axis length. Alt over a path adds a point and Alt over a node removes it with any drawing tool. Copy and paste properties (fill and stroke). Rulers, guides and snapping.</p>

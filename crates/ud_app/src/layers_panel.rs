@@ -48,10 +48,18 @@ struct Row {
     folder: bool,
 }
 
+/// Переименование слоя прямо в строке списка.
+struct Rename {
+    id: NodeId,
+    text: String,
+    /// Фокус уже запрошен: дальше поле живёт, пока его не покинут.
+    focused: bool,
+}
+
 /// Состояние панели слоёв между кадрами.
 #[derive(Default)]
 pub struct LayersPanel {
-    renaming: Option<(NodeId, String)>,
+    renaming: Option<Rename>,
     pub(crate) canvas_edit: Option<(u32, u32)>,
     collapsed: HashSet<NodeId>,
     dragging: Option<NodeId>,
@@ -210,11 +218,17 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             let text_rect =
                 Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(lock_rect.left() - 4.0, rect.bottom()));
             match &mut panel.renaming {
-                Some((rid, text)) if *rid == id => {
-                    let edit = ui.put(text_rect.shrink2(Vec2::new(0.0, 4.0)), egui::TextEdit::singleline(text));
-                    edit.request_focus();
-                    if edit.lost_focus() {
-                        let name = text.trim().to_owned();
+                Some(rename) if rename.id == id => {
+                    let edit =
+                        ui.put(text_rect.shrink2(Vec2::new(0.0, 4.0)), egui::TextEdit::singleline(&mut rename.text));
+                    // Фокус запрашивается один раз. Запрос в каждом кадре не давал полю
+                    // отпустить фокус ни по Enter, ни по щелчку мимо, и все остальные
+                    // текстовые поля программы переставали принимать ввод.
+                    if !rename.focused {
+                        edit.request_focus();
+                        rename.focused = true;
+                    } else if edit.lost_focus() || !edit.has_focus() {
+                        let name = rename.text.trim().to_owned();
                         if !name.is_empty() && name != props.name && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             commands.push(set_props(id, &props, |p| p.name = name));
                         }
@@ -263,10 +277,14 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 activate = Some(id);
             }
             if response.double_clicked() {
-                panel.renaming = Some((id, props.name.clone()));
+                panel.renaming = Some(Rename { id, text: props.name.clone(), focused: false });
             }
         }
     });
+    // Слой удалили или спрятали в свёрнутую папку — поля больше нет, переименование закончено.
+    if panel.renaming.as_ref().is_some_and(|r| !rows.iter().any(|row| row.id == r.id)) {
+        panel.renaming = None;
+    }
 
     if let Some(moved) = panel.dragging {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
