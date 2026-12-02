@@ -4,7 +4,9 @@
 //! «Новая папка», «Удалить». Слои и папки перетаскиваются: между строками —
 //! порядок, на папку — внутрь неё. Ctrl+щелчок добавляет слой к выделению
 //! или убирает его, Shift+щелчок выделяет диапазон; удаление, перетаскивание,
-//! наложение и непрозрачность действуют на все выделенные слои.
+//! наложение и непрозрачность действуют на все выделенные слои. Выделение
+//! связано с холстом: выбор слоёв выделяет их фигуры, а выделение фигур на
+//! холсте отмечает слои, в которых они лежат.
 
 use crate::app::UDrawApp;
 use crate::i18n::tr;
@@ -89,6 +91,8 @@ pub struct LayersPanel {
     selected: Vec<NodeId>,
     /// Опора диапазона для Shift+щелчка.
     anchor: Option<NodeId>,
+    /// Выделение на холсте, с которым панель уже согласована.
+    seen_selection: Vec<NodeId>,
     pub(crate) canvas_edit: Option<(u32, u32)>,
     collapsed: HashSet<NodeId>,
     dragging: Option<NodeId>,
@@ -163,6 +167,26 @@ fn outermost(doc: &Document, order: &[NodeId], selected: &[NodeId]) -> Vec<NodeI
         .collect()
 }
 
+/// Слои, в которых лежат фигуры, в порядке фигур без повторов.
+fn layers_of_shapes(doc: &Document, shapes: &[NodeId]) -> Vec<NodeId> {
+    let mut layers = Vec::new();
+    for layer in shapes.iter().filter_map(|&id| doc.layer_of(id)) {
+        if !layers.contains(&layer) {
+            layers.push(layer);
+        }
+    }
+    layers
+}
+
+/// Доступные для правки фигуры выделенных слоёв и папок (`order` — все строки сверху вниз).
+fn shapes_of_layers(doc: &Document, order: &[NodeId], layers: &[NodeId]) -> Vec<NodeId> {
+    outermost(doc, order, layers)
+        .into_iter()
+        .flat_map(|layer| doc.shapes_in(layer))
+        .filter(|&id| doc.is_editable(id))
+        .collect()
+}
+
 /// Команды переноса нескольких узлов: первый встаёт на место бросания,
 /// остальные — под ним в прежнем порядке.
 fn move_commands(doc: &Document, moved: &[NodeId], target: DropTarget) -> Vec<Box<dyn Command>> {
@@ -231,7 +255,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     // Куда добавят новый слой или папку и кто там уже был: новый узел станет активным.
     let place = insert_place(&app.doc.doc, app.active_layer).0;
     let siblings_before = app.doc.doc.children_of(place).to_vec();
-    app.layers_panel.sync_selection(&app.doc.doc, app.active_layer);
+    sync_with_canvas(app);
 
     // Кнопки внизу панели; вставка картинки открывает диалог, поэтому идёт после панели.
     let picture = egui::Panel::bottom("layers-buttons")
@@ -400,6 +424,8 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
         if mode != ClickMode::Range {
             panel.anchor = Some(id);
         }
+        app.selection = shapes_of_layers(doc, &order, &selected);
+        panel.seen_selection.clone_from(&app.selection);
         panel.selected = selected;
         app.active_layer = Some(active);
     }
@@ -543,10 +569,30 @@ fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Comm
     picture
 }
 
+/// Переносит в панель выделение, сделанное на холсте: отмечены все слои
+/// выделенных фигур. Пустое выделение оставляет отмеченным только активный слой.
+fn sync_with_canvas(app: &mut UDrawApp) {
+    let doc = &app.doc.doc;
+    let panel = &mut app.layers_panel;
+    if app.selection != panel.seen_selection {
+        panel.seen_selection.clone_from(&app.selection);
+        let layers = layers_of_shapes(doc, &app.selection);
+        if let Some(&last) = layers.last() {
+            let active = app.active_layer.filter(|a| layers.contains(a)).unwrap_or(last);
+            app.active_layer = Some(active);
+            panel.anchor = Some(active);
+            panel.selected = layers;
+        } else {
+            panel.selected.clear();
+        }
+    }
+    panel.keep_active_selected(doc, app.active_layer);
+}
+
 impl LayersPanel {
     /// Чистит выделение от удалённых узлов и держит активный слой внутри него:
     /// активный слой меняют и вне панели (выбор фигуры на холсте, новый слой).
-    fn sync_selection(&mut self, doc: &Document, active: Option<NodeId>) {
+    fn keep_active_selected(&mut self, doc: &Document, active: Option<NodeId>) {
         self.selected.retain(|&id| doc.node(id).is_some_and(Node::is_layer));
         match active {
             Some(a) if !self.selected.contains(&a) => {
@@ -686,6 +732,34 @@ mod tests {
         assert_eq!(click_selection(&order, &[a], Some(a), Some(a), a, ClickMode::Toggle), (vec![a], a));
         assert_eq!(click_selection(&order, &[d], Some(d), Some(d), b, ClickMode::Range), (vec![b, c, d], b));
         assert_eq!(click_selection(&order, &[], None, None, b, ClickMode::Range), (vec![b], b));
+    }
+
+    #[test]
+    fn selection_links_layers_and_shapes() {
+        let mut doc = Document::default();
+        let mut history = History::default();
+        let rect = ud_model::Primitive::Rect { rect: ud_model::kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), radius: 0.0 };
+        let shape = || Node::shape("s", ud_model::Geometry::Primitive(rect), ud_model::Style::default());
+        history.execute(&mut doc, Box::new(AddNode::new("", Node::layer("b"), None, None))).unwrap();
+        history.execute(&mut doc, Box::new(AddNode::new("", Node::folder("f"), None, None))).unwrap();
+        let n = doc.layers().len();
+        let [a, b, f] = [3, 2, 1].map(|k| doc.layers()[n - k]);
+        history.execute(&mut doc, Box::new(AddNode::new("", Node::layer("c"), Some(f), None))).unwrap();
+        let c = doc.children_of(Some(f))[0];
+        for layer in [a, a, b, c] {
+            history.execute(&mut doc, Box::new(AddNode::new("", shape(), Some(layer), None))).unwrap();
+        }
+        let [s1, s2] = [doc.shapes_in(a)[0], doc.shapes_in(a)[1]];
+        let (s3, s4) = (doc.shapes_in(b)[0], doc.shapes_in(c)[0]);
+        let order: Vec<NodeId> = rows(&doc, &HashSet::new()).into_iter().map(|r| r.id).collect();
+
+        assert_eq!(layers_of_shapes(&doc, &[s4, s1, s2]), vec![c, a]);
+        assert_eq!(shapes_of_layers(&doc, &order, &[a, b]).len(), 3);
+        // Папка и её слой вместе не дают повторов.
+        assert_eq!(shapes_of_layers(&doc, &order, &[f, c]), vec![s4]);
+        // Фигуры заблокированного слоя не выделяются.
+        doc.set_locked(b, true).unwrap();
+        assert!(!shapes_of_layers(&doc, &order, &[b]).contains(&s3));
     }
 
     #[test]
