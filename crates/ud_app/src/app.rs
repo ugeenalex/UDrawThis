@@ -474,8 +474,8 @@ impl UDrawApp {
             Some(ToolCursor::ResizeNwSe) => (egui::CursorIcon::ResizeNwSe, None),
             Some(ToolCursor::ResizeNeSw) => (egui::CursorIcon::ResizeNeSw, None),
             Some(ToolCursor::Rotate) => (egui::CursorIcon::Default, Some(crate::icons::ROTATE_CW)),
-            Some(ToolCursor::AddNode) => (egui::CursorIcon::Default, Some(crate::icons::PEN_PLUS)),
-            Some(ToolCursor::RemoveNode) => (egui::CursorIcon::Default, Some(crate::icons::PEN_MINUS)),
+            Some(ToolCursor::AddNode) => (egui::CursorIcon::Default, Some(crate::icons::PLUS)),
+            Some(ToolCursor::RemoveNode) => (egui::CursorIcon::Default, Some(crate::icons::MINUS)),
             Some(ToolCursor::GradientHandle) => (egui::CursorIcon::Grab, None),
             None => (kind.cursor(), kind.badge()),
         };

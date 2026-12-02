@@ -1,7 +1,10 @@
-use crate::hit::{distance_sq_to_path, shape_at};
+use crate::hit::shape_at;
 use crate::path_edit::{self, PathEditError};
+use crate::quick_nodes::{self, QuickAction, QuickHit};
 use crate::select::HIT_TOLERANCE_PX;
-use crate::{InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolKey, ToolOutput, next_group};
+use crate::{
+    InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolCursor, ToolKey, ToolOutput, next_group,
+};
 use kurbo::{BezPath, Point, Vec2};
 use ud_model::command::SetGeometry;
 use ud_model::{BezierNode, BezierPath, Geometry, GroupKey, NodeId, NodeType};
@@ -38,6 +41,8 @@ pub struct NodeTool {
     /// Выбранные узлы; последний — основной (у него видны ручки).
     selected: Vec<usize>,
     drag: Option<Drag>,
+    /// Что сделает щелчок с Alt под курсором: для значка «+» / «−».
+    hover: Option<QuickAction>,
 }
 
 impl NodeTool {
@@ -89,32 +94,34 @@ impl NodeTool {
 
     fn on_down(&mut self, p: &PointerEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
         let radius = ctx.screen_px(GRAB_RADIUS_PX);
-        if let Some((id, geometry)) = self.target(ctx) {
-            if let Some(grab) = self.grab_at(&geometry, p.pos, radius) {
-                if let Grab::Node(i) = grab {
-                    // Shift добавляет узел к выбранным (для соединения двух узлов).
-                    if !p.mods.shift {
-                        self.selected.clear();
-                    }
-                    self.selected.retain(|&k| k != i);
-                    self.selected.push(i);
+        let target = self.target(ctx);
+        let grab = target.as_ref().and_then(|(_, geometry)| self.grab_at(geometry, p.pos, radius));
+        // Alt над контуром добавляет точку, над узлом удаляет; ручка с Alt тянется с изломом.
+        if p.mods.alt
+            && !matches!(grab, Some(Grab::HandleIn(_) | Grab::HandleOut(_)))
+            && let Some(hit) = quick_nodes::probe(ctx, p.pos)
+        {
+            return self.quick_edit(hit, ctx, p.pos);
+        }
+        if let (Some((id, geometry)), Some(grab)) = (target, grab) {
+            if let Grab::Node(i) = grab {
+                // Shift добавляет узел к выбранным (для соединения двух узлов).
+                if !p.mods.shift {
+                    self.selected.clear();
                 }
-                self.target = Some(id);
-                self.drag = Some(Drag {
-                    grab,
-                    start: p.pos,
-                    origin: geometry,
-                    group: next_group(),
-                    moved: false,
-                    toggle_on_click: p.mods.alt && matches!(grab, Grab::Node(_)),
-                });
-                return ToolOutput::default();
+                self.selected.retain(|&k| k != i);
+                self.selected.push(i);
             }
-            if p.mods.ctrl && on_outline(&geometry, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) {
-                let (geometry, index) = path_edit::insert_node(geometry, p.pos);
-                self.selected = vec![index];
-                return ToolOutput::command(SetGeometry::new(id, geometry));
-            }
+            self.target = Some(id);
+            self.drag = Some(Drag {
+                grab,
+                start: p.pos,
+                origin: geometry,
+                group: next_group(),
+                moved: false,
+                toggle_on_click: p.mods.ctrl && matches!(grab, Grab::Node(_)),
+            });
+            return ToolOutput::default();
         }
         self.selected.clear();
         match shape_at(ctx.doc, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) {
@@ -127,6 +134,29 @@ impl NodeTool {
                 ToolOutput::select(Vec::new())
             }
         }
+    }
+
+    /// Точка добавлена или удалена щелчком с Alt; правленая фигура становится редактируемой.
+    fn quick_edit(&mut self, hit: QuickHit, ctx: &ToolCtx<'_>, pos: Point) -> ToolOutput {
+        let id = hit.id;
+        match hit.edit(pos) {
+            Ok((geometry, added)) => {
+                self.target = Some(id);
+                self.selected = added.into_iter().collect();
+                self.hover = None;
+                let mut out = ToolOutput::command(SetGeometry::new(id, geometry));
+                if !ctx.selection.contains(&id) {
+                    out.select = Some(vec![id]);
+                }
+                out
+            }
+            Err(err) => ToolOutput::status(err.message()),
+        }
+    }
+
+    /// Значок у курсора обновляется при движении и при нажатии или отпускании Alt.
+    fn update_hover(&mut self, p: &PointerEvent, ctx: &ToolCtx<'_>) {
+        self.hover = p.mods.alt.then(|| quick_nodes::probe(ctx, p.pos)).flatten().map(|hit| hit.action);
     }
 
     fn on_drag(&mut self, p: &PointerEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
@@ -202,10 +232,6 @@ impl NodeTool {
     }
 }
 
-fn on_outline(geometry: &Geometry, pos: Point, tol: f64) -> bool {
-    distance_sq_to_path(&geometry.to_bezpath(), pos) <= tol * tol
-}
-
 /// Новая геометрия после сдвига захваченного элемента на `delta`.
 fn moved(geometry: Geometry, grab: Grab, delta: Vec2, alt: bool) -> Geometry {
     match geometry {
@@ -274,15 +300,21 @@ impl Tool for NodeTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Тяните узлы и ручки (Alt — излом). Alt+клик — угол/гладкий, Shift+клик — ещё узел, Ctrl+клик по контуру — новый узел, Delete — удалить, C — разрезать в узле, Ctrl+J — соединить два узла."
+        "Тяните узлы и ручки (Alt — излом). Alt+клик по контуру — новый узел, Alt+клик по узлу — удалить его, Ctrl+клик — угол/гладкий, Shift+клик — ещё узел, Delete — удалить выбранные, C — разрезать в узле, Ctrl+J — соединить два узла."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
         match ev {
             InputEvent::Down(p) => self.on_down(p, ctx),
             InputEvent::Move { ev: p, pressed: true } => self.on_drag(p, ctx),
-            InputEvent::Move { .. } => ToolOutput::default(),
-            InputEvent::Up(_) => self.on_up(),
+            InputEvent::Move { ev: p, pressed: false } => {
+                self.update_hover(p, ctx);
+                ToolOutput::default()
+            }
+            InputEvent::Up(p) => {
+                self.update_hover(p, ctx);
+                self.on_up()
+            }
             InputEvent::Key(ToolKey::Delete | ToolKey::Backspace) => self.delete_selected(ctx),
             InputEvent::Key(ToolKey::Split) => self.split_selected(ctx),
             InputEvent::Key(ToolKey::Join) => self.join_selected(ctx),
@@ -346,6 +378,7 @@ impl Tool for NodeTool {
 
     fn cancel(&mut self) {
         self.drag = None;
+        self.hover = None;
         self.selected.clear();
         self.target = None;
     }
@@ -356,5 +389,9 @@ impl Tool for NodeTool {
 
     fn wants_keys(&self) -> bool {
         true
+    }
+
+    fn cursor(&self) -> Option<ToolCursor> {
+        self.hover.filter(|_| self.drag.is_none()).map(QuickAction::cursor)
     }
 }

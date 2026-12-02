@@ -6,7 +6,7 @@
 //! передаются инструменту без изменений.
 
 use crate::hit::{distance_sq_to_path, shapes_top_down};
-use crate::path_edit::{self, node_points};
+use crate::path_edit::{self, PathEditError, node_points};
 use crate::select::HIT_TOLERANCE_PX;
 use crate::{InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolCursor, ToolOutput};
 use kurbo::Point;
@@ -18,17 +18,40 @@ const NODE_RADIUS_PX: f64 = 6.0;
 
 /// Что сделает щелчок с Alt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum QuickAction {
+pub(crate) enum QuickAction {
     Add,
     Remove(usize),
 }
 
 /// Контур под курсором и действие над ним.
 #[derive(Clone, Debug)]
-struct QuickHit {
-    id: NodeId,
-    geometry: Geometry,
-    action: QuickAction,
+pub(crate) struct QuickHit {
+    pub(crate) id: NodeId,
+    pub(crate) geometry: Geometry,
+    pub(crate) action: QuickAction,
+}
+
+impl QuickHit {
+    /// Новая геометрия и индекс добавленной точки (у удаления — `None`).
+    pub(crate) fn edit(self, pos: Point) -> Result<(Geometry, Option<usize>), PathEditError> {
+        match self.action {
+            QuickAction::Add => {
+                let (geometry, index) = path_edit::insert_node(self.geometry, pos);
+                Ok((geometry, Some(index)))
+            }
+            QuickAction::Remove(i) => path_edit::remove_nodes(&self.geometry, &[i]).map(|g| (g, None)),
+        }
+    }
+}
+
+impl QuickAction {
+    /// Значок у курсора: «+» над контуром, «−» над узлом.
+    pub(crate) const fn cursor(self) -> ToolCursor {
+        match self {
+            Self::Add => ToolCursor::AddNode,
+            Self::Remove(_) => ToolCursor::RemoveNode,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -51,25 +74,23 @@ impl<T: Tool> QuickNodes<T> {
     }
 
     fn apply(&mut self, hit: QuickHit, ctx: &ToolCtx<'_>, pos: Point) -> ToolOutput {
-        let result = match hit.action {
-            QuickAction::Add => Ok(path_edit::insert_node(hit.geometry, pos).0),
-            QuickAction::Remove(i) => path_edit::remove_nodes(&hit.geometry, &[i]),
-        };
-        let mut out = match result {
-            Ok(geometry) => ToolOutput::command(SetGeometry::new(hit.id, geometry)),
+        let id = hit.id;
+        let mut out = match hit.edit(pos) {
+            Ok((geometry, _)) => ToolOutput::command(SetGeometry::new(id, geometry)),
             Err(err) => ToolOutput::status(err.message()),
         };
         // Правленая фигура выделяется, чтобы были видны её узлы.
-        if !ctx.selection.contains(&hit.id) {
-            out.select = Some(vec![hit.id]);
+        if !ctx.selection.contains(&id) {
+            out.select = Some(vec![id]);
         }
-        self.hover = probe(ctx, pos);
+        // Документ ещё старый: значок пересчитается при отпускании.
+        self.hover = None;
         out
     }
 }
 
 /// Контур под курсором: сначала выделенные фигуры, затем любые сверху вниз.
-fn probe(ctx: &ToolCtx<'_>, pos: Point) -> Option<QuickHit> {
+pub(crate) fn probe(ctx: &ToolCtx<'_>, pos: Point) -> Option<QuickHit> {
     let doc = ctx.doc;
     let node_radius = ctx.screen_px(NODE_RADIUS_PX);
     let line_tol = ctx.screen_px(HIT_TOLERANCE_PX);
@@ -109,8 +130,10 @@ impl<T: Tool> Tool for QuickNodes<T> {
                 }
             }
             InputEvent::Move { pressed: true, .. } if self.swallow => return ToolOutput::default(),
-            InputEvent::Up(_) if self.swallow => {
+            InputEvent::Up(p) if self.swallow => {
                 self.swallow = false;
+                // Документ уже правлен: значок у курсора показывает следующее действие.
+                self.hover = if self.armed(p) { probe(ctx, p.pos) } else { None };
                 return ToolOutput::default();
             }
             _ => {}
@@ -150,11 +173,7 @@ impl<T: Tool> Tool for QuickNodes<T> {
     }
 
     fn cursor(&self) -> Option<ToolCursor> {
-        match self.hover.as_ref().map(|h| h.action) {
-            Some(QuickAction::Add) => Some(ToolCursor::AddNode),
-            Some(QuickAction::Remove(_)) => Some(ToolCursor::RemoveNode),
-            None => self.inner.cursor(),
-        }
+        self.hover.as_ref().map_or_else(|| self.inner.cursor(), |h| Some(h.action.cursor()))
     }
 
     fn wants_keys(&self) -> bool {
