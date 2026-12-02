@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.8.5" date="2026-12-02">
+      <description>
+        <p>New color picker: saturation and brightness square, hue and opacity sliders, an eyedropper that picks a color from the canvas, and the value as HEX (default), RGB or HSB with an opacity percentage. The HEX field accepts typed or pasted #RRGGBB, #RRGGBBAA, #RGB and rgb()/rgba() values, with Copy and Paste buttons. Document colors and swatches sit below, and + adds the color to the swatches. Changes apply at once. Gradient stops use the same picker. The system clipboard now works for copying and pasting text.</p>
+      </description>
+    </release>
     <release version="0.8.4" date="2026-12-02">
       <description>
         <p>Fixed Undo (Ctrl+Z) that stopped working while a flat shape such as a straight horizontal or vertical line was selected: the Size field silently rounded its zero height up and added an empty Scale step to the history on every frame. Number fields in the Properties and Layers panels now change the document only when edited.</p>

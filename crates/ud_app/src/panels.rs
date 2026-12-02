@@ -223,7 +223,7 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
             let frame = if app.color.target == target { p.accent } else { p.button_stroke };
             ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, frame), egui::StrokeKind::Outside);
             if response.on_hover_text(tr("Выбрать цвет…")).clicked() {
-                color::open_picker(app, target);
+                crate::picker::open(app, target);
             }
             let mut on = edit.color(target).is_some();
             if ui.checkbox(&mut on, "").on_hover_text(tr("Включить или выключить")).changed() {

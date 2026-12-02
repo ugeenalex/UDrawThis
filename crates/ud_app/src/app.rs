@@ -364,7 +364,7 @@ impl UDrawApp {
         let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
         // egui отдаёт Ctrl+C/X/V событиями буфера обмена, а не нажатиями клавиш.
         let (copy, cut, paste) = ctx.input_mut(|i| {
-            let mut found = (false, false, false);
+            let mut found: (bool, bool, Option<String>) = (false, false, None);
             i.events.retain(|e| match e {
                 egui::Event::Copy => {
                     found.0 = true;
@@ -374,8 +374,8 @@ impl UDrawApp {
                     found.1 = true;
                     false
                 }
-                egui::Event::Paste(_) => {
-                    found.2 = true;
+                egui::Event::Paste(text) => {
+                    found.2 = Some(text.clone());
                     false
                 }
                 _ => true,
@@ -388,7 +388,10 @@ impl UDrawApp {
         if cut {
             self.cut();
         }
-        if paste {
+        // Пока открыто окно цвета, цвет из буфера (#hex, rgb()) уходит в него.
+        if let Some(text) = paste
+            && !crate::picker::paste(self, &text)
+        {
             self.paste();
         }
         if pressed(cmd(Key::D)) {
@@ -449,7 +452,19 @@ impl UDrawApp {
             self.doc.mark_meta_dirty();
         }
         let rect = response.rect;
-        self.dispatch_to_tool(&events);
+        let eyedropper = crate::picker::eyedropper_active(self);
+        if eyedropper {
+            // Пипетка забирает щелчок у инструмента; точка — без привязки к направляющим.
+            let down = events.iter().find_map(|e| match e {
+                InputEvent::Down(ev) => Some(ev.pos),
+                _ => None,
+            });
+            if let Some(pos) = down {
+                crate::picker::pick_from_canvas(self, self.canvas.cursor_doc.unwrap_or(pos));
+            }
+        } else {
+            self.dispatch_to_tool(&events);
+        }
         // Правая кнопка по невыделенной фигуре сначала выделяет её, как в Illustrator.
         if response.secondary_clicked()
             && let Some(pos) = self.canvas.cursor_doc
@@ -479,6 +494,8 @@ impl UDrawApp {
             Some(ToolCursor::GradientHandle) => (egui::CursorIcon::Grab, None),
             None => (kind.cursor(), kind.badge()),
         };
+        let (cursor, badge) =
+            if eyedropper { (egui::CursorIcon::Crosshair, Some(crate::icons::EYEDROPPER)) } else { (cursor, badge) };
         self.canvas.paint_tool_cursor(ui, rect, cursor, badge);
     }
 }
@@ -549,7 +566,7 @@ impl eframe::App for UDrawApp {
             .show(ui, |ui| crate::tabs::tab_bar(self, ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_ui(ui, render_state.as_ref()));
 
-        crate::color::picker_window(self, &ctx);
+        crate::picker::window(self, &ctx);
         self.about.ui(&ctx);
         self.show_pending_dialog(&ctx);
         self.seal_ui_edit(&ctx);

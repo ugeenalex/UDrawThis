@@ -41,3 +41,5 @@ pub const SUBTRACT: ImageSource<'static> = include_image!("../../../assets/icons
 pub const INTERSECT: ImageSource<'static> = include_image!("../../../assets/icons/layers-intersect.svg");
 pub const EXCLUDE: ImageSource<'static> = include_image!("../../../assets/icons/layers-difference.svg");
 pub const MINUS: ImageSource<'static> = include_image!("../../../assets/icons/minus.svg");
+pub const EYEDROPPER: ImageSource<'static> = include_image!("../../../assets/icons/color-picker.svg");
+pub const PASTE: ImageSource<'static> = include_image!("../../../assets/icons/clipboard.svg");
