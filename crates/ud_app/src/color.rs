@@ -1,14 +1,16 @@
 //! Цвет как в Photoshop и Illustrator: квадраты заливки и обводки внизу панели
-//! инструментов, диалог выбора цвета (HSB/RGB/hex) и образцы.
+//! инструментов, образцы и цвета документа. Окно выбора цвета — в [`crate::picker`].
 
 use crate::app::UDrawApp;
 use crate::appearance::{self, ColorTarget};
 use crate::i18n::tr;
 use crate::icons;
+use crate::picker::{ColorModel, ColorPicker, Library};
 use crate::swatches::Swatches;
 use crate::theme;
 use crate::widgets;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use ud_model::{Document, Paint, Rgba};
 
 /// Состояние цвета в интерфейсе.
 #[derive(Debug)]
@@ -17,11 +19,21 @@ pub struct ColorUi {
     pub target: ColorTarget,
     pub picker: Option<ColorPicker>,
     pub swatches: Swatches,
+    /// Модель значения в окне цвета (HEX по умолчанию).
+    pub model: ColorModel,
+    /// Что показано под полями окна: цвета документа или образцы.
+    pub library: Library,
 }
 
 impl Default for ColorUi {
     fn default() -> Self {
-        Self { target: ColorTarget::Fill, picker: None, swatches: Swatches::load() }
+        Self {
+            target: ColorTarget::Fill,
+            picker: None,
+            swatches: Swatches::load(),
+            model: ColorModel::default(),
+            library: Library::default(),
+        }
     }
 }
 
@@ -72,221 +84,21 @@ impl Hsb {
     }
 }
 
-fn color32([r, g, b, a]: [f32; 4]) -> Color32 {
+pub(crate) fn color32([r, g, b, a]: [f32; 4]) -> Color32 {
     let [r, g, b, a] = ud_model::Rgba::new(r, g, b, a).to_rgba8();
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
-fn from_rgba8([r, g, b, a]: [u8; 4]) -> [f32; 4] {
+pub(crate) fn from_rgba8([r, g, b, a]: [u8; 4]) -> [f32; 4] {
     let c = ud_model::Rgba::from_rgba8([r, g, b, a]);
     [c.r, c.g, c.b, c.a]
 }
 
-fn to_rgba8([r, g, b, a]: [f32; 4]) -> [u8; 4] {
+pub(crate) fn to_rgba8([r, g, b, a]: [f32; 4]) -> [u8; 4] {
     ud_model::Rgba::new(r, g, b, a).to_rgba8()
 }
 
-fn hex([r, g, b, _]: [u8; 4]) -> String {
-    format!("{r:02X}{g:02X}{b:02X}")
-}
-
-fn parse_hex(text: &str) -> Option<[u8; 3]> {
-    let t = text.trim().trim_start_matches('#');
-    let v = u32::from_str_radix(t, 16).ok().filter(|_| t.len() == 6)?;
-    let [_, r, g, b] = v.to_be_bytes();
-    Some([r, g, b])
-}
-
-/// Диалог выбора цвета для заливки или обводки.
-#[derive(Clone, Debug)]
-pub struct ColorPicker {
-    target: ColorTarget,
-    /// Цвет на момент открытия («текущий»).
-    current: Option<[f32; 4]>,
-    hsb: Hsb,
-    alpha: f32,
-    hex: String,
-}
-
-/// Чем закончился кадр диалога.
-enum PickerAction {
-    None,
-    Apply(Option<[f32; 4]>),
-    Close,
-    AddSwatch([f32; 4]),
-}
-
-impl ColorPicker {
-    #[must_use]
-    pub fn new(target: ColorTarget, current: Option<[f32; 4]>, fallback: [f32; 4]) -> Self {
-        let [r, g, b, a] = current.unwrap_or(fallback);
-        let mut picker = Self { target, current, hsb: Hsb::from_rgb([r, g, b]), alpha: a, hex: String::new() };
-        picker.sync_hex();
-        picker
-    }
-
-    fn rgba(&self) -> [f32; 4] {
-        let [r, g, b] = self.hsb.to_rgb();
-        [r, g, b, self.alpha]
-    }
-
-    fn sync_hex(&mut self) {
-        self.hex = hex(to_rgba8(self.rgba()));
-    }
-
-    fn set_rgb8(&mut self, [r, g, b]: [u8; 3]) {
-        let [r, g, b, _] = from_rgba8([r, g, b, 255]);
-        let hsb = Hsb::from_rgb([r, g, b]);
-        // У серого тон не определён — оставляем прежний, чтобы ползунок не прыгал.
-        self.hsb = if hsb.s <= f32::EPSILON || hsb.b <= f32::EPSILON { Hsb { h: self.hsb.h, ..hsb } } else { hsb };
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui) -> PickerAction {
-        let mut action = PickerAction::None;
-        let before = (self.hsb, self.alpha);
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                self.sv_square(ui);
-                ui.add_space(6.0);
-                self.alpha_strip(ui);
-            });
-            self.hue_strip(ui);
-            ui.add_space(8.0);
-            ui.vertical(|ui| {
-                self.previews(ui);
-                ui.add_space(6.0);
-                self.fields(ui);
-            });
-            ui.add_space(8.0);
-            ui.vertical(|ui| {
-                ui.set_width(150.0);
-                let full = |ui: &mut egui::Ui, text: &str| ui.add_sized([150.0, 28.0], egui::Button::new(tr(text)));
-                if full(ui, "OK").clicked() {
-                    action = PickerAction::Apply(Some(self.rgba()));
-                }
-                if full(ui, "Отмена").clicked() {
-                    action = PickerAction::Close;
-                }
-                if full(ui, "В образцы").clicked() {
-                    action = PickerAction::AddSwatch(self.rgba());
-                }
-                if full(ui, "Без цвета").on_hover_text(tr("Выключить заливку или обводку")).clicked()
-                {
-                    action = PickerAction::Apply(None);
-                }
-            });
-        });
-        if (self.hsb, self.alpha) != before {
-            self.sync_hex();
-        }
-        action
-    }
-
-    /// Квадрат насыщенности (по горизонтали) и яркости (по вертикали).
-    fn sv_square(&mut self, ui: &mut egui::Ui) {
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(220.0), Sense::click_and_drag());
-        let hue = self.hsb.h;
-        paint_grid(ui.painter(), rect, 16, 16, |u, v| color32_rgb(Hsb { h: hue, s: u, b: 1.0 - v }.to_rgb()));
-        if let Some(pos) = response.interact_pointer_pos() {
-            let t = (pos - rect.min) / rect.size();
-            self.hsb.s = t.x.clamp(0.0, 1.0);
-            self.hsb.b = 1.0 - t.y.clamp(0.0, 1.0);
-        }
-        let marker = rect.min + Vec2::new(self.hsb.s, 1.0 - self.hsb.b) * rect.size();
-        let ring = if self.hsb.b > 0.5 && self.hsb.s < 0.5 { Color32::BLACK } else { Color32::WHITE };
-        ui.painter().circle_stroke(marker, 6.0, Stroke::new(1.5, ring));
-    }
-
-    /// Полоса тона справа от квадрата.
-    fn hue_strip(&mut self, ui: &mut egui::Ui) {
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(18.0, 220.0), Sense::click_and_drag());
-        paint_grid(ui.painter(), rect, 1, 36, |_, v| color32_rgb(Hsb { h: 360.0 * v, s: 1.0, b: 1.0 }.to_rgb()));
-        if let Some(pos) = response.interact_pointer_pos() {
-            self.hsb.h = (360.0 * (pos.y - rect.top()) / rect.height()).clamp(0.0, 359.99);
-        }
-        let y = rect.top() + rect.height() * self.hsb.h / 360.0;
-        let p = theme::palette(ui.ctx());
-        ui.painter().rect_stroke(
-            Rect::from_min_max(Pos2::new(rect.left() - 2.0, y - 2.0), Pos2::new(rect.right() + 2.0, y + 2.0)),
-            1.0,
-            Stroke::new(1.5, p.text),
-            egui::StrokeKind::Middle,
-        );
-    }
-
-    /// Полоса прозрачности под квадратом.
-    fn alpha_strip(&mut self, ui: &mut egui::Ui) {
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(220.0, 14.0), Sense::click_and_drag());
-        paint_checker(ui.painter(), rect);
-        let [r, g, b] = self.hsb.to_rgb();
-        paint_grid(ui.painter(), rect, 16, 1, |u, _| color32([r, g, b, u]));
-        if let Some(pos) = response.interact_pointer_pos() {
-            self.alpha = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        }
-        let x = rect.left() + rect.width() * self.alpha;
-        let p = theme::palette(ui.ctx());
-        ui.painter().rect_stroke(
-            Rect::from_min_max(Pos2::new(x - 2.0, rect.top() - 2.0), Pos2::new(x + 2.0, rect.bottom() + 2.0)),
-            1.0,
-            Stroke::new(1.5, p.text),
-            egui::StrokeKind::Middle,
-        );
-        response.on_hover_text(tr("Непрозрачность"));
-    }
-
-    /// «Новый» сверху, «текущий» снизу, как в Photoshop.
-    fn previews(&self, ui: &mut egui::Ui) {
-        let p = theme::palette(ui.ctx());
-        let weak = |ui: &mut egui::Ui, text: &str| ui.label(egui::RichText::new(tr(text)).color(p.text_weak));
-        weak(ui, "новый");
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(96.0, 72.0), Sense::hover());
-        let (top, bottom) = rect.split_top_bottom_at_fraction(0.5);
-        paint_swatch(ui.painter(), top, Some(self.rgba()), 0.0);
-        paint_swatch(ui.painter(), bottom, self.current, 0.0);
-        ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, p.separator), egui::StrokeKind::Outside);
-        weak(ui, "текущий");
-    }
-
-    fn fields(&mut self, ui: &mut egui::Ui) {
-        /// Поле канала HSB/альфы: значение хранится в долях, показывается в `k` раз больше.
-        fn scaled(ui: &mut egui::Ui, v: &mut f32, max: f32, prefix: &str, suffix: &str, k: f32) {
-            let mut shown = *v * k;
-            let field = egui::DragValue::new(&mut shown).range(0.0..=max * k).prefix(prefix).suffix(suffix);
-            if ui.add(field.max_decimals(0)).changed() {
-                *v = shown / k;
-            }
-        }
-        let mut rgb = to_rgba8(self.rgba());
-        let mut rgb_changed = false;
-        egui::Grid::new("picker-fields").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-            scaled(ui, &mut self.hsb.h, 359.0, "H ", " °", 1.0);
-            rgb_changed |= ui.add(egui::DragValue::new(&mut rgb[0]).prefix("R ")).changed();
-            ui.end_row();
-            scaled(ui, &mut self.hsb.s, 1.0, "S ", " %", 100.0);
-            rgb_changed |= ui.add(egui::DragValue::new(&mut rgb[1]).prefix("G ")).changed();
-            ui.end_row();
-            scaled(ui, &mut self.hsb.b, 1.0, "B ", " %", 100.0);
-            rgb_changed |= ui.add(egui::DragValue::new(&mut rgb[2]).prefix("B ")).changed();
-            ui.end_row();
-            scaled(ui, &mut self.alpha, 1.0, "A ", " %", 100.0);
-            let hex_field = egui::TextEdit::singleline(&mut self.hex)
-                .desired_width(72.0)
-                .prefix("#")
-                .font(egui::TextStyle::Monospace);
-            if ui.add(hex_field).changed()
-                && let Some(rgb8) = parse_hex(&self.hex)
-            {
-                self.set_rgb8(rgb8);
-            }
-            ui.end_row();
-        });
-        if rgb_changed {
-            self.set_rgb8([rgb[0], rgb[1], rgb[2]]);
-        }
-    }
-}
-
-fn color32_rgb([r, g, b]: [f32; 3]) -> Color32 {
+pub(crate) fn color32_rgb([r, g, b]: [f32; 3]) -> Color32 {
     color32([r, g, b, 1.0])
 }
 
@@ -346,45 +158,51 @@ pub fn paint_swatch(painter: &egui::Painter, rect: Rect, color: Option<[f32; 4]>
     }
 }
 
-/// Открывает диалог для заливки или обводки и делает её целью образцов.
-pub fn open_picker(app: &mut UDrawApp, target: ColorTarget) {
-    let shown = appearance::current(app);
-    app.color.target = target;
-    app.color.picker = Some(ColorPicker::new(target, shown.color(target), shown.raw_color(target)));
-}
-
-/// Окно выбора цвета, если открыто.
-pub fn picker_window(app: &mut UDrawApp, ctx: &egui::Context) {
-    let Some(picker) = &mut app.color.picker else { return };
-    let title = format!("{}: {}", tr("Выбор цвета"), tr(picker.target.label()).to_lowercase());
-    let mut open = true;
-    let mut action = PickerAction::None;
-    egui::Window::new(title)
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| action = picker.ui(ui));
-    let target = picker.target;
-    match action {
-        PickerAction::Apply(color) => {
-            app.color.picker = None;
-            appearance::set_target_color(app, target, color);
-        }
-        PickerAction::Close => app.color.picker = None,
-        PickerAction::AddSwatch(color) => add_swatch(app, color),
-        PickerAction::None if !open => app.color.picker = None,
-        PickerAction::None => {}
+/// Добавляет цвет в образцы и сохраняет их.
+pub(crate) fn add_swatch(app: &mut UDrawApp, color: [u8; 4]) {
+    if app.color.swatches.add(color) {
+        save_swatches(app);
     }
 }
 
-fn add_swatch(app: &mut UDrawApp, color: [f32; 4]) {
-    if app.color.swatches.add(to_rgba8(color))
-        && let Err(err) = app.color.swatches.save()
-    {
+/// Удаляет образец `index` и сохраняет образцы.
+pub(crate) fn remove_swatch(app: &mut UDrawApp, index: usize) {
+    if index < app.color.swatches.colors.len() {
+        app.color.swatches.colors.remove(index);
+        save_swatches(app);
+    }
+}
+
+fn save_swatches(app: &mut UDrawApp) {
+    if let Err(err) = app.color.swatches.save() {
         app.error(format!("Не удалось сохранить образцы: {err}"));
     }
+}
+
+/// Сплошные цвета документа (заливки, обводки, точки градиентов) в порядке
+/// отрисовки, без повторов, не больше `max`.
+#[must_use]
+pub(crate) fn document_colors(doc: &Document, max: usize) -> Vec<[u8; 4]> {
+    let mut out: Vec<[u8; 4]> = Vec::new();
+    let mut push = |c: Rgba| {
+        let c = c.to_rgba8();
+        if out.len() < max && !out.contains(&c) {
+            out.push(c);
+        }
+    };
+    for &layer in doc.layers() {
+        doc.visit_shapes(layer, &mut |id, _| {
+            let Some((_, style)) = doc.shape(id) else { return };
+            for paint in [style.fill.as_ref(), style.stroke.as_ref().map(|s| &s.paint)].into_iter().flatten() {
+                match paint {
+                    Paint::Solid(c) => push(*c),
+                    Paint::Gradient(g) => g.stops.iter().for_each(|s| push(s.color)),
+                    Paint::Texture(_) => {}
+                }
+            }
+        });
+    }
+    out
 }
 
 /// Квадраты заливки (слева сверху) и обводки (справа снизу) внизу панели
@@ -452,7 +270,7 @@ pub fn fill_stroke_squares(app: &mut UDrawApp, ui: &mut egui::Ui) {
             _ if over(fill_rect) => ColorTarget::Fill,
             _ => ColorTarget::Stroke,
         };
-        open_picker(app, clicked);
+        crate::picker::open(app, clicked);
     }
 }
 
@@ -511,7 +329,7 @@ pub fn swatches_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 if response.hovered() {
                     ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.5, p.text), egui::StrokeKind::Outside);
                 }
-                let response = response.on_hover_text(format!("#{}", hex(rgba)));
+                let response = response.on_hover_text(crate::color_text::format_hex(rgba));
                 if response.clicked() {
                     chosen = Some(Some(color));
                 }
@@ -526,13 +344,10 @@ pub fn swatches_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         widgets::hint(ui, tr("Клик задаёт цвет выбранной цели, правый клик — удалить"));
     });
     if let Some(color) = add {
-        add_swatch(app, color);
+        add_swatch(app, to_rgba8(color));
     }
     if let Some(i) = removed {
-        app.color.swatches.colors.remove(i);
-        if let Err(err) = app.color.swatches.save() {
-            app.error(format!("Не удалось сохранить образцы: {err}"));
-        }
+        remove_swatch(app, i);
     }
     if let Some(color) = chosen {
         appearance::set_target_color(app, target, color);
@@ -542,6 +357,24 @@ pub fn swatches_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ud_model::command::AddNode;
+    use ud_model::{BezierPath, Geometry, History, Node, Style};
+
+    #[test]
+    fn document_colors_are_unique_and_capped() {
+        let mut doc = Document::default();
+        let mut history = History::default();
+        let layer = doc.layers()[0];
+        let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+        for fill in [red, red, Rgba::new(0.0, 0.0, 1.0, 0.5)] {
+            let style = Style { fill: Some(Paint::Solid(fill)), ..Style::default() };
+            let node = Node::shape("s", Geometry::Bezier(BezierPath::default()), style);
+            history.execute(&mut doc, Box::new(AddNode::new("", node, Some(layer), None))).unwrap();
+        }
+        // Красная заливка, чёрная обводка по умолчанию, полупрозрачная синяя.
+        assert_eq!(document_colors(&doc, 10), vec![[255, 0, 0, 255], [0, 0, 0, 255], [0, 0, 255, 128]]);
+        assert_eq!(document_colors(&doc, 2).len(), 2);
+    }
 
     #[test]
     fn hsb_roundtrip() {
@@ -553,13 +386,5 @@ mod tests {
         }
         let red = Hsb::from_rgb([0.82, 0.227, 0.227]);
         assert!(red.h.abs() < 0.5 && (red.s - 0.72).abs() < 0.01);
-    }
-
-    #[test]
-    fn hex_parsing() {
-        assert_eq!(parse_hex("#D13A3A"), Some([0xD1, 0x3A, 0x3A]));
-        assert_eq!(parse_hex("d13a3a"), Some([0xD1, 0x3A, 0x3A]));
-        assert_eq!(parse_hex("D13A3"), None);
-        assert_eq!(hex([0xD1, 0x3A, 0x3A, 255]), "D13A3A");
     }
 }

@@ -18,6 +18,17 @@ const CHECKER_DARK: Rgba = Rgba::new(0.80, 0.80, 0.80, 1.0);
 /// Клетка шахматки в экранных пикселях.
 const CHECKER_CELL_PX: f64 = 10.0;
 
+/// Цвет документа в точке `pos` (пипетка) при масштабе `zoom`, как его видно на холсте:
+/// со смешением слоёв и фоном документа. `None` — там прозрачно.
+#[must_use]
+pub fn sample(doc: &Document, pos: kurbo::Point, zoom: f64) -> Option<[u8; 3]> {
+    let ops = build_document(doc, SceneOptions::default());
+    // Единственный пиксель накрывает точку своим центром.
+    let transform = Affine::translate((0.5, 0.5)) * Affine::scale(zoom) * Affine::translate(-pos.to_vec2());
+    let pixel = render_to_pixmap(&ops, 1, 1, transform)?.pixel(0, 0)?.demultiply();
+    (pixel.alpha() > 0).then(|| [pixel.red(), pixel.green(), pixel.blue()])
+}
+
 /// Какой бэкенд рисует холст.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackendKind {

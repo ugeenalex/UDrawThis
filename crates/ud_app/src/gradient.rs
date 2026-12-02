@@ -7,6 +7,7 @@ use crate::app::UDrawApp;
 use crate::appearance::ColorTarget;
 use crate::i18n::tr;
 use crate::icons;
+use crate::picker::PickTarget;
 use crate::theme;
 use crate::toolbox::ToolKind;
 use crate::widgets;
@@ -54,10 +55,27 @@ enum Action {
     Set { edit: Edit, gesture: bool },
     /// Включить инструмент «Градиент» для правки на холсте.
     EditOnCanvas,
+    /// Открыть окно цвета для точки.
+    PickColor(usize),
 }
 
 fn first_gradient(app: &UDrawApp, target: ColorTarget) -> Option<Gradient> {
     app.selection.iter().find_map(|&id| target.gradient(app.doc.doc.shape(id)?.1).cloned())
+}
+
+/// Цвет точки `index` градиента цели; `None` — градиента или точки нет.
+pub(crate) fn stop_color(app: &UDrawApp, target: ColorTarget, index: usize) -> Option<[f32; 4]> {
+    let c = first_gradient(app, target)?.stops.get(index)?.color;
+    Some([c.r, c.g, c.b, c.a])
+}
+
+/// Цвет точки из окна цвета: часть жеста, как правка в секции.
+pub(crate) fn set_stop_color(app: &mut UDrawApp, target: ColorTarget, index: usize, [r, g, b, a]: [f32; 4]) {
+    let Some(mut gradient) = first_gradient(app, target) else { return };
+    let Some(stop) = gradient.stops.get_mut(index) else { return };
+    stop.color = Rgba::new(r, g, b, a);
+    app.tools.gradient_mut().set_active_stop(Some(index));
+    apply(app, target, &Action::Set { edit: Edit::Stops(gradient.stops), gesture: true });
 }
 
 pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
@@ -81,6 +99,10 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     };
     let mut body_action = None;
     let on_canvas = app.tools.kind() == ToolKind::Gradient;
+    let picking = match app.color.picker.as_ref().map(|p| p.target) {
+        Some(PickTarget::Stop { target: t, index }) if t == target => Some(index),
+        _ => None,
+    };
     widgets::section(ui, "gradient", tr("Градиент"), buttons, |ui| {
         widgets::prop_row(ui, tr("Применить к"), |ui| {
             for t in [ColorTarget::Fill, ColorTarget::Stroke] {
@@ -88,7 +110,7 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
         });
         match &current {
-            Some(gradient) => body_action = editor(ui, gradient, &mut active, on_canvas),
+            Some(gradient) => body_action = editor(ui, gradient, &mut active, on_canvas, picking),
             None => widgets::hint(ui, tr("Градиент: кнопка справа в заголовке")),
         }
     });
@@ -98,13 +120,20 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     match action.or(body_action) {
         Some(Action::EditOnCanvas) => app.set_tool(ToolKind::Gradient),
+        Some(Action::PickColor(index)) => crate::picker::open_stop(app, app.color.target, index),
         Some(action) => apply(app, app.color.target, &action),
         None => {}
     }
 }
 
 /// Полоса с точками, поля выбранной точки, тип, угол и длина; возвращает правку, если она была.
-fn editor(ui: &mut egui::Ui, gradient: &Gradient, active: &mut Option<usize>, on_canvas: bool) -> Option<Action> {
+fn editor(
+    ui: &mut egui::Ui,
+    gradient: &Gradient,
+    active: &mut Option<usize>,
+    on_canvas: bool,
+    picking: Option<usize>,
+) -> Option<Action> {
     let mut action = ramp(ui, gradient, active);
     let set = |edit, gesture| Some(Action::Set { edit, gesture });
     // Полоса могла добавить или удалить точку: поля ниже правят уже новые точки.
@@ -115,12 +144,16 @@ fn editor(ui: &mut egui::Ui, gradient: &Gradient, active: &mut Option<usize>, on
     let index = active.unwrap_or(0).min(stops.len() - 1);
     let stop = stops[index];
     widgets::prop_row(ui, tr("Цвет"), |ui| {
-        let mut rgba = stop.color.to_rgba8();
-        if ui.color_edit_button_srgba_unmultiplied(&mut rgba).changed() {
-            let mut stops = stops.clone();
-            stops[index].color = Rgba::from_rgba8(rgba);
+        // Цвет точки правится в общем окне цвета: HEX/RGB, вставка, пипетка, образцы.
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(44.0, 22.0), Sense::click());
+        let c = stop.color;
+        crate::color::paint_swatch(ui.painter(), rect, Some([c.r, c.g, c.b, c.a]), 4.0);
+        let p = theme::palette(ui.ctx());
+        let frame = if picking == Some(index) { p.accent } else { p.button_stroke };
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, frame), egui::StrokeKind::Outside);
+        if response.on_hover_text(tr("Выбрать цвет…")).clicked() {
             *active = Some(index);
-            action = set(Edit::Stops(stops), true);
+            action = Some(Action::PickColor(index));
         }
         let mut percent = f64::from(stop.offset) * 100.0;
         let field = widgets::value_field(&mut percent, 0.0..=100.0).suffix(" %").max_decimals(1).speed(0.5);
@@ -375,7 +408,7 @@ fn edited(paint: Option<&Paint>, bounds: ud_model::kurbo::Rect, action: &Action,
             };
             Some(Paint::Gradient(gradient))
         }
-        Action::EditOnCanvas => None,
+        Action::EditOnCanvas | Action::PickColor(_) => None,
     }
 }
 
