@@ -81,6 +81,13 @@ impl Rig {
         self.parts.get(id.idx as usize).filter(|slot| slot.version == id.version).and_then(|slot| slot.value.as_ref())
     }
 
+    pub fn get_mut(&mut self, id: PartId) -> Option<&mut Part> {
+        self.parts
+            .get_mut(id.idx as usize)
+            .filter(|slot| slot.version == id.version)
+            .and_then(|slot| slot.value.as_mut())
+    }
+
     /// Занимает свободный слот (версия +1) или дописывает новый с версией 1.
     pub fn insert(&mut self, part: Part) -> PartId {
         let free = self.parts.iter().enumerate().skip(1).find(|(_, s)| s.value.is_none()).map(|(i, _)| i);

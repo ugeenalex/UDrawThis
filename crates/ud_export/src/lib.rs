@@ -1,5 +1,6 @@
 //! Экспорт документа по слоям: каждый слой верхнего уровня растеризуется
-//! в отдельный PNG размером с холст. Форматы — адаптеры за [`Exporter`].
+//! в отдельный PNG (в папку — размером с холст, в `.ukey` — по границам
+//! рисунка). Форматы — адаптеры за [`Exporter`].
 
 mod png_layers;
 mod raster;
@@ -7,7 +8,7 @@ mod slug;
 pub mod ukey;
 
 pub use png_layers::PngLayersExporter;
-pub use raster::{LayerRaster, rasterize_layer};
+pub use raster::{CroppedSprite, LayerRaster, rasterize_layer};
 pub use ukey::UkeyExporter;
 
 use std::fs;

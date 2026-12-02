@@ -204,6 +204,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("Удалить слой или папку", "Delete layer or folder"),
     ("Непрозрачность", "Opacity"),
     ("Двойной клик — переименовать, перетаскивание — порядок", "Double-click to rename, drag to reorder"),
+    ("Ctrl+щелчок — добавить к выделению, Shift+щелчок — диапазон", "Ctrl+click to add to selection, Shift+click to select a range"),
     ("новая папка", "new folder"),
     ("новый референс", "new reference"),
     ("картинка", "image"),

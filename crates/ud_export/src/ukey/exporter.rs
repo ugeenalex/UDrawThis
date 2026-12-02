@@ -1,6 +1,8 @@
 use crate::slug::slug;
-use crate::{ExportError, ExportReport, Exporter, LayerRaster, rasterize_layer, write_atomic};
+use crate::{CroppedSprite, ExportError, ExportReport, Exporter, rasterize_layer, write_atomic};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use ud_model::{BlendMode, Document, NodeId};
@@ -22,6 +24,26 @@ impl Default for UkeyExporter {
     }
 }
 
+/// Файл компаньона в папке спрайтов. UKeyAnimate стирает незнакомые поля
+/// `.ukey`, поэтому то, что нужно только UDrawThis, хранится отдельно.
+const SIDECAR: &str = "udrawthis.json";
+
+/// Где на холсте лежали спрайты при прошлом экспорте: по сдвигу обрезки
+/// при повторном экспорте поправляются pivot и всё, что в координатах картинки.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Sidecar {
+    /// Ключ слоя → левый верхний угол его PNG на холсте.
+    #[serde(default)]
+    offsets: BTreeMap<u64, [u32; 2]>,
+}
+
+impl Sidecar {
+    /// Файла нет или он испорчен — как экспорт до 0.8.2: спрайты размером с холст, смещение 0.
+    fn load(path: &Path) -> Self {
+        fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+}
+
 /// Слой, подготовленный к записи.
 struct PreparedLayer<'a> {
     id: NodeId,
@@ -29,7 +51,7 @@ struct PreparedLayer<'a> {
     visible: bool,
     opacity: f32,
     sprite: String,
-    raster: LayerRaster,
+    image: CroppedSprite,
 }
 
 impl Exporter for UkeyExporter {
@@ -49,17 +71,22 @@ impl Exporter for UkeyExporter {
             Err(e) => return Err(ExportError::io(path)(e)),
         };
 
+        let abs_sprite_dir = project_dir.join(&sprite_dir);
+        let sidecar_path = abs_sprite_dir.join(SIDECAR);
+        let mut sidecar = Sidecar::load(&sidecar_path);
+
         let layers = prepare_layers(doc, &sprite_dir, &mut report)?;
-        let previous_sprites = merge(&mut project, &layers, &sprite_dir, &mut report);
+        let previous_sprites = merge(&mut project, &layers, &sprite_dir, &sidecar, &mut report);
         format::validate(&project).map_err(ExportError::UkeyInvalid)?;
 
-        let abs_sprite_dir = project_dir.join(&sprite_dir);
         fs::create_dir_all(&abs_sprite_dir).map_err(ExportError::io(&abs_sprite_dir))?;
         for layer in &layers {
             let file = project_dir.join(&layer.sprite);
-            write_atomic(&file, &layer.raster.encode_png(layer.name)?)?;
+            write_atomic(&file, &layer.image.png)?;
             report.files.push(file);
+            sidecar.offsets.insert(layer.id.raw(), layer.image.offset);
         }
+        write_atomic(&sidecar_path, serde_json::to_string_pretty(&sidecar)?.as_bytes())?;
         // Слой переименовали — старый PNG больше никем не используется.
         for old in previous_sprites {
             let _ = fs::remove_file(project_dir.join(old));
@@ -137,7 +164,7 @@ fn prepare_layers<'a>(
                 visible,
                 opacity,
                 sprite: format!("{sprite_dir}/{}_{}.png", id.raw(), slug(&node.name)),
-                raster: rasterize_layer(doc, id)?,
+                image: rasterize_layer(doc, id)?.cropped(&node.name)?,
             })
         })
         .collect()
@@ -154,6 +181,7 @@ fn merge(
     project: &mut Project,
     layers: &[PreparedLayer<'_>],
     sprite_dir: &str,
+    sidecar: &Sidecar,
     report: &mut ExportReport,
 ) -> Vec<String> {
     let origin = project.canvas.origin;
@@ -161,13 +189,22 @@ fn merge(
     let mut next_z = project.rig.iter().map(|(_, p)| p.z + 1).max().unwrap_or(0);
 
     for layer in layers {
+        let key = layer.id.raw();
         let existing = project
             .rig
-            .iter_mut()
-            .find(|(_, part)| part.sprite.as_deref().and_then(|s| layer_key(s, sprite_dir)) == Some(layer.id.raw()));
+            .iter()
+            .find(|(_, part)| part.sprite.as_deref().and_then(|s| layer_key(s, sprite_dir)) == Some(key))
+            .map(|(id, _)| id);
 
-        if let Some((_, part)) = existing {
-            // Анимационные данные (pivot, base, z, эффекты) принадлежат UKeyAnimate — не трогаем.
+        if let Some(id) = existing {
+            // Анимационные данные (pivot, base, z, эффекты) принадлежат UKeyAnimate. Меняется
+            // только привязка к картинке, если рисунок сдвинул границы обрезки.
+            let [ox, oy] = sidecar.offsets.get(&key).copied().unwrap_or([0, 0]);
+            let [nx, ny] = layer.image.offset;
+            #[allow(clippy::cast_precision_loss)]
+            let shift = [ox as f32 - nx as f32, oy as f32 - ny as f32];
+            shift_image_space(&mut project.rig, id, shift);
+            let Some(part) = project.rig.get_mut(id) else { continue };
             part.name = layer.name.to_owned();
             if part.sprite.as_deref() != Some(layer.sprite.as_str()) {
                 stale.extend(part.sprite.replace(layer.sprite.clone()));
@@ -176,9 +213,12 @@ fn merge(
             continue;
         }
 
-        // Изображение размером с холст: его левый верхний угол лежит в мировой точке −origin.
-        // M = T(pos)·T(−pivot) ⇒ pos = pivot − origin.
-        let pivot = layer.raster.content_center();
+        // Картинка обрезана по рисунку: её левый верхний угол лежит на холсте в `offset`,
+        // то есть в мировой точке offset − origin. Pivot — центр картинки в её пикселях.
+        // M = T(pos)·T(−pivot) ⇒ pos = offset + pivot − origin.
+        #[allow(clippy::cast_precision_loss)]
+        let ([ox, oy], [w, h]) = (layer.image.offset.map(|v| v as f32), layer.image.size.map(|v| v as f32));
+        let pivot = [w / 2.0, h / 2.0];
         let mut extra = Map::new();
         if layer.opacity < 1.0 {
             extra.insert("effect".into(), json!({ "alpha_on": true, "alpha": layer.opacity }));
@@ -189,7 +229,7 @@ fn merge(
             children: Vec::new(),
             sprite: Some(layer.sprite.clone()),
             pivot,
-            base: Transform::at([pivot[0] - origin[0], pivot[1] - origin[1]]),
+            base: Transform::at([ox + pivot[0] - origin[0], oy + pivot[1] - origin[1]]),
             z: next_z,
             visible: layer.visible,
             extra,
@@ -199,6 +239,37 @@ fn merge(
         report.created += 1;
     }
     stale
+}
+
+/// Картинка части сдвинулась внутри холста: точка, бывшая в пикселе `q`, теперь
+/// в `q + shift`. Pivot, градиентная маска и `base.pos` детей (они в пикселях
+/// картинки родителя) сдвигаются так же, и часть остаётся на месте во всех
+/// позах: ключи анимации — смещения от эталона и не меняются.
+fn shift_image_space(rig: &mut format::Rig, id: PartId, shift: [f32; 2]) {
+    if shift == [0.0, 0.0] {
+        return;
+    }
+    let add = |p: &mut [f32; 2]| {
+        p[0] += shift[0];
+        p[1] += shift[1];
+    };
+    let Some(part) = rig.get_mut(id) else { return };
+    add(&mut part.pivot);
+    if let Some(gradient) = part.extra.get_mut("effect").and_then(|e| e.get_mut("gradient")).filter(|g| g.is_object()) {
+        // Значения по умолчанию из §8 спецификации.
+        for (key, default) in [("from", [0.0, 0.0]), ("to", [0.0, 50.0])] {
+            let mut point =
+                gradient.get(key).and_then(|v| serde_json::from_value::<[f32; 2]>(v.clone()).ok()).unwrap_or(default);
+            add(&mut point);
+            gradient[key] = json!(point);
+        }
+    }
+    let children = part.children.clone();
+    for child in children {
+        if let Some(c) = rig.get_mut(child) {
+            add(&mut c.base.pos);
+        }
+    }
 }
 
 #[cfg(test)]

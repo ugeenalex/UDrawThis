@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.8.2" date="2026-12-02">
+      <description>
+        <p>Flip horizontal and Flip vertical icons are no longer swapped. Several layers can be selected in the Layers panel with Ctrl+click and Shift+click, then deleted, moved, or given a blend mode and opacity together. Export to UKeyAnimate now crops every layer PNG to its drawing and places the part where it was on the canvas; re-export keeps parts in place when the drawing grows.</p>
+      </description>
+    </release>
     <release version="0.8.1" date="2026-12-02">
       <description>
         <p>Fixed layer renaming that never finished and kept the keyboard focus, which blocked every other text field. The Node tool now adds a point with Alt+click on a path and removes a node with Alt+click on it (Ctrl+click toggles corner/smooth). A plus or minus badge next to the cursor shows which action Alt will perform.</p>
