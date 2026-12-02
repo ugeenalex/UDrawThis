@@ -561,15 +561,17 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
         doc_colors: &doc_colors,
     };
     let anchor = ctx.content_rect();
+    let outer_width = WIDTH + egui::Frame::window(&ctx.global_style()).total_margin().sum().x;
     egui::Window::new(tr("Цвет"))
         .id(egui::Id::unique("color-picker"))
         .open(&mut visible)
         .collapsible(false)
         .resizable(false)
         // Ширина строго по содержимому: строки с выравниванием вправо иначе
-        // растягивают окно до ширины по умолчанию и справа остаётся пустая полоса.
-        .min_width(WIDTH)
-        .max_width(WIDTH)
+        // растягивают окно до ширины по умолчанию. Ширина окна — внешняя, с полями
+        // и рамкой, иначе заголовок оказывается уже содержимого.
+        .min_width(outer_width)
+        .max_width(outer_width)
         .pivot(egui::Align2::RIGHT_TOP)
         .default_pos(Pos2::new(anchor.right() - 340.0, anchor.top() + 80.0))
         .show(ctx, |ui| actions = picker.ui(ui, &mut env));
