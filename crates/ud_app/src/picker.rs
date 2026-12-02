@@ -566,6 +566,10 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
         .open(&mut visible)
         .collapsible(false)
         .resizable(false)
+        // Ширина строго по содержимому: строки с выравниванием вправо иначе
+        // растягивают окно до ширины по умолчанию и справа остаётся пустая полоса.
+        .min_width(WIDTH)
+        .max_width(WIDTH)
         .pivot(egui::Align2::RIGHT_TOP)
         .default_pos(Pos2::new(anchor.right() - 340.0, anchor.top() + 80.0))
         .show(ctx, |ui| actions = picker.ui(ui, &mut env));
