@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.8.3" date="2026-12-02">
+      <description>
+        <p>Selection is shared between the Layers panel and the canvas: selecting layers selects their shapes, and selecting shapes on the canvas (including Shift and Ctrl) marks every layer they belong to.</p>
+      </description>
+    </release>
     <release version="0.8.2" date="2026-12-02">
       <description>
         <p>Flip horizontal and Flip vertical icons are no longer swapped. Several layers can be selected in the Layers panel with Ctrl+click and Shift+click, then deleted, moved, or given a blend mode and opacity together. Export to UKeyAnimate now crops every layer PNG to its drawing and places the part where it was on the canvas; re-export keeps parts in place when the drawing grows.</p>
