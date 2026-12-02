@@ -2,7 +2,9 @@
 //! непрозрачность активного слоя, список с видимостью, миниатюрой, именем и
 //! замком, внизу кнопки «Добавить картинку», «Добавить референс», «Новый слой»,
 //! «Новая папка», «Удалить». Слои и папки перетаскиваются: между строками —
-//! порядок, на папку — внутрь неё.
+//! порядок, на папку — внутрь неё. Ctrl+щелчок добавляет слой к выделению
+//! или убирает его, Shift+щелчок выделяет диапазон; удаление, перетаскивание,
+//! наложение и непрозрачность действуют на все выделенные слои.
 
 use crate::app::UDrawApp;
 use crate::i18n::tr;
@@ -34,6 +36,29 @@ enum DropTarget {
     Into(NodeId),
 }
 
+/// Как щелчок по строке меняет выделение.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClickMode {
+    /// Обычный щелчок: выделен только этот слой.
+    Replace,
+    /// Ctrl: добавить слой к выделению или убрать из него.
+    Toggle,
+    /// Shift: диапазон от опорного слоя до этого.
+    Range,
+}
+
+impl ClickMode {
+    fn from_modifiers(m: egui::Modifiers) -> Self {
+        if m.shift {
+            Self::Range
+        } else if m.command {
+            Self::Toggle
+        } else {
+            Self::Replace
+        }
+    }
+}
+
 /// Переключатель строки: глаз или замок. Меняется вне истории, как в Illustrator.
 #[derive(Clone, Copy, Debug)]
 enum Flag {
@@ -60,6 +85,10 @@ struct Rename {
 #[derive(Default)]
 pub struct LayersPanel {
     renaming: Option<Rename>,
+    /// Выделенные слои и папки; активный слой всегда среди них.
+    selected: Vec<NodeId>,
+    /// Опора диапазона для Shift+щелчка.
+    anchor: Option<NodeId>,
     pub(crate) canvas_edit: Option<(u32, u32)>,
     collapsed: HashSet<NodeId>,
     dragging: Option<NodeId>,
@@ -86,6 +115,74 @@ fn rows(doc: &Document, collapsed: &HashSet<NodeId>) -> Vec<Row> {
     }
     let mut out = Vec::new();
     walk(doc, doc.layers(), 0, collapsed, &mut out);
+    out
+}
+
+/// Выделение и активный слой после щелчка по `clicked` (`order` — строки сверху вниз).
+fn click_selection(
+    order: &[NodeId],
+    selected: &[NodeId],
+    anchor: Option<NodeId>,
+    active: Option<NodeId>,
+    clicked: NodeId,
+    mode: ClickMode,
+) -> (Vec<NodeId>, NodeId) {
+    match mode {
+        ClickMode::Replace => (vec![clicked], clicked),
+        ClickMode::Toggle if selected.contains(&clicked) => {
+            let rest: Vec<NodeId> = selected.iter().copied().filter(|&id| id != clicked).collect();
+            // Последний выделенный слой не снимается: активный слой нужен всегда.
+            let Some(&last) = rest.last() else { return (vec![clicked], clicked) };
+            let active = active.filter(|a| rest.contains(a)).unwrap_or(last);
+            (rest, active)
+        }
+        ClickMode::Toggle => {
+            let mut next = selected.to_vec();
+            next.push(clicked);
+            (next, clicked)
+        }
+        ClickMode::Range => {
+            let from = anchor.and_then(|a| order.iter().position(|&id| id == a));
+            let to = order.iter().position(|&id| id == clicked);
+            match (from, to) {
+                (Some(from), Some(to)) => (order[from.min(to)..=from.max(to)].to_vec(), clicked),
+                _ => (vec![clicked], clicked),
+            }
+        }
+    }
+}
+
+/// Выделенные узлы без тех, что лежат внутри других выделенных папок,
+/// в порядке строк сверху вниз.
+fn outermost(doc: &Document, order: &[NodeId], selected: &[NodeId]) -> Vec<NodeId> {
+    order
+        .iter()
+        .copied()
+        .filter(|&id| selected.contains(&id))
+        .filter(|&id| !selected.iter().any(|&other| other != id && doc.is_inside(id, other)))
+        .collect()
+}
+
+/// Команды переноса нескольких узлов: первый встаёт на место бросания,
+/// остальные — под ним в прежнем порядке.
+fn move_commands(doc: &Document, moved: &[NodeId], target: DropTarget) -> Vec<Box<dyn Command>> {
+    let (DropTarget::Above(row) | DropTarget::Below(row) | DropTarget::Into(row)) = target;
+    if moved.iter().any(|&m| doc.is_inside(row, m)) {
+        return Vec::new();
+    }
+    // Места считаются по черновой копии: каждый перенос сдвигает индексы следующих.
+    let mut scratch = doc.clone();
+    let mut target = target;
+    let mut out: Vec<Box<dyn Command>> = Vec::new();
+    for &id in moved {
+        if let Some((parent, index)) = drop_place(&scratch, id, target) {
+            if ReparentNode::new("порядок слоёв", id, parent, index).apply(&mut scratch).is_err() {
+                break;
+            }
+            out.push(Box::new(ReparentNode::new("порядок слоёв", id, parent, index)));
+        }
+        target = DropTarget::Below(id);
+    }
     out
 }
 
@@ -134,6 +231,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     // Куда добавят новый слой или папку и кто там уже был: новый узел станет активным.
     let place = insert_place(&app.doc.doc, app.active_layer).0;
     let siblings_before = app.doc.doc.children_of(place).to_vec();
+    app.layers_panel.sync_selection(&app.doc.doc, app.active_layer);
 
     // Кнопки внизу панели; вставка картинки открывает диалог, поэтому идёт после панели.
     let picture = egui::Panel::bottom("layers-buttons")
@@ -149,8 +247,11 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let doc = &app.doc.doc;
     let panel = &mut app.layers_panel;
     let rows = rows(doc, &panel.collapsed);
+    // Диапазон по Shift — по видимым строкам, перенос и удаление — по всем.
+    let visible: Vec<NodeId> = rows.iter().map(|r| r.id).collect();
+    let order: Vec<NodeId> = self::rows(doc, &HashSet::new()).into_iter().map(|r| r.id).collect();
     panel.refresh_thumbs(ui.ctx(), doc);
-    let mut activate = None;
+    let mut click = None;
     let mut drop_target = None;
     let mut flags: Vec<(NodeId, Flag)> = Vec::new();
     let pointer = ui.input(|i| i.pointer.latest_pos());
@@ -163,8 +264,8 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             let id = row.id;
             let size = Vec2::new(ui.available_width(), LIST_ROW_HEIGHT);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-            let active = app.active_layer == Some(id);
-            widgets::paint_list_row(ui, rect, response.hovered(), active, stripe(id));
+            let selected = panel.selected.contains(&id);
+            widgets::paint_list_row(ui, rect, response.hovered(), selected, stripe(id));
             let painter = ui.painter_at(rect);
 
             // Видимость — своя колонка с разделителем.
@@ -253,6 +354,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
             if let (Some(moved), Some(p)) = (panel.dragging, pointer)
                 && moved != id
+                && !panel.selected.contains(&id)
                 && rect.contains(p)
             {
                 let t = (p.y - rect.top()) / rect.height();
@@ -266,15 +368,22 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 paint_drop_marker(ui, rect, target, palette.accent);
                 drop_target = Some(target);
             }
-            let hint = tr("Двойной клик — переименовать, перетаскивание — порядок");
+            let hint = format!(
+                "{}\n{}",
+                tr("Двойной клик — переименовать, перетаскивание — порядок"),
+                tr("Ctrl+щелчок — добавить к выделению, Shift+щелчок — диапазон")
+            );
             let response = if node.is_reference() {
                 response
                     .on_hover_text(format!("{}\n{hint}", tr("Референс: виден при рисовании, в экспорт не попадает")))
             } else {
                 response.on_hover_text(hint)
             };
-            if response.clicked() || response.drag_started() {
-                activate = Some(id);
+            if response.clicked() {
+                click = Some((id, ui.input(|i| ClickMode::from_modifiers(i.modifiers))));
+            } else if response.drag_started() && !panel.selected.contains(&id) {
+                // Перетаскивание невыделенного слоя берёт только его.
+                click = Some((id, ClickMode::Replace));
             }
             if response.double_clicked() {
                 panel.renaming = Some(Rename { id, text: props.name.clone(), focused: false });
@@ -286,17 +395,22 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
         panel.renaming = None;
     }
 
-    if let Some(moved) = panel.dragging {
+    if let Some((id, mode)) = click {
+        let (selected, active) = click_selection(&visible, &panel.selected, panel.anchor, app.active_layer, id, mode);
+        if mode != ClickMode::Range {
+            panel.anchor = Some(id);
+        }
+        panel.selected = selected;
+        app.active_layer = Some(active);
+    }
+    if panel.dragging.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         if ui.input(|i| i.pointer.any_released()) {
             panel.dragging = None;
-            if let Some((parent, index)) = drop_target.and_then(|t| drop_place(doc, moved, t)) {
-                commands.push(Box::new(ReparentNode::new("порядок слоёв", moved, parent, index)));
+            if let Some(target) = drop_target {
+                commands.extend(move_commands(doc, &outermost(doc, &order, &panel.selected), target));
             }
         }
-    }
-    if let Some(id) = activate {
-        app.active_layer = Some(id);
     }
     for (id, flag) in flags {
         let result = match flag {
@@ -313,8 +427,8 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
         app.active_layer = Some(created);
     }
     // Непрозрачность перетаскиванием: один шаг истории на весь жест.
-    if let Some(cmd) = opacity_edit {
-        app.execute_ui_edit(vec![cmd]);
+    if !opacity_edit.is_empty() {
+        app.execute_ui_edit(opacity_edit);
     }
     if let Some(reference) = picture {
         app.add_picture(reference);
@@ -336,10 +450,13 @@ fn paint_drop_marker(ui: &egui::Ui, rect: Rect, target: DropTarget, accent: Colo
     }
 }
 
-/// Режим наложения и непрозрачность активного слоя или папки.
-fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Command>>) -> Option<Box<dyn Command>> {
-    let mut opacity_edit = None;
-    let (id, props) = app.active_layer.and_then(|id| app.doc.doc.node(id).map(|n| (id, n.props())))?;
+/// Режим наложения и непрозрачность активного слоя; правка применяется ко всем выделенным.
+fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Command>>) -> Vec<Box<dyn Command>> {
+    let mut opacity_edit = Vec::new();
+    let doc = &app.doc.doc;
+    let Some(props) = app.active_layer.and_then(|id| doc.node(id)).map(Node::props) else { return opacity_edit };
+    let targets: Vec<(NodeId, NodeProps)> =
+        app.layers_panel.selected.iter().filter_map(|&id| doc.node(id).map(|n| (id, n.props()))).collect();
     widgets::panel_body(ui, |ui| {
         ui.horizontal(|ui| {
             let field_width = 72.0;
@@ -356,13 +473,14 @@ fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Co
                 .response
                 .on_hover_text(tr("Наложение"));
             if blend != props.blend {
-                commands.push(set_props(id, &props, |p| p.blend = blend));
+                commands.extend(targets.iter().map(|(id, p)| set_props(*id, p, |p| p.blend = blend)));
             }
             let mut opacity = props.opacity * 100.0;
             let field = egui::DragValue::new(&mut opacity).range(0.0..=100.0).suffix(" %").max_decimals(0);
             let response = ui.add_sized([field_width, theme::FIELD_HEIGHT], field).on_hover_text(tr("Непрозрачность"));
             if response.changed() {
-                opacity_edit = Some(set_props(id, &props, |p| p.opacity = opacity / 100.0));
+                opacity_edit =
+                    targets.iter().map(|(id, p)| set_props(*id, p, |p| p.opacity = opacity / 100.0)).collect();
             }
         });
     });
@@ -373,19 +491,24 @@ fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Co
 fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Command>>) -> Option<bool> {
     let doc = &app.doc.doc;
     let active = app.active_layer;
+    let removed = app.layers_panel.selected.clone();
     // Последний слой с фигурами не удаляется: рисовать было бы некуда.
-    let remaining = active.map_or(0, |a| doc.drawing_layers().into_iter().filter(|&l| !doc.is_inside(l, a)).count());
+    let remaining = doc.drawing_layers().into_iter().filter(|&l| !removed.iter().any(|&r| doc.is_inside(l, r))).count();
     let mut picture = None;
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), theme::HEADER_HEIGHT),
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
             ui.add_space(PANEL_MARGIN - 4.0);
-            if widgets::icon_button(ui, icons::TRASH, active.is_some() && remaining > 0, tr("Удалить слой или папку"))
-                .clicked()
-                && let Some(id) = active
+            let can_remove = !removed.is_empty() && remaining > 0;
+            if widgets::icon_button(ui, icons::TRASH, can_remove, tr("Удалить слой или папку")).clicked() && can_remove
             {
-                commands.push(Box::new(RemoveNode::new(id)));
+                let all: Vec<NodeId> = rows(doc, &HashSet::new()).into_iter().map(|r| r.id).collect();
+                commands.extend(
+                    outermost(doc, &all, &removed)
+                        .into_iter()
+                        .map(|id| Box::new(RemoveNode::new(id)) as Box<dyn Command>),
+                );
             }
             if widgets::icon_button(ui, icons::FOLDER_PLUS, true, tr("Новая папка")).clicked() {
                 let (parent, index) = insert_place(doc, active);
@@ -421,6 +544,20 @@ fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Comm
 }
 
 impl LayersPanel {
+    /// Чистит выделение от удалённых узлов и держит активный слой внутри него:
+    /// активный слой меняют и вне панели (выбор фигуры на холсте, новый слой).
+    fn sync_selection(&mut self, doc: &Document, active: Option<NodeId>) {
+        self.selected.retain(|&id| doc.node(id).is_some_and(Node::is_layer));
+        match active {
+            Some(a) if !self.selected.contains(&a) => {
+                self.selected = vec![a];
+                self.anchor = Some(a);
+            }
+            None => self.selected.clear(),
+            Some(_) => {}
+        }
+    }
+
     /// Перерисовывает устаревшие миниатюры, но не чаще [`THUMB_INTERVAL`].
     fn refresh_thumbs(&mut self, ctx: &egui::Context, doc: &Document) {
         let now = ctx.input(|i| i.time);
@@ -526,5 +663,53 @@ mod tests {
         assert_eq!(drop_place(&doc, a, DropTarget::Below(b)), None, "место не меняется");
         assert_eq!(drop_place(&doc, c, DropTarget::Into(f)), Some((Some(f), 0)));
         assert_eq!(drop_place(&doc, f, DropTarget::Into(f)), None);
+    }
+
+    fn ids(n: usize) -> Vec<NodeId> {
+        let mut doc = Document::default();
+        let mut history = History::default();
+        for _ in 0..n {
+            history.execute(&mut doc, Box::new(AddNode::new("", Node::layer("x"), None, None))).unwrap();
+        }
+        doc.layers().to_vec()
+    }
+
+    #[test]
+    fn click_modes_change_selection() {
+        let order = ids(5);
+        let [a, b, c, d, _] = [order[0], order[1], order[2], order[3], order[4]];
+        assert_eq!(click_selection(&order, &[a, b], Some(a), Some(a), c, ClickMode::Replace), (vec![c], c));
+        assert_eq!(click_selection(&order, &[a], Some(a), Some(a), c, ClickMode::Toggle), (vec![a, c], c));
+        // Снятие неактивного слоя оставляет активный, снятие активного — делает активным последний.
+        assert_eq!(click_selection(&order, &[a, c], Some(a), Some(c), a, ClickMode::Toggle), (vec![c], c));
+        assert_eq!(click_selection(&order, &[a, c], Some(a), Some(c), c, ClickMode::Toggle), (vec![a], a));
+        assert_eq!(click_selection(&order, &[a], Some(a), Some(a), a, ClickMode::Toggle), (vec![a], a));
+        assert_eq!(click_selection(&order, &[d], Some(d), Some(d), b, ClickMode::Range), (vec![b, c, d], b));
+        assert_eq!(click_selection(&order, &[], None, None, b, ClickMode::Range), (vec![b], b));
+    }
+
+    #[test]
+    fn several_layers_move_together() {
+        let mut doc = Document::default();
+        let mut history = History::default();
+        for name in ["a", "b", "c", "d"] {
+            history.execute(&mut doc, Box::new(AddNode::new("", Node::layer(name), None, None))).unwrap();
+        }
+        history.execute(&mut doc, Box::new(AddNode::new("", Node::folder("f"), None, None))).unwrap();
+        // В новом документе уже есть слой: берём пять последних.
+        let n = doc.layers().len();
+        let [a, b, c, d, f] = [5, 4, 3, 2, 1].map(|k| doc.layers()[n - k]);
+        let order: Vec<NodeId> = rows(&doc, &HashSet::new()).into_iter().map(|r| r.id).collect();
+        // Сверху вниз: f, d, c, b, a. «d» и «b» — в папку, порядок сохраняется.
+        let moved = outermost(&doc, &order, &[b, d]);
+        assert_eq!(moved, vec![d, b]);
+        for cmd in move_commands(&doc, &moved, DropTarget::Into(f)) {
+            history.execute(&mut doc, cmd).unwrap();
+        }
+        assert_eq!(doc.children_of(Some(f)), &[b, d]);
+        assert!(doc.layers().ends_with(&[a, c, f]));
+        // Папку нельзя бросить внутрь самой себя вместе с её слоями.
+        assert!(outermost(&doc, &order, &[f, d]) == vec![f]);
+        assert!(move_commands(&doc, &[f], DropTarget::Above(d)).is_empty());
     }
 }

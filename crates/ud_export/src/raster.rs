@@ -1,7 +1,8 @@
 use crate::ExportError;
 use kurbo::Affine;
 use ud_model::{Document, NodeId};
-use ud_render_cpu::{render_to_pixmap, tiny_skia::Pixmap};
+use ud_render_cpu::render_to_pixmap;
+use ud_render_cpu::tiny_skia::{IntRect, Pixmap};
 use ud_scene::{SceneOptions, build_layer};
 
 /// Самая большая сторона холста при экспорте.
@@ -20,14 +21,26 @@ impl LayerRaster {
         self.pixmap.encode_png().map_err(|_| ExportError::Png(layer_name.to_owned()))
     }
 
-    /// Центр содержимого (или холста, если слой пуст) — точка вращения части.
-    #[must_use]
-    pub fn content_center(&self) -> [f32; 2] {
-        #[allow(clippy::cast_precision_loss)]
-        let [x0, y0, x1, y1] =
-            self.content.unwrap_or([0, 0, self.pixmap.width(), self.pixmap.height()]).map(|v| v as f32);
-        [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+    /// Содержимое, обрезанное по непрозрачным пикселям, и смещение его левого
+    /// верхнего угла на холсте. Пустой слой — прозрачный пиксель в (0, 0).
+    pub fn cropped(&self, layer_name: &str) -> Result<CroppedSprite, ExportError> {
+        let [x0, y0, x1, y1] = self.content.unwrap_or([0, 0, 1, 1]);
+        #[allow(clippy::cast_possible_wrap)]
+        let rect = IntRect::from_xywh(x0 as i32, y0 as i32, x1 - x0, y1 - y0)
+            .ok_or_else(|| ExportError::Png(layer_name.to_owned()))?;
+        let pixmap = self.pixmap.clone_rect(rect).ok_or_else(|| ExportError::Png(layer_name.to_owned()))?;
+        let png = pixmap.encode_png().map_err(|_| ExportError::Png(layer_name.to_owned()))?;
+        Ok(CroppedSprite { png, offset: [x0, y0], size: [pixmap.width(), pixmap.height()] })
     }
+}
+
+/// PNG по границам рисунка слоя.
+#[derive(Debug, Clone)]
+pub struct CroppedSprite {
+    pub png: Vec<u8>,
+    /// Левый верхний угол картинки на холсте, пиксели.
+    pub offset: [u32; 2],
+    pub size: [u32; 2],
 }
 
 /// Слой без собственных прозрачности и режима наложения: они уходят

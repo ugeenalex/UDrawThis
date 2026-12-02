@@ -61,21 +61,92 @@ fn new_ukey_matches_spec_rules() {
     let project: Project = serde_json::from_value(json.clone()).unwrap();
     format::validate(&project).unwrap();
 
-    // Спрайт лежит относительно .ukey и является PNG размером с холст.
+    // Спрайт лежит относительно .ukey и обрезан по рисунку слоя (линия 150…170 по x).
     let sprite = json["rig"]["parts"][2]["value"]["sprite"].as_str().unwrap();
     assert!(sprite.starts_with("герой_parts/") && sprite.ends_with("_голова.png"), "{sprite}");
-    let png = fs::read(dir.path().join(sprite)).unwrap();
-    assert_eq!(&png[1..4], b"PNG");
-    assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 200);
+    let [w, h] = png_size(&dir.path().join(sprite));
+    assert!((20..=26).contains(&w) && (20..=26).contains(&h), "{w}×{h}");
 
-    // pivot — центр содержимого, pos = pivot − origin (изображение у −origin).
+    // pivot — центр картинки, а центр картинки на холсте (~160, ~30) лежит в мире у (60, −58).
     let part = &json["rig"]["parts"][2]["value"];
-    let pivot = part["pivot"].as_array().unwrap();
-    let pos = part["base"]["pos"].as_array().unwrap();
-    let px = pivot[0].as_f64().unwrap();
-    assert!((159.0..=161.0).contains(&px), "pivot.x = {px}");
-    assert!((pos[0].as_f64().unwrap() - (px - 100.0)).abs() < 1e-3);
+    let pivot = vec2(&part["pivot"]);
+    let pos = vec2(&part["base"]["pos"]);
+    assert!((pivot[0] - f64::from(w) / 2.0).abs() < 1e-3 && (pivot[1] - f64::from(h) / 2.0).abs() < 1e-3);
+    assert!((pos[0] - 60.0).abs() <= 1.0 && (pos[1] + 58.0).abs() <= 1.0, "pos = {pos:?}");
     assert_eq!(part["z"], 1);
+}
+
+fn png_size(path: &std::path::Path) -> [u32; 2] {
+    let png = fs::read(path).unwrap();
+    assert_eq!(&png[1..4], b"PNG");
+    [16, 20].map(|at| u32::from_be_bytes(png[at..at + 4].try_into().unwrap()))
+}
+
+fn vec2(v: &Value) -> [f64; 2] {
+    [v[0].as_f64().unwrap(), v[1].as_f64().unwrap()]
+}
+
+#[test]
+fn moved_drawing_keeps_part_in_place() {
+    let (mut doc, mut history) = sample_doc();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hero.ukey");
+    UkeyExporter::default().export(&doc, &path).unwrap();
+
+    // Аниматор повесил на «Голову» ребёнка и включил маску.
+    let mut json: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let head_pivot = vec2(&json["rig"]["parts"][2]["value"]["pivot"]);
+    json["rig"]["parts"][2]["value"]["effect"] = serde_json::json!({ "gradient": { "on": true, "from": [1.0, 2.0] } });
+    json["rig"]["parts"][2]["value"]["children"] = serde_json::json!([{ "idx": 3, "version": 1 }]);
+    json["rig"]["parts"].as_array_mut().unwrap().push(serde_json::json!({ "version": 1, "value": {
+        "name": "Глаз", "parent": { "idx": 2, "version": 1 }, "children": [], "sprite": null,
+        "pivot": [0.0, 0.0], "base": { "pos": [5.0, 5.0], "rot": 0.0, "scale": [1.0, 1.0] }, "z": 5, "visible": true } }));
+    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    // Художник дорисовывает в «Голове» линию левее и выше: обрезка расширяется на (−20, −10).
+    let head = doc.layers()[1];
+    let line = Geometry::Bezier(BezierPath {
+        nodes: vec![BezierNode::corner(Point::new(130.0, 10.0)), BezierNode::corner(Point::new(140.0, 15.0))],
+        closed: false,
+    });
+    history
+        .execute(&mut doc, Box::new(AddNode::new("", Node::shape("c", line, Style::default()), Some(head), None)))
+        .unwrap();
+    UkeyExporter::default().export(&doc, &path).unwrap();
+
+    let json: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let part = &json["rig"]["parts"][2]["value"];
+    let shift = [vec2(&part["pivot"])[0] - head_pivot[0], vec2(&part["pivot"])[1] - head_pivot[1]];
+    assert!((19.0..=21.0).contains(&shift[0]) && (9.0..=11.0).contains(&shift[1]), "shift = {shift:?}");
+    let from = vec2(&part["effect"]["gradient"]["from"]);
+    assert_eq!(from, [1.0 + shift[0], 2.0 + shift[1]]);
+    assert_eq!(vec2(&part["effect"]["gradient"]["to"]), [shift[0], 50.0 + shift[1]]);
+    assert_eq!(vec2(&json["rig"]["parts"][3]["value"]["base"]["pos"]), [5.0 + shift[0], 5.0 + shift[1]]);
+
+    let project: Project = serde_json::from_value(json).unwrap();
+    format::validate(&project).unwrap();
+}
+
+#[test]
+fn legacy_full_canvas_export_is_rebased() {
+    let (doc, _) = sample_doc();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hero.ukey");
+    UkeyExporter::default().export(&doc, &path).unwrap();
+    // Экспорт до 0.8.2: PNG размером с холст, pivot в координатах холста, файла компаньона нет.
+    let mut json: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let pivot = vec2(&json["rig"]["parts"][2]["value"]["pivot"]);
+    let pos = vec2(&json["rig"]["parts"][2]["value"]["base"]["pos"]);
+    let legacy = [pos[0] + 100.0, pos[1] + 88.0];
+    json["rig"]["parts"][2]["value"]["pivot"] = serde_json::json!(legacy);
+    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    fs::remove_file(dir.path().join("hero_parts/udrawthis.json")).unwrap();
+
+    UkeyExporter::default().export(&doc, &path).unwrap();
+    let json: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let part = &json["rig"]["parts"][2]["value"];
+    assert_eq!(vec2(&part["pivot"]), pivot, "pivot переведён в пиксели обрезанной картинки");
+    assert_eq!(vec2(&part["base"]["pos"]), pos);
 }
 
 #[test]
@@ -115,8 +186,11 @@ fn reexport_keeps_animation_and_unknown_fields() {
 
     let new_sprite = part["sprite"].as_str().unwrap();
     assert!(new_sprite.ends_with("_тело.png"));
-    let sprites: Vec<_> = fs::read_dir(dir.path().join("hero_parts")).unwrap().collect();
-    assert_eq!(sprites.len(), 3, "старый PNG переименованного слоя удалён");
+    let sprites = fs::read_dir(dir.path().join("hero_parts"))
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "png"))
+        .count();
+    assert_eq!(sprites, 3, "старый PNG переименованного слоя удалён");
 
     let project: Project = serde_json::from_value(json).unwrap();
     format::validate(&project).unwrap();
