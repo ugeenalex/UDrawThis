@@ -2,7 +2,16 @@
 
 use crate::icons;
 use crate::theme::{self, HEADER_HEIGHT, ICON_BUTTON, ICON_SIZE, LABEL_WIDTH, LIST_ROW_HEIGHT, ROW_HEIGHT};
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, ImageSource, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, ImageSource, Rect, Sense, Stroke, Vec2, emath};
+use std::ops::RangeInclusive;
+
+/// Числовое поле со значением из документа. Диапазон ограничивает только ввод:
+/// значение вне диапазона (плоская фигура, мелкая текстура) показывается как есть.
+/// Подрезка при показе меняла бы значение без участия пользователя, поле каждый
+/// кадр сообщало бы об изменении, и в истории копились бы пустые шаги отмены.
+pub fn value_field<N: emath::Numeric>(value: &mut N, range: RangeInclusive<N>) -> egui::DragValue<'_> {
+    egui::DragValue::new(value).range(range).clamp_existing_to_range(false)
+}
 
 /// Отступ содержимого панели слева и справа.
 pub const PANEL_MARGIN: f32 = 10.0;

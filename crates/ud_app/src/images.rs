@@ -142,10 +142,10 @@ pub fn texture_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         let mut opacity = texture.opacity * 100.0;
         let changed = [
             widgets::prop_row(ui, tr("Масштаб"), |ui| {
-                ui.add(egui::DragValue::new(&mut scale).range(1.0..=10_000.0).suffix(" %").max_decimals(1)).changed()
+                ui.add(widgets::value_field(&mut scale, 1.0..=10_000.0).suffix(" %").max_decimals(1)).changed()
             }),
             widgets::prop_row(ui, tr("Поворот"), |ui| {
-                ui.add(egui::DragValue::new(&mut rotation).range(-180.0..=180.0).suffix(" °").max_decimals(1)).changed()
+                ui.add(widgets::value_field(&mut rotation, -180.0..=180.0).suffix(" °").max_decimals(1)).changed()
             }),
             widgets::prop_row(ui, tr("Непрозрачность"), |ui| {
                 ui.add(egui::Slider::new(&mut opacity, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed()

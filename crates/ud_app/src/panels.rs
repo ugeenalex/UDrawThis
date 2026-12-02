@@ -232,7 +232,9 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
         });
     }
     widgets::prop_row(ui, tr("Толщина"), |ui| {
-        ui.add(egui::Slider::new(&mut edit.width, 0.5..=100.0).logarithmic(true).suffix(" px").max_decimals(1));
+        // Толщина вне диапазона ползунка не подрезается при показе: иначе пустая правка каждый кадр.
+        let slider = egui::Slider::new(&mut edit.width, 0.5..=100.0).clamping(egui::SliderClamping::Edits);
+        ui.add(slider.logarithmic(true).suffix(" px").max_decimals(1));
     });
     if app.selection.is_empty() {
         widgets::hint(ui, tr("Без выделения — оформление новых фигур"));
@@ -244,20 +246,21 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
 fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let doc = &app.doc.doc;
     let Some(bounds) = selection_bounds(doc, &app.selection) else { return };
-    let mut edit = bounds;
     fn field<'a>(v: &'a mut f64, prefix: &str) -> egui::DragValue<'a> {
         egui::DragValue::new(v).prefix(prefix).suffix(" px").max_decimals(1)
     }
-    widgets::prop_row(ui, tr("Позиция"), |ui| {
-        ui.add(field(&mut edit.x0, "X "));
-        ui.add(field(&mut edit.y0, "Y "));
-    });
+    // Команда — только по правке поля пользователем. Сравнение пересобранного
+    // прямоугольника с исходным давало ложные «изменения» и пустой шаг истории каждый кадр.
+    let (mut x, mut y) = (bounds.x0, bounds.y0);
     let (mut w, mut h) = (bounds.width(), bounds.height());
-    widgets::prop_row(ui, tr("Размер"), |ui| {
-        ui.add(field(&mut w, "W ").range(0.1..=100_000.0));
-        ui.add(field(&mut h, "H ").range(0.1..=100_000.0));
+    let moved = widgets::prop_row(ui, tr("Позиция"), |ui| {
+        let x_changed = ui.add(field(&mut x, "X ")).changed();
+        ui.add(field(&mut y, "Y ")).changed() || x_changed
     });
-    edit = ud_model::kurbo::Rect::from_origin_size(edit.origin(), (w, h));
+    let resized = widgets::prop_row(ui, tr("Размер"), |ui| {
+        let w_changed = ui.add(field(&mut w, "W ").range(0.1..=100_000.0).clamp_existing_to_range(false)).changed();
+        ui.add(field(&mut h, "H ").range(0.1..=100_000.0).clamp_existing_to_range(false)).changed() || w_changed
+    });
     // Поле поворота копит угол, пока выделение то же самое.
     let selection = app.selection.clone();
     let mut angle = match &app.rotation_field {
@@ -266,8 +269,8 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
     };
     let before_angle = angle;
     let mut quick = None;
-    widgets::prop_row(ui, tr("Поворот"), |ui| {
-        ui.add(egui::DragValue::new(&mut angle).suffix(" °").max_decimals(1).speed(0.5));
+    let rotated = widgets::prop_row(ui, tr("Поворот"), |ui| {
+        let changed = ui.add(egui::DragValue::new(&mut angle).suffix(" °").max_decimals(1).speed(0.5)).changed();
         let buttons: [(egui::ImageSource<'static>, &str, &'static str, Affine); 4] = [
             (icons::ROTATE_CCW, "Повернуть на 90° против часовой", "поворот", Affine::rotate(-FRAC_PI_2)),
             (icons::ROTATE_CW, "Повернуть на 90° по часовой", "поворот", Affine::rotate(FRAC_PI_2)),
@@ -279,6 +282,7 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 quick = Some((label, a));
             }
         }
+        changed
     });
     app.rotation_field = Some((selection, angle));
 
@@ -287,10 +291,12 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
         return;
     }
     let mut commands: Vec<Box<dyn Command>> = Vec::new();
-    if edit != bounds {
-        commands.extend(transform_about(doc, &app.selection, "масштаб", fit_rect(bounds, edit)));
+    if moved || resized {
+        let edit = ud_model::kurbo::Rect::from_origin_size((x, y), (w, h));
+        let label = if resized { "масштаб" } else { "перемещение" };
+        commands.extend(transform_about(doc, &app.selection, label, fit_rect(bounds, edit)));
     }
-    if (angle - before_angle).abs() > f64::EPSILON {
+    if rotated && (angle - before_angle).abs() > f64::EPSILON {
         let turn = Affine::rotate((angle - before_angle).to_radians());
         commands.extend(transform_about(doc, &app.selection, "поворот", about(bounds.center().to_vec2(), turn)));
     }
