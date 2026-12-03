@@ -1,8 +1,8 @@
 //! Команды — единственный способ изменить документ.
 
 use crate::{
-    BrushDef, BrushId, Canvas, Document, DocumentError, Geometry, Node, NodeId, NodeProps, NodeTree, RemovedSubtree,
-    Style,
+    BrushDef, BrushId, Canvas, Document, DocumentError, Effect, Geometry, Node, NodeId, NodeProps, NodeTree,
+    RemovedSubtree, Style,
 };
 use kurbo::Vec2;
 use std::any::Any;
@@ -159,6 +159,48 @@ impl Command for SetNodeProps {
 
     fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
         self.swap(doc)
+    }
+}
+
+/// Заменить список эффектов слоя или папки (добавление, удаление, правка параметров).
+#[derive(Debug)]
+pub struct SetEffects {
+    label: &'static str,
+    id: NodeId,
+    effects: Vec<Effect>,
+}
+
+impl SetEffects {
+    #[must_use]
+    pub const fn new(label: &'static str, id: NodeId, effects: Vec<Effect>) -> Self {
+        Self { label, id, effects }
+    }
+
+    fn swap(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        let id = self.id;
+        let slot = doc.node_mut(id)?.effects_mut().ok_or(DocumentError::NotALayer(id))?;
+        std::mem::swap(slot, &mut self.effects);
+        doc.touch();
+        Ok(())
+    }
+}
+
+impl Command for SetEffects {
+    fn label(&self) -> &str {
+        self.label
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+
+    /// Ползунок шлёт команду каждый кадр: в шаге остаётся первая, она помнит исходный список.
+    fn absorb(&mut self, next: &dyn Command) -> bool {
+        (next as &dyn Any).downcast_ref::<Self>().is_some_and(|n| n.id == self.id)
     }
 }
 

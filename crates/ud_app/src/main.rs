@@ -11,6 +11,7 @@ mod color_text;
 mod config;
 mod doc_state;
 mod edit;
+mod effects_ui;
 mod file_actions;
 mod gradient;
 mod guides;

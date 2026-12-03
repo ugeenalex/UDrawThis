@@ -9,8 +9,11 @@
 //! выделенные слои в новую папку (без выделения — пустая папка). Выделение
 //! связано с холстом: выбор слоёв выделяет их объекты одной общей рамкой,
 //! а выделение объектов на холсте отмечает слои, в которых они лежат.
+//! Правая кнопка по слою или папке добавляет эффекты; они показываются
+//! строками под слоем (см. [`crate::effects_ui`]).
 
 use crate::app::{Focus, UDrawApp};
+use crate::effects_ui::{self, EffectAction, EffectRef};
 use crate::i18n::tr;
 use crate::icons;
 use crate::theme::{self, LAYER_COLORS, LIST_ROW_HEIGHT};
@@ -103,6 +106,8 @@ pub struct LayersPanel {
     dragging: Option<NodeId>,
     thumbs: HashMap<NodeId, (u64, TextureHandle)>,
     thumbs_time: f64,
+    /// Эффект, открытый в окне настройки.
+    pub(crate) effect_editor: Option<EffectRef>,
 }
 
 impl std::fmt::Debug for LayersPanel {
@@ -334,6 +339,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut click = None;
     let mut drop_target = None;
     let mut flags: Vec<(NodeId, Flag)> = Vec::new();
+    let mut effect_actions: Vec<EffectAction> = Vec::new();
     let pointer = ui.input(|i| i.pointer.latest_pos());
 
     // Пустое место под строками: щелчок снимает выделение слоёв. Это фон под списком,
@@ -465,6 +471,9 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             };
             if response.clicked() {
                 click = Some((id, ui.input(|i| ClickMode::from_modifiers(i.modifiers))));
+            } else if response.secondary_clicked() && !panel.selected.contains(&id) {
+                // Правая кнопка, как в Photoshop, сначала выбирает слой, к которому меню.
+                click = Some((id, ClickMode::Replace));
             } else if response.drag_started() && !panel.selected.contains(&id) {
                 // Перетаскивание невыделенного слоя берёт только его.
                 click = Some((id, ClickMode::Replace));
@@ -472,6 +481,10 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if response.double_clicked() {
                 panel.renaming = Some(Rename { id, text: props.name.clone(), focused: false });
             }
+            response.context_menu(|ui| effects_ui::layer_menu(ui, doc, id, &mut effect_actions));
+            #[allow(clippy::cast_precision_loss)]
+            let indent = row.depth as f32 * INDENT;
+            effects_ui::effect_rows(ui, doc, id, indent, EYE_COLUMN, panel.effect_editor, &mut effect_actions);
         }
     });
     let clear = background.clicked();
@@ -506,6 +519,28 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 commands.extend(move_commands(doc, &outermost(doc, &order, &panel.selected), target));
             }
         }
+    }
+    for action in effect_actions {
+        match action {
+            EffectAction::Open(r) => panel.effect_editor = Some(r),
+            EffectAction::Add(id, _) => {
+                let index = doc.node(id).map_or(0, |n| n.effects().len());
+                panel.effect_editor = Some(EffectRef { node: id, index });
+            }
+            EffectAction::Remove(r) => {
+                panel.effect_editor = match panel.effect_editor {
+                    Some(e) if e == r => None,
+                    // Окно следит за своим эффектом, когда удалили стоящий выше.
+                    Some(e) if e.node == r.node && e.index > r.index => Some(EffectRef { index: e.index - 1, ..e }),
+                    other => other,
+                };
+            }
+            EffectAction::RemoveAll(id) if panel.effect_editor.is_some_and(|e| e.node == id) => {
+                panel.effect_editor = None;
+            }
+            EffectAction::Toggle(_) | EffectAction::RemoveAll(_) => {}
+        }
+        commands.extend(effects_ui::command(doc, action));
     }
     for (id, flag) in flags {
         let result = match flag {

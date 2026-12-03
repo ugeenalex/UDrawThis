@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.10.0" date="2026-12-03">
+      <description>
+        <p>Layer and folder effects. Right-click a layer or folder and choose Add effect: Hue / Saturation, Brightness / Contrast or Noise (amount, uniform or Gaussian, color or monochromatic). An effect changes everything inside the layer or folder without touching the shapes; it is listed under its layer, where the eye turns it on or off, a click opens its settings and the trash icon removes it. On export effects are baked into the PNG of each layer together with the effects of the folders it lies in.</p>
+      </description>
+    </release>
     <release version="0.9.1" date="2026-12-03">
       <description>
         <p>File → Recent files lists the last ten opened or saved drawings and keeps the list between launches; a file that no longer exists drops out of the list, and Clear list empties it. Fixed an empty vertical scroll bar in the Layers panel at fractional interface scales such as 125 %.</p>

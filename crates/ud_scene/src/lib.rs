@@ -7,8 +7,8 @@
 use kurbo::{Affine, BezPath, Point, Rect, Shape};
 use std::sync::Mutex;
 use ud_model::{
-    BlendMode, BrushKind, Document, FillRule, GradientKind, GradientStop, ImageId, LineCap, LineJoin, NodeId, NodeKind,
-    Paint, Pixels, Rgba, StrokeStyle, Style,
+    BlendMode, BrushKind, Document, Effect, FillRule, GradientKind, GradientStop, ImageId, LineCap, LineJoin, NodeId,
+    NodeKind, Paint, Pixels, Rgba, StrokeStyle, Style,
 };
 
 /// Операция отрисовки, независимая от бэкенда.
@@ -18,6 +18,9 @@ pub enum DrawOp {
     PushLayer {
         blend: BlendMode,
         opacity: f32,
+        /// Эффекты слоя или папки: применяются к содержимому до наложения.
+        /// Пустой список — обычный слой.
+        effects: Vec<Effect>,
     },
     Fill {
         path: BezPath,
@@ -88,7 +91,8 @@ pub trait RenderBackend {
 pub struct SceneOptions {
     pub background: bool,
     pub hidden_layers: bool,
-    /// Применять ли прозрачность и режим наложения самого слоя.
+    /// Применять ли прозрачность и режим наложения самого слоя
+    /// (эффекты из [`ud_model::Effect`] применяются всегда).
     pub layer_effects: bool,
     /// Группа, в которую вошли двойным щелчком: всё вне её рисуется бледнее.
     pub focus: Option<NodeId>,
@@ -130,6 +134,25 @@ pub fn build_layer(doc: &Document, layer: NodeId, opts: SceneOptions) -> Vec<Dra
     ops
 }
 
+/// Сцена слоя для экспорта отдельной картинкой: поверх своих эффектов
+/// применяются эффекты папок, в которых он лежит (от ближней к внешней).
+/// Эффекты попиксельные, поэтому слой с эффектом папки выглядит так же,
+/// как в составе папки на холсте.
+#[must_use]
+pub fn build_layer_with_folders(doc: &Document, layer: NodeId, opts: SceneOptions) -> Vec<DrawOp> {
+    let mut ops = build_layer(doc, layer, opts);
+    let mut parent = doc.node(layer).and_then(|n| n.parent);
+    while let Some(node) = parent.and_then(|id| doc.node(id)) {
+        let effects = ud_model::active_effects(node.effects());
+        if !effects.is_empty() {
+            ops.insert(0, DrawOp::PushLayer { blend: BlendMode::Normal, opacity: 1.0, effects });
+            ops.push(DrawOp::PopLayer);
+        }
+        parent = node.parent;
+    }
+    ops
+}
+
 fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<DrawOp>) {
     let Some(node) = doc.node(id) else { return };
     if !node.visible && !opts.hidden_layers {
@@ -138,10 +161,11 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
     let (opacity, blend) = if opts.layer_effects { (node.opacity, node.blend) } else { (1.0, BlendMode::Normal) };
     match &node.kind {
         NodeKind::Layer { children, .. } | NodeKind::Group { children } => {
-            // Обычный слой без прозрачности не требует отдельного буфера.
-            let isolated = blend != BlendMode::Normal || opacity < 1.0;
+            let effects = ud_model::active_effects(node.effects());
+            // Обычный слой без прозрачности и эффектов не требует отдельного буфера.
+            let isolated = blend != BlendMode::Normal || opacity < 1.0 || !effects.is_empty();
             if isolated {
-                ops.push(DrawOp::PushLayer { blend, opacity });
+                ops.push(DrawOp::PushLayer { blend, opacity, effects });
             }
             for &child in children {
                 build_node(doc, child, opts, ops);

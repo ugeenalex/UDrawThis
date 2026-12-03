@@ -8,7 +8,7 @@ use eframe::egui::{self, TextureHandle, TextureId, TextureOptions};
 use eframe::egui_wgpu;
 use kurbo::{Affine, Rect, Shape};
 use ud_model::{Document, FillRule, NodeId, Rgba};
-use ud_render_cpu::render_to_pixmap;
+use ud_render_cpu::{EffectBaker, render_to_pixmap};
 use ud_render_vello::{VelloBackend, VelloTarget};
 use ud_scene::{DrawOp, SceneOptions, build_document};
 
@@ -48,7 +48,13 @@ impl BackendKind {
 
 enum Gpu {
     Untried,
-    Ready { backend: Box<VelloBackend>, target: VelloTarget, texture: Option<TextureId> },
+    /// `baker` запекает слои с эффектами на CPU: у vello нет попиксельных фильтров.
+    Ready {
+        backend: Box<VelloBackend>,
+        target: VelloTarget,
+        texture: Option<TextureId>,
+        baker: EffectBaker,
+    },
     Failed,
 }
 
@@ -117,6 +123,7 @@ impl CanvasRenderer {
                     backend: Box::new(backend),
                     target: VelloTarget::new(&rs.device, size[0], size[1]),
                     texture: None,
+                    baker: EffectBaker::default(),
                 },
                 Err(err) => {
                     log::warn!("vello недоступен, холст рисуется на CPU: {err}");
@@ -124,13 +131,14 @@ impl CanvasRenderer {
                 }
             };
         }
-        let Gpu::Ready { backend, target, texture } = &mut self.gpu else { return false };
+        let Gpu::Ready { backend, target, texture, baker } = &mut self.gpu else { return false };
 
         let resized = (target.width, target.height) != (size[0].max(1), size[1].max(1));
         if resized {
             *target = VelloTarget::new(&rs.device, size[0], size[1]);
         }
-        if let Err(err) = backend.try_render(ops, view, target) {
+        let ops = baker.bake(ops, view, size);
+        if let Err(err) = backend.try_render(&ops, view, target) {
             log::warn!("ошибка vello, переключаюсь на CPU: {err}");
             if let Some(id) = texture.take() {
                 rs.renderer.write().free_texture(&id);

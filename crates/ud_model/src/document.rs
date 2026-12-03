@@ -42,6 +42,8 @@ pub enum DocumentError {
     NotAShape(NodeId),
     #[error("{0} не найдена")]
     MissingImage(ImageId),
+    #[error("узел {0} не слой и не папка: эффекты к нему не применяются")]
+    NotALayer(NodeId),
 }
 
 /// Поддерево, вынутое из документа; возвращается на то же место через

@@ -43,3 +43,4 @@ pub const EXCLUDE: ImageSource<'static> = include_image!("../../../assets/icons/
 pub const MINUS: ImageSource<'static> = include_image!("../../../assets/icons/minus.svg");
 pub const EYEDROPPER: ImageSource<'static> = include_image!("../../../assets/icons/color-picker.svg");
 pub const PASTE: ImageSource<'static> = include_image!("../../../assets/icons/clipboard.svg");
+pub const EFFECTS: ImageSource<'static> = include_image!("../../../assets/icons/sparkles.svg");
