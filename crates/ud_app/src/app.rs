@@ -647,6 +647,7 @@ impl eframe::App for UDrawApp {
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_ui(ui, render_state.as_ref()));
 
         crate::picker::window(self, &ctx);
+        crate::effects_ui::window(self, &ctx);
         self.about.ui(&ctx);
         self.show_pending_dialog(&ctx);
         self.seal_ui_edit(&ctx);

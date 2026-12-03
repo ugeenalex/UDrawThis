@@ -321,3 +321,44 @@ fn folder_becomes_parent_part() {
     assert!((back[0] - head_world[0]).abs() < 1e-3 && (back[1] - head_world[1]).abs() < 1e-3, "{back:?}");
     format::validate(&serde_json::from_value::<Project>(json).unwrap()).unwrap();
 }
+
+/// Эффекты слоя и папки, в которой он лежит, запекаются в картинку слоя.
+#[test]
+fn layer_and_folder_effects_are_baked_into_sprite() {
+    use kurbo::Shape;
+    use ud_model::command::SetEffects;
+    use ud_model::{Effect, EffectKind, Paint, Rgba};
+
+    let mut doc = Document::new(Canvas { width: 40, height: 40, background: None });
+    let mut history = History::default();
+    let add = |doc: &mut Document, node: Node, parent| {
+        let mut cmd = AddNode::new("", node, parent, None);
+        ud_model::Command::apply(&mut cmd, doc).unwrap();
+        cmd.created().unwrap()
+    };
+    let folder = add(&mut doc, Node::folder("Папка"), None);
+    let layer = add(&mut doc, Node::layer("Слой"), Some(folder));
+    let square = Geometry::Bezier(BezierPath::from_bezpath(&kurbo::Rect::new(5.0, 5.0, 35.0, 35.0).to_path(0.1)));
+    let red = Style { fill: Some(Paint::Solid(Rgba::new(1.0, 0.0, 0.0, 1.0))), stroke: None, ..Style::default() };
+    add(&mut doc, Node::shape("квадрат", square, red), Some(layer));
+
+    let pixel = |doc: &Document| {
+        let raster = ud_export::rasterize_layer(doc, layer).unwrap();
+        let p = raster.pixmap.pixel(20, 20).unwrap();
+        (p.red(), p.green(), p.blue())
+    };
+    assert_eq!(pixel(&doc), (255, 0, 0));
+
+    // Тон слоя +120° — красный становится зелёным.
+    let hue = |deg| Effect::new(EffectKind::HueSaturation { hue: deg, saturation: 0.0, lightness: 0.0 });
+    history.execute(&mut doc, Box::new(SetEffects::new("", layer, vec![hue(120.0)]))).unwrap();
+    assert_eq!(pixel(&doc), (0, 255, 0));
+    // Папка добавляет ещё +120° поверх эффекта слоя — синий.
+    history.execute(&mut doc, Box::new(SetEffects::new("", folder, vec![hue(120.0)]))).unwrap();
+    assert_eq!(pixel(&doc), (0, 0, 255));
+    // Выключенный эффект папки не действует.
+    let mut off = hue(120.0);
+    off.enabled = false;
+    history.execute(&mut doc, Box::new(SetEffects::new("", folder, vec![off]))).unwrap();
+    assert_eq!(pixel(&doc), (0, 255, 0));
+}

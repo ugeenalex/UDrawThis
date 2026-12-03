@@ -1,4 +1,4 @@
-use crate::{BlendMode, Geometry, NodeId, Style};
+use crate::{BlendMode, Effect, Geometry, NodeId, Style};
 use serde::{Deserialize, Serialize};
 
 /// Узел дерева документа: слой, фигура или группа фигур.
@@ -27,6 +27,9 @@ pub enum NodeKind {
         /// Референс: картинка-подложка для обрисовки, в экспорт не попадает.
         #[serde(default)]
         reference: bool,
+        /// Эффекты: действуют на всё содержимое слоя или папки.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        effects: Vec<Effect>,
     },
     Shape {
         geometry: Geometry,
@@ -42,13 +45,19 @@ pub enum NodeKind {
 impl Node {
     #[must_use]
     pub fn layer(name: impl Into<String>) -> Self {
-        Self::with_kind(name, NodeKind::Layer { children: Vec::new(), folder: false, reference: false })
+        Self::with_kind(
+            name,
+            NodeKind::Layer { children: Vec::new(), folder: false, reference: false, effects: Vec::new() },
+        )
     }
 
     /// Папка слоёв.
     #[must_use]
     pub fn folder(name: impl Into<String>) -> Self {
-        Self::with_kind(name, NodeKind::Layer { children: Vec::new(), folder: true, reference: false })
+        Self::with_kind(
+            name,
+            NodeKind::Layer { children: Vec::new(), folder: true, reference: false, effects: Vec::new() },
+        )
     }
 
     /// Слой-референс: полупрозрачный и без экспорта.
@@ -56,7 +65,10 @@ impl Node {
     pub fn reference(name: impl Into<String>) -> Self {
         Self {
             opacity: 0.5,
-            ..Self::with_kind(name, NodeKind::Layer { children: Vec::new(), folder: false, reference: true })
+            ..Self::with_kind(
+                name,
+                NodeKind::Layer { children: Vec::new(), folder: false, reference: true, effects: Vec::new() },
+            )
         }
     }
 
@@ -95,6 +107,22 @@ impl Node {
         match &mut self.kind {
             NodeKind::Layer { children, .. } | NodeKind::Group { children } => Some(children),
             NodeKind::Shape { .. } => None,
+        }
+    }
+
+    /// Эффекты слоя или папки; у фигур и групп их нет.
+    #[must_use]
+    pub fn effects(&self) -> &[Effect] {
+        match &self.kind {
+            NodeKind::Layer { effects, .. } => effects,
+            NodeKind::Shape { .. } | NodeKind::Group { .. } => &[],
+        }
+    }
+
+    pub(crate) fn effects_mut(&mut self) -> Option<&mut Vec<Effect>> {
+        match &mut self.kind {
+            NodeKind::Layer { effects, .. } => Some(effects),
+            NodeKind::Shape { .. } | NodeKind::Group { .. } => None,
         }
     }
 

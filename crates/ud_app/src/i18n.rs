@@ -74,6 +74,17 @@ pub fn tr(ru: &str) -> &str {
     DICT.get(ru).copied().unwrap_or(ru)
 }
 
+/// Перевод строки, которая по-русски совпадает с другой, а по-английски нет:
+/// ключ словаря `рус|контекст`, по-русски показывается часть до `|`.
+#[must_use]
+pub fn tr_ctx(key: &str) -> &str {
+    let ru = key.split_once('|').map_or(key, |(ru, _)| ru);
+    if !english() {
+        return ru;
+    }
+    DICT.get(key).copied().unwrap_or(ru)
+}
+
 /// Шаблон с подстановками по порядку: `tf("Ключей: {}", &[&n])`.
 #[must_use]
 pub fn tf(template: &str, args: &[&dyn std::fmt::Display]) -> String {

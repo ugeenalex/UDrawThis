@@ -3,7 +3,7 @@ use kurbo::Affine;
 use ud_model::{Document, NodeId};
 use ud_render_cpu::render_to_pixmap;
 use ud_render_cpu::tiny_skia::{IntRect, Pixmap};
-use ud_scene::{SceneOptions, build_layer};
+use ud_scene::{SceneOptions, build_layer_with_folders};
 
 /// Самая большая сторона холста при экспорте.
 const MAX_SIDE: u32 = 16_384;
@@ -44,13 +44,14 @@ pub struct CroppedSprite {
 }
 
 /// Слой без собственных прозрачности и режима наложения: они уходят
-/// в метаданные формата. Скрытые слои тоже растеризуются.
+/// в метаданные формата. Эффекты слоя и его папок запекаются в пиксели.
+/// Скрытые слои тоже растеризуются.
 pub fn rasterize_layer(doc: &Document, layer: NodeId) -> Result<LayerRaster, ExportError> {
     let (w, h) = (doc.canvas.width, doc.canvas.height);
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
         return Err(ExportError::Canvas(w, h));
     }
-    let ops = build_layer(
+    let ops = build_layer_with_folders(
         doc,
         layer,
         SceneOptions { background: false, hidden_layers: true, layer_effects: false, focus: None },

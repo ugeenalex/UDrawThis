@@ -6,9 +6,14 @@ use tiny_skia::{
     Color, FillRule as SkFillRule, FilterQuality, GradientStop as SkStop, LinearGradient, Paint, Path, PathBuilder,
     Pattern, Pixmap, PixmapPaint, PixmapRef, RadialGradient, Shader, SpreadMode, Transform,
 };
-use ud_model::{BlendMode, FillRule, Rgba};
+use ud_model::{BlendMode, Effect, FillRule, Rgba};
 use ud_scene::{DrawOp, OpPaint, RenderBackend};
 
+mod bake;
+mod effects;
+
+pub use bake::EffectBaker;
+pub use effects::apply_effects;
 pub use tiny_skia;
 
 #[derive(Debug, Default)]
@@ -18,6 +23,7 @@ struct LayerFrame {
     pixmap: Pixmap,
     blend: BlendMode,
     opacity: f32,
+    effects: Vec<Effect>,
 }
 
 impl RenderBackend for CpuBackend {
@@ -25,17 +31,19 @@ impl RenderBackend for CpuBackend {
 
     fn render(&mut self, ops: &[DrawOp], transform: Affine, target: &mut Pixmap) {
         let xf = to_sk_transform(transform);
+        let to_doc = transform.inverse();
         let (w, h) = (target.width(), target.height());
         let mut stack: Vec<LayerFrame> = Vec::new();
 
         for op in ops {
             match op {
-                DrawOp::PushLayer { blend, opacity } => {
+                DrawOp::PushLayer { blend, opacity, effects } => {
                     let Some(pixmap) = Pixmap::new(w, h) else { continue };
-                    stack.push(LayerFrame { pixmap, blend: *blend, opacity: *opacity });
+                    stack.push(LayerFrame { pixmap, blend: *blend, opacity: *opacity, effects: effects.clone() });
                 }
                 DrawOp::PopLayer => {
-                    let Some(frame) = stack.pop() else { continue };
+                    let Some(mut frame) = stack.pop() else { continue };
+                    apply_effects(&frame.effects, frame.pixmap.data_mut(), w, to_doc);
                     let dst = stack.last_mut().map_or(&mut *target, |f| &mut f.pixmap);
                     let paint = PixmapPaint {
                         opacity: frame.opacity.clamp(0.0, 1.0),
@@ -54,7 +62,8 @@ impl RenderBackend for CpuBackend {
             }
         }
         // Незакрытые слои (ошибка сборщика) всё равно сводим, чтобы не потерять пиксели.
-        while let Some(frame) = stack.pop() {
+        while let Some(mut frame) = stack.pop() {
+            apply_effects(&frame.effects, frame.pixmap.data_mut(), w, to_doc);
             let dst = stack.last_mut().map_or(&mut *target, |f| &mut f.pixmap);
             dst.draw_pixmap(0, 0, frame.pixmap.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         }
@@ -213,9 +222,23 @@ mod tests {
     }
 
     #[test]
+    fn layer_effects_apply_before_opacity() {
+        use ud_model::EffectKind;
+        let invert_red = Effect::new(EffectKind::HueSaturation { hue: 120.0, saturation: 0.0, lightness: 0.0 });
+        let ops = [
+            DrawOp::PushLayer { blend: BlendMode::Normal, opacity: 1.0, effects: vec![invert_red] },
+            fill(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::new(1.0, 0.0, 0.0, 1.0)),
+            DrawOp::PopLayer,
+        ];
+        let px = render_to_pixmap(&ops, 10, 10, Affine::IDENTITY).unwrap();
+        let p = px.pixel(5, 5).unwrap();
+        assert_eq!((p.red(), p.green(), p.blue()), (0, 255, 0));
+    }
+
+    #[test]
     fn layer_opacity_applies_once() {
         let ops = [
-            DrawOp::PushLayer { blend: BlendMode::Normal, opacity: 0.5 },
+            DrawOp::PushLayer { blend: BlendMode::Normal, opacity: 0.5, effects: Vec::new() },
             fill(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::BLACK),
             fill(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::BLACK),
             DrawOp::PopLayer,

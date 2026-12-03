@@ -106,7 +106,7 @@ fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) ->
     for op in ops {
         match op {
             // Слой изолируется по видимой области в пикселях цели.
-            DrawOp::PushLayer { blend, opacity } => {
+            DrawOp::PushLayer { blend, opacity, .. } => {
                 scene.push_layer(Fill::NonZero, map_blend(*blend), *opacity, Affine::IDENTITY, &screen);
                 depth += 1;
             }
