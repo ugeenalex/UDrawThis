@@ -29,6 +29,13 @@ pub struct Status {
     pub is_error: bool,
 }
 
+/// Область окна, с которой работали последней.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Canvas,
+    Layers,
+}
+
 pub struct UDrawApp {
     pub(crate) doc: DocState,
     pub(crate) canvas: CanvasView,
@@ -36,15 +43,20 @@ pub struct UDrawApp {
     pub(crate) settings: ToolSettings,
     pub(crate) config: AppConfig,
     pub(crate) active_layer: Option<NodeId>,
-    /// Выделенные фигуры; меняются инструментами выбора и узлов.
+    /// Выделенные объекты холста (фигуры и группы); меняются инструментами и панелью «Слои».
     pub(crate) selection: Vec<NodeId>,
+    /// Выделение сделано в панели «Слои» (слой, папка): на холсте одна общая рамка.
+    pub(crate) merged_selection: bool,
+    /// Группа, в которую вошли двойным щелчком: остальное бледнее и недоступно.
+    pub(crate) isolation: Option<NodeId>,
+    /// Где был последний щелчок: Ctrl+G в панели «Слои» делает папку, на холсте — группу.
+    pub(crate) focus: Focus,
     pub(crate) layers_panel: LayersPanel,
     pub(crate) brushes_panel: BrushesPanel,
     pub(crate) color: ColorUi,
     pub(crate) about: AboutWindow,
-    /// Скопированные фигуры (Ctrl+C) и сколько раз их вставили подряд (для сдвига).
+    /// Скопированные объекты (Ctrl+C).
     pub(crate) clipboard: Option<crate::transfer::NodeClip>,
-    pub(crate) paste_count: u32,
     /// Текст для системного буфера после копирования: без него egui не присылает
     /// событие вставки по Ctrl+V, если системный буфер пуст.
     pub(crate) clipboard_note: Option<String>,
@@ -77,12 +89,14 @@ impl UDrawApp {
             config,
             active_layer: None,
             selection: Vec::new(),
+            merged_selection: false,
+            isolation: None,
+            focus: Focus::Canvas,
             layers_panel: LayersPanel::default(),
             brushes_panel: BrushesPanel::default(),
             color: ColorUi::default(),
             about: AboutWindow::default(),
             clipboard: None,
-            paste_count: 0,
             clipboard_note: None,
             rotation_field: None,
             status: Status::default(),
@@ -168,7 +182,29 @@ impl UDrawApp {
         if self.active_layer.is_none_or(|id| !doc.node(id).is_some_and(Node::is_layer)) {
             self.active_layer = doc.drawing_layers().last().copied();
         }
-        self.selection.retain(|&id| doc.shape(id).is_some());
+        if self.isolation.is_some_and(|id| !doc.node(id).is_some_and(Node::is_group)) {
+            self.isolation = None;
+        }
+        let scope = self.isolation;
+        self.selection.retain(|&id| {
+            doc.node(id).is_some_and(Node::is_object) && scope.is_none_or(|g| id != g && doc.is_inside(id, g))
+        });
+        if self.selection.is_empty() {
+            self.merged_selection = false;
+        }
+    }
+
+    /// Фигуры выделения: группы раскрыты в свои фигуры.
+    pub(crate) fn selected_shapes(&self) -> Vec<NodeId> {
+        self.doc.doc.expand_shapes(&self.selection)
+    }
+
+    /// Новое выделение с холста или из меню: рамка у каждого объекта.
+    pub(crate) fn select(&mut self, ids: Vec<NodeId>) {
+        if ids != self.selection {
+            self.merged_selection = false;
+        }
+        self.selection = ids;
     }
 
     fn tool_ctx(&self) -> ToolCtx<'_> {
@@ -180,10 +216,13 @@ impl UDrawApp {
             self.error(tr(&status).to_owned());
         }
         if let Some(selection) = out.select {
-            self.selection = selection;
+            self.select(selection);
             if let Some(layer) = self.selection.last().and_then(|&id| self.doc.doc.layer_of(id)) {
                 self.active_layer = Some(layer);
             }
+        }
+        if let Some(group) = out.duplicate {
+            self.duplicate_in_place(group);
         }
         self.execute_all(out.commands, out.group);
     }
@@ -340,6 +379,13 @@ impl UDrawApp {
         if key(Key::C) {
             self.split_at_node();
         }
+        // Esc выходит из группы, если инструмент ничего не строит.
+        if self.isolation.is_some()
+            && !self.tools.current_ref().is_some_and(ud_tools::Tool::is_active)
+            && key(Key::Escape)
+        {
+            self.exit_isolation();
+        }
         let wants_keys = self.tools.current_ref().is_some_and(ud_tools::Tool::wants_keys);
         if wants_keys {
             let mut events = Vec::new();
@@ -401,6 +447,15 @@ impl UDrawApp {
             self.selection.clear();
         } else if pressed(cmd(Key::A)) {
             self.select_all();
+        }
+        // Ctrl+G: в панели «Слои» — папка из выбранных слоёв, на холсте — группа объектов.
+        if pressed(cmd_shift(Key::G)) || pressed(cmd(Key::U)) {
+            self.ungroup_selection();
+        } else if pressed(cmd(Key::G)) {
+            match self.focus {
+                Focus::Layers => crate::layers_panel::group_into_folder(self),
+                Focus::Canvas => self.group_selection(),
+            }
         }
         if pressed(cmd_shift(Key::CloseBracket)) {
             self.arrange(Arrange::ToFront);
@@ -465,14 +520,33 @@ impl UDrawApp {
         } else {
             self.dispatch_to_tool(&events);
         }
-        // Правая кнопка по невыделенной фигуре сначала выделяет её, как в Illustrator.
+        if response.clicked() || response.drag_started() || response.secondary_clicked() {
+            self.focus = Focus::Canvas;
+        }
+        let tol = 4.0 / self.canvas.view.zoom;
+        let object_at = |app: &Self, pos| {
+            ud_tools::hit::shape_at(&app.doc.doc, app.isolation, pos, tol)
+                .map(|id| app.doc.doc.object_of(id, app.isolation))
+        };
+        // Двойной клик выбором: по группе — войти в неё, мимо объектов — выйти на уровень выше.
+        if response.double_clicked()
+            && kind == ToolKind::Select
+            && !eyedropper
+            && let Some(pos) = self.canvas.cursor_doc
+        {
+            match object_at(self, pos) {
+                Some(id) if self.doc.doc.node(id).is_some_and(Node::is_group) => self.enter_group(id, pos),
+                Some(_) => {}
+                None => self.exit_isolation(),
+            }
+        }
+        // Правая кнопка по невыделенному объекту сначала выделяет его, как в Illustrator.
         if response.secondary_clicked()
             && let Some(pos) = self.canvas.cursor_doc
         {
-            let tol = 4.0 / self.canvas.view.zoom;
-            match ud_tools::hit::shape_at(&self.doc.doc, pos, tol) {
+            match object_at(self, pos) {
                 Some(id) if !self.selection.contains(&id) => {
-                    self.selection = vec![id];
+                    self.select(vec![id]);
                     self.active_layer = self.doc.doc.layer_of(id).or(self.active_layer);
                 }
                 Some(_) => {}
@@ -481,7 +555,7 @@ impl UDrawApp {
         }
         response.context_menu(|ui| crate::edit::context_menu(self, ui));
         let overlay = self.tools.current_ref().map_or_else(Overlay::default, |t| t.overlay(&self.tool_ctx()));
-        self.canvas.paint(ui, rect, &self.doc.doc, &overlay, self.config.view, render_state);
+        self.canvas.paint(ui, rect, &self.doc.doc, self.isolation, &overlay, self.config.view, render_state);
         let (cursor, badge) = match self.tools.current_ref().and_then(ud_tools::Tool::cursor) {
             Some(ToolCursor::Move) => (egui::CursorIcon::Move, None),
             Some(ToolCursor::ResizeHorizontal) => (egui::CursorIcon::ResizeHorizontal, None),
@@ -511,11 +585,14 @@ fn tool_ctx(app: &UDrawApp, kind: ToolKind) -> ToolCtx<'_> {
     ToolCtx {
         doc,
         // В папку фигуры не кладутся: инструмент сообщит, что нужен слой.
-        layer: app.drawing_layer(),
+        // Внутри группы новые фигуры добавляются в неё.
+        layer: app.insert_target(),
         style,
         zoom: app.canvas.view.zoom,
         smoothing: app.settings.smoothing,
         selection: &app.selection,
+        isolation: app.isolation,
+        merged: app.merged_selection,
     }
 }
 

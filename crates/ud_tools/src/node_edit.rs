@@ -48,7 +48,8 @@ pub struct NodeTool {
 impl NodeTool {
     /// Редактируемая фигура: последняя выбранная этим инструментом или первая из выделения.
     fn target(&self, ctx: &ToolCtx<'_>) -> Option<(NodeId, Geometry)> {
-        let id = self.target.filter(|id| ctx.selection.contains(id)).or_else(|| ctx.selection.first().copied())?;
+        let shapes = ctx.selected_shapes();
+        let id = self.target.filter(|id| shapes.contains(id)).or_else(|| shapes.first().copied())?;
         if !ctx.doc.is_editable(id) {
             return None;
         }
@@ -124,7 +125,7 @@ impl NodeTool {
             return ToolOutput::default();
         }
         self.selected.clear();
-        match shape_at(ctx.doc, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) {
+        match shape_at(ctx.doc, ctx.isolation, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) {
             Some(hit) => {
                 self.target = Some(hit);
                 ToolOutput::select(vec![hit])

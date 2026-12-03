@@ -47,7 +47,7 @@ impl UDrawApp {
 
     /// Сколько выделенных фигур можно обработать.
     fn pathfinder_ready(&self) -> bool {
-        self.selection.iter().filter(|&&id| self.doc.doc.is_editable(id)).count() >= 2
+        self.selected_shapes().iter().filter(|&&id| self.doc.doc.is_editable(id)).count() >= 2
     }
 
     /// Заменяет выделенные фигуры результатом операции и выделяет его.
@@ -65,7 +65,8 @@ impl UDrawApp {
         };
         let before: Vec<NodeId> = self.all_shapes();
         self.execute_all(commands, None);
-        self.selection = self.all_shapes().into_iter().filter(|id| !before.contains(id)).collect();
+        let added = self.all_shapes().into_iter().filter(|id| !before.contains(id)).collect();
+        self.select(added);
     }
 
     fn all_shapes(&self) -> Vec<NodeId> {

@@ -66,7 +66,7 @@ impl UDrawApp {
             tool.cancel();
         }
         self.tools.set_kind(ToolKind::Select);
-        self.selection = added;
+        self.select(added);
     }
 }
 
@@ -86,16 +86,16 @@ fn picture_node(image: ImageId, name: String, (w, h): (u32, u32), width: u32, he
 
 /// Текстуры выделенных фигур: правится первая, остальные получают те же значения.
 pub(crate) fn first_texture(app: &UDrawApp) -> Option<Texture> {
-    app.selection.iter().find_map(|&id| app.doc.doc.shape(id)?.1.fill.as_ref()?.texture())
+    app.selected_shapes().into_iter().find_map(|id| app.doc.doc.shape(id)?.1.fill.as_ref()?.texture())
 }
 
 /// Команды, которые меняют заливку каждой редактируемой фигуры выделения.
 fn restyle(app: &UDrawApp, mut edit: impl FnMut(&Geometry, &mut Style)) -> Vec<Box<dyn Command>> {
     let doc = &app.doc.doc;
-    app.selection
-        .iter()
-        .filter(|&&id| doc.is_editable(id))
-        .filter_map(|&id| {
+    app.selected_shapes()
+        .into_iter()
+        .filter(|&id| doc.is_editable(id))
+        .filter_map(|id| {
             let (geometry, style) = doc.shape(id)?;
             let mut new = style.clone();
             edit(geometry, &mut new);

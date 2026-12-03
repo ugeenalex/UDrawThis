@@ -50,7 +50,11 @@ pub fn rasterize_layer(doc: &Document, layer: NodeId) -> Result<LayerRaster, Exp
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
         return Err(ExportError::Canvas(w, h));
     }
-    let ops = build_layer(doc, layer, SceneOptions { background: false, hidden_layers: true, layer_effects: false });
+    let ops = build_layer(
+        doc,
+        layer,
+        SceneOptions { background: false, hidden_layers: true, layer_effects: false, focus: None },
+    );
     let pixmap = render_to_pixmap(&ops, w, h, Affine::IDENTITY).ok_or(ExportError::Canvas(w, h))?;
     let content = alpha_bounds(&pixmap);
     Ok(LayerRaster { pixmap, content })

@@ -7,7 +7,9 @@ use crate::app::UDrawApp;
 use std::collections::HashMap;
 use ud_model::command::{AddBrush, SetStyle};
 use ud_model::kurbo::{Affine, Rect, Shape};
-use ud_model::{BrushDef, BrushId, BrushKind, Command, Document, GroupKey, ImageAsset, ImageId, Node, NodeKind, Style};
+use ud_model::{
+    BrushDef, BrushId, BrushKind, Command, Document, GroupKey, ImageAsset, ImageId, Node, NodeKind, NodeTree, Style,
+};
 
 /// Кисти и картинки документа-источника, нужные скопированному оформлению.
 #[derive(Clone, Debug, Default)]
@@ -39,10 +41,10 @@ impl Deps {
     }
 }
 
-/// Скопированные фигуры.
+/// Скопированные объекты (группы — вместе с содержимым).
 #[derive(Clone, Debug)]
 pub struct NodeClip {
-    pub nodes: Vec<Node>,
+    pub nodes: Vec<NodeTree>,
     deps: Deps,
 }
 
@@ -57,14 +59,14 @@ pub struct StyleClip {
 fn style_of(node: &Node) -> Option<&Style> {
     match &node.kind {
         NodeKind::Shape { style, .. } => Some(style),
-        NodeKind::Layer { .. } => None,
+        NodeKind::Layer { .. } | NodeKind::Group { .. } => None,
     }
 }
 
 impl NodeClip {
     #[must_use]
-    pub fn new(doc: &Document, source: u64, nodes: Vec<Node>) -> Self {
-        let deps = Deps::collect(doc, source, nodes.iter().filter_map(style_of));
+    pub fn new(doc: &Document, source: u64, nodes: Vec<NodeTree>) -> Self {
+        let deps = Deps::collect(doc, source, nodes.iter().flat_map(NodeTree::nodes).filter_map(style_of));
         Self { nodes, deps }
     }
 }
@@ -122,16 +124,18 @@ impl UDrawApp {
     }
 
     /// Узлы буфера для вставки в активный документ (с перенесёнными кистями и картинками).
-    pub(crate) fn clipboard_nodes(&mut self, group: GroupKey) -> Vec<Node> {
+    pub(crate) fn clipboard_nodes(&mut self, group: GroupKey) -> Vec<NodeTree> {
         let Some(clip) = self.clipboard.clone() else { return Vec::new() };
         let Some(map) = self.import_deps(&clip.deps, group) else { return clip.nodes };
         clip.nodes
             .into_iter()
-            .map(|mut node| {
-                if let NodeKind::Shape { style, .. } = &mut node.kind {
-                    *style = map.style(style.clone());
+            .map(|mut tree| {
+                for node in tree.nodes_mut() {
+                    if let NodeKind::Shape { style, .. } = &mut node.kind {
+                        *style = map.style(style.clone());
+                    }
                 }
-                node
+                tree
             })
             .collect()
     }
@@ -140,7 +144,7 @@ impl UDrawApp {
     pub(crate) fn copy_style(&mut self) {
         let doc = &self.doc.doc;
         let Some((geometry, style)) =
-            self.selection.iter().find(|&&id| doc.is_editable(id)).and_then(|&id| doc.shape(id))
+            self.selected_shapes().into_iter().find(|&id| doc.is_editable(id)).and_then(|id| doc.shape(id))
         else {
             return;
         };
@@ -159,10 +163,10 @@ impl UDrawApp {
         let style = map.map_or_else(|| clip.style.clone(), |m| m.style(clip.style.clone()));
         let doc = &self.doc.doc;
         let commands: Vec<Box<dyn Command>> = self
-            .selection
-            .iter()
-            .filter(|&&id| doc.is_editable(id))
-            .filter_map(|&id| {
+            .selected_shapes()
+            .into_iter()
+            .filter(|&id| doc.is_editable(id))
+            .filter_map(|id| {
                 let (geometry, current) = doc.shape(id)?;
                 let bounds = geometry.to_bezpath().bounding_box();
                 let shift = Affine::translate(bounds.center() - clip.bounds.center());

@@ -21,10 +21,11 @@ pub enum PathfinderError {
 
 /// Редактируемые фигуры выделения в порядке отрисовки, снизу вверх.
 pub(crate) fn paint_order(doc: &Document, selection: &[NodeId]) -> Vec<NodeId> {
+    let selected = doc.expand_shapes(selection);
     let mut out = Vec::new();
     for layer in doc.drawing_layers() {
         doc.visit_shapes(layer, &mut |id, _| {
-            if selection.contains(&id) && doc.is_editable(id) {
+            if selected.contains(&id) && doc.is_editable(id) {
                 out.push(id);
             }
         });

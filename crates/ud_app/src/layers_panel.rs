@@ -4,11 +4,13 @@
 //! «Новая папка», «Удалить». Слои и папки перетаскиваются: между строками —
 //! порядок, на папку — внутрь неё. Ctrl+щелчок добавляет слой к выделению
 //! или убирает его, Shift+щелчок выделяет диапазон; удаление, перетаскивание,
-//! наложение и непрозрачность действуют на все выделенные слои. Выделение
-//! связано с холстом: выбор слоёв выделяет их фигуры, а выделение фигур на
-//! холсте отмечает слои, в которых они лежат.
+//! наложение и непрозрачность действуют на все выделенные слои. Щелчок по
+//! пустому месту списка снимает выделение слоёв. Ctrl+G и «Новая папка» кладут
+//! выделенные слои в новую папку (без выделения — пустая папка). Выделение
+//! связано с холстом: выбор слоёв выделяет их объекты одной общей рамкой,
+//! а выделение объектов на холсте отмечает слои, в которых они лежат.
 
-use crate::app::UDrawApp;
+use crate::app::{Focus, UDrawApp};
 use crate::i18n::tr;
 use crate::icons;
 use crate::theme::{self, LAYER_COLORS, LIST_ROW_HEIGHT};
@@ -93,6 +95,9 @@ pub struct LayersPanel {
     anchor: Option<NodeId>,
     /// Выделение на холсте, с которым панель уже согласована.
     seen_selection: Vec<NodeId>,
+    /// Активный слой, с которым панель уже согласована: его смена вне панели
+    /// (новый слой, выбор на холсте) делает выделенным только его.
+    seen_active: Option<NodeId>,
     pub(crate) canvas_edit: Option<(u32, u32)>,
     collapsed: HashSet<NodeId>,
     dragging: Option<NodeId>,
@@ -178,13 +183,61 @@ fn layers_of_shapes(doc: &Document, shapes: &[NodeId]) -> Vec<NodeId> {
     layers
 }
 
-/// Доступные для правки фигуры выделенных слоёв и папок (`order` — все строки сверху вниз).
-fn shapes_of_layers(doc: &Document, order: &[NodeId], layers: &[NodeId]) -> Vec<NodeId> {
+/// Доступные для правки объекты (фигуры и группы) выделенных слоёв и папок
+/// (`order` — все строки сверху вниз).
+fn objects_of_layers(doc: &Document, order: &[NodeId], layers: &[NodeId]) -> Vec<NodeId> {
     outermost(doc, order, layers)
         .into_iter()
-        .flat_map(|layer| doc.shapes_in(layer))
+        .flat_map(|layer| doc.objects_in(layer))
         .filter(|&id| doc.is_editable(id))
         .collect()
+}
+
+/// Все строки панели сверху вниз, включая содержимое свёрнутых папок.
+fn all_rows(doc: &Document) -> Vec<NodeId> {
+    rows(doc, &HashSet::new()).into_iter().map(|r| r.id).collect()
+}
+
+/// Ctrl+G в панели и кнопка «Новая папка»: выделенные слои и папки переносятся
+/// в новую папку на месте верхнего из них; без выделения — пустая папка.
+pub fn group_into_folder(app: &mut UDrawApp) {
+    let doc = &app.doc.doc;
+    let order = all_rows(doc);
+    let selected = outermost(doc, &order, &app.layers_panel.selected);
+    let name = doc.unique_layer_name(tr("Папка"));
+    let key = ud_tools::next_group();
+    let (parent, index) = match selected.first() {
+        Some(&top) => match doc.position_of(top) {
+            Some((parent, index)) => (parent, Some(index + 1)),
+            None => return,
+        },
+        None => insert_place(doc, app.active_layer),
+    };
+    let before = doc.children_of(parent).to_vec();
+    let label = if selected.is_empty() { "новая папка" } else { "папка из слоёв" };
+    app.execute_all(vec![Box::new(AddNode::new(label, Node::folder(name), parent, index))], Some(key));
+    let doc = &app.doc.doc;
+    let Some(&folder) = doc.children_of(parent).iter().find(|id| !before.contains(id)) else { return };
+    // `selected` сверху вниз, в папке дети снизу вверх.
+    let moves: Vec<Box<dyn Command>> = selected
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, &id)| Box::new(ReparentNode::new(label, id, Some(folder), i)) as Box<dyn Command>)
+        .collect();
+    app.execute_all(moves, Some(key));
+    app.doc.history.seal();
+    let doc = &app.doc.doc;
+    app.active_layer = Some(folder);
+    app.isolation = None;
+    let panel = &mut app.layers_panel;
+    panel.collapsed.remove(&folder);
+    panel.selected = vec![folder];
+    panel.anchor = Some(folder);
+    panel.seen_active = Some(folder);
+    app.selection = objects_of_layers(doc, &all_rows(doc), &[folder]);
+    app.merged_selection = true;
+    panel.seen_selection.clone_from(&app.selection);
 }
 
 /// Команды переноса нескольких узлов: первый встаёт на место бросания,
@@ -251,14 +304,17 @@ fn stripe(id: NodeId) -> Color32 {
 
 pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let palette = theme::palette(ui.ctx());
+    if ui.ui_contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
+        app.focus = Focus::Layers;
+    }
     let mut commands: Vec<Box<dyn Command>> = Vec::new();
     // Куда добавят новый слой или папку и кто там уже был: новый узел станет активным.
     let place = insert_place(&app.doc.doc, app.active_layer).0;
     let siblings_before = app.doc.doc.children_of(place).to_vec();
     sync_with_canvas(app);
 
-    // Кнопки внизу панели; вставка картинки открывает диалог, поэтому идёт после панели.
-    let picture = egui::Panel::bottom("layers-buttons")
+    // Кнопки внизу панели; вставка картинки и папка из выделенных слоёв — после панели.
+    let (picture, new_folder) = egui::Panel::bottom("layers-buttons")
         .frame(egui::Frame::new().fill(palette.header))
         .resizable(false)
         .show(ui, |ui| bottom_bar(app, ui, &mut commands))
@@ -278,6 +334,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut click = None;
     let mut drop_target = None;
     let mut flags: Vec<(NodeId, Flag)> = Vec::new();
+    let mut clear = false;
     let pointer = ui.input(|i| i.pointer.latest_pos());
 
     egui::ScrollArea::vertical().id_salt("layers-list").auto_shrink([false, false]).show(ui, |ui| {
@@ -413,6 +470,11 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 panel.renaming = Some(Rename { id, text: props.name.clone(), focused: false });
             }
         }
+        // Пустое место под строками: щелчок снимает выделение слоёв.
+        let rest = ui.allocate_response(ui.available_size().max(Vec2::new(0.0, 8.0)), Sense::click());
+        if rest.clicked() {
+            clear = true;
+        }
     });
     // Слой удалили или спрятали в свёрнутую папку — поля больше нет, переименование закончено.
     if panel.renaming.as_ref().is_some_and(|r| !rows.iter().any(|row| row.id == r.id)) {
@@ -424,10 +486,18 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
         if mode != ClickMode::Range {
             panel.anchor = Some(id);
         }
-        app.selection = shapes_of_layers(doc, &order, &selected);
+        app.selection = objects_of_layers(doc, &order, &selected);
+        app.merged_selection = true;
+        app.isolation = None;
         panel.seen_selection.clone_from(&app.selection);
         panel.selected = selected;
+        panel.seen_active = Some(active);
         app.active_layer = Some(active);
+    } else if clear {
+        panel.selected.clear();
+        app.selection.clear();
+        app.isolation = None;
+        panel.seen_selection.clear();
     }
     if panel.dragging.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -459,6 +529,9 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     if let Some(reference) = picture {
         app.add_picture(reference);
     }
+    if new_folder {
+        group_into_folder(app);
+    }
 }
 
 fn paint_drop_marker(ui: &egui::Ui, rect: Rect, target: DropTarget, accent: Color32) {
@@ -481,8 +554,11 @@ fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Co
     let mut opacity_edit = Vec::new();
     let doc = &app.doc.doc;
     let Some(props) = app.active_layer.and_then(|id| doc.node(id)).map(Node::props) else { return opacity_edit };
+    // Без выделения слоёв поля относятся к активному слою.
+    let selected = &app.layers_panel.selected;
+    let ids: Vec<NodeId> = if selected.is_empty() { app.active_layer.into_iter().collect() } else { selected.clone() };
     let targets: Vec<(NodeId, NodeProps)> =
-        app.layers_panel.selected.iter().filter_map(|&id| doc.node(id).map(|n| (id, n.props()))).collect();
+        ids.iter().filter_map(|&id| doc.node(id).map(|n| (id, n.props()))).collect();
     widgets::panel_body(ui, |ui| {
         ui.horizontal(|ui| {
             let field_width = 72.0;
@@ -513,14 +589,16 @@ fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Co
     opacity_edit
 }
 
-/// Кнопки внизу панели. Возвращает просьбу вставить картинку: `true` — как референс.
-fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Command>>) -> Option<bool> {
+/// Кнопки внизу панели. Возвращает просьбу вставить картинку (`true` — как референс)
+/// и просьбу сделать папку из выделенных слоёв.
+fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Command>>) -> (Option<bool>, bool) {
     let doc = &app.doc.doc;
     let active = app.active_layer;
     let removed = app.layers_panel.selected.clone();
     // Последний слой с фигурами не удаляется: рисовать было бы некуда.
     let remaining = doc.drawing_layers().into_iter().filter(|&l| !removed.iter().any(|&r| doc.is_inside(l, r))).count();
     let mut picture = None;
+    let mut new_folder = false;
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), theme::HEADER_HEIGHT),
         egui::Layout::right_to_left(egui::Align::Center),
@@ -536,10 +614,9 @@ fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Comm
                         .map(|id| Box::new(RemoveNode::new(id)) as Box<dyn Command>),
                 );
             }
-            if widgets::icon_button(ui, icons::FOLDER_PLUS, true, tr("Новая папка")).clicked() {
-                let (parent, index) = insert_place(doc, active);
-                let name = doc.unique_layer_name(tr("Папка"));
-                commands.push(Box::new(AddNode::new("новая папка", Node::folder(name), parent, index)));
+            let folder_tip = tr("Новая папка: выделенные слои переносятся в неё (Ctrl+G)");
+            if widgets::icon_button(ui, icons::FOLDER_PLUS, true, folder_tip).clicked() {
+                new_folder = true;
             }
             if widgets::icon_button(ui, icons::LAYER_PLUS, true, tr("Новый слой")).clicked() {
                 let (parent, index) = insert_place(doc, active);
@@ -566,7 +643,7 @@ fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Comm
             }
         },
     );
-    picture
+    (picture, new_folder)
 }
 
 /// Переносит в панель выделение, сделанное на холсте: отмечены все слои
@@ -592,8 +669,14 @@ fn sync_with_canvas(app: &mut UDrawApp) {
 impl LayersPanel {
     /// Чистит выделение от удалённых узлов и держит активный слой внутри него:
     /// активный слой меняют и вне панели (выбор фигуры на холсте, новый слой).
+    /// Выделение слоёв можно снять щелчком по пустому месту, но смена активного
+    /// слоя вне панели снова выделяет его.
     fn keep_active_selected(&mut self, doc: &Document, active: Option<NodeId>) {
         self.selected.retain(|&id| doc.node(id).is_some_and(Node::is_layer));
+        if active == self.seen_active {
+            return;
+        }
+        self.seen_active = active;
         match active {
             Some(a) if !self.selected.contains(&a) => {
                 self.selected = vec![a];
@@ -676,7 +759,7 @@ fn paint_checker(painter: &egui::Painter, rect: Rect) {
 
 /// Слой без собственных эффектов на прозрачном фоне, в двойном разрешении миниатюры.
 fn render_thumb(ctx: &egui::Context, doc: &Document, id: NodeId) -> TextureHandle {
-    let opts = SceneOptions { background: false, hidden_layers: true, layer_effects: false };
+    let opts = SceneOptions { background: false, hidden_layers: true, layer_effects: false, focus: None };
     let ops = build_layer(doc, id, opts);
     let scale = 2.0 * ctx.pixels_per_point();
     let size = fit_rect(Rect::from_min_size(Pos2::ZERO, THUMB), doc).size() * scale;
@@ -754,12 +837,12 @@ mod tests {
         let order: Vec<NodeId> = rows(&doc, &HashSet::new()).into_iter().map(|r| r.id).collect();
 
         assert_eq!(layers_of_shapes(&doc, &[s4, s1, s2]), vec![c, a]);
-        assert_eq!(shapes_of_layers(&doc, &order, &[a, b]).len(), 3);
+        assert_eq!(objects_of_layers(&doc, &order, &[a, b]).len(), 3);
         // Папка и её слой вместе не дают повторов.
-        assert_eq!(shapes_of_layers(&doc, &order, &[f, c]), vec![s4]);
+        assert_eq!(objects_of_layers(&doc, &order, &[f, c]), vec![s4]);
         // Фигуры заблокированного слоя не выделяются.
         doc.set_locked(b, true).unwrap();
-        assert!(!shapes_of_layers(&doc, &order, &[b]).contains(&s3));
+        assert!(!objects_of_layers(&doc, &order, &[b]).contains(&s3));
     }
 
     #[test]

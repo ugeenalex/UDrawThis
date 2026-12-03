@@ -14,6 +14,8 @@ fn ctx(doc: &Document) -> ToolCtx<'_> {
         zoom: 1.0,
         smoothing: 0.5,
         selection: &[],
+        isolation: None,
+        merged: false,
     }
 }
 
@@ -33,7 +35,7 @@ fn only_shape(doc: &Document) -> Geometry {
     assert_eq!(children.len(), 1, "ожидалась одна фигура");
     match &doc.node(children[0]).unwrap().kind {
         NodeKind::Shape { geometry, .. } => geometry.clone(),
-        NodeKind::Layer { .. } => panic!("ожидалась фигура"),
+        NodeKind::Layer { .. } | NodeKind::Group { .. } => panic!("ожидалась фигура"),
     }
 }
 

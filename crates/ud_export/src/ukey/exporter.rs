@@ -2,7 +2,7 @@ use crate::slug::slug;
 use crate::{CroppedSprite, ExportError, ExportReport, Exporter, rasterize_layer, write_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 use ud_model::{BlendMode, Document, NodeId};
@@ -35,6 +35,9 @@ struct Sidecar {
     /// Ключ слоя → левый верхний угол его PNG на холсте.
     #[serde(default)]
     offsets: BTreeMap<u64, [u32; 2]>,
+    /// Ключ папки → её часть-родитель (у группы нет спрайта, по нему её не найти).
+    #[serde(default)]
+    folders: BTreeMap<u64, PartId>,
 }
 
 impl Sidecar {
@@ -50,8 +53,36 @@ struct PreparedLayer<'a> {
     name: &'a str,
     visible: bool,
     opacity: f32,
+    /// Папка, в которой лежит слой: её часть станет родителем.
+    folder: Option<NodeId>,
     sprite: String,
     image: CroppedSprite,
+}
+
+/// Папка, подготовленная к записи: часть-группа без картинки.
+struct PreparedFolder<'a> {
+    id: NodeId,
+    name: &'a str,
+    visible: bool,
+    opacity: f32,
+    folder: Option<NodeId>,
+    /// Габариты картинок всех слоёв папки на холсте: центр — точка вращения.
+    bounds: [f32; 4],
+}
+
+/// Что вносится в риг, в прямом порядке обхода (папка раньше своего содержимого).
+enum Prepared<'a> {
+    Folder(PreparedFolder<'a>),
+    Layer(PreparedLayer<'a>),
+}
+
+impl Prepared<'_> {
+    const fn folder(&self) -> Option<NodeId> {
+        match self {
+            Self::Folder(f) => f.folder,
+            Self::Layer(l) => l.folder,
+        }
+    }
 }
 
 impl Exporter for UkeyExporter {
@@ -75,12 +106,17 @@ impl Exporter for UkeyExporter {
         let sidecar_path = abs_sprite_dir.join(SIDECAR);
         let mut sidecar = Sidecar::load(&sidecar_path);
 
-        let layers = prepare_layers(doc, &sprite_dir, &mut report)?;
-        let previous_sprites = merge(&mut project, &layers, &sprite_dir, &sidecar, &mut report);
+        let items = prepare(doc, &sprite_dir, &mut report)?;
+        let (previous_sprites, folders) = merge(&mut project, &items, &sprite_dir, &sidecar, &mut report);
         format::validate(&project).map_err(ExportError::UkeyInvalid)?;
+        sidecar.folders = folders;
 
         fs::create_dir_all(&abs_sprite_dir).map_err(ExportError::io(&abs_sprite_dir))?;
-        for layer in &layers {
+        let layers = items.iter().filter_map(|item| match item {
+            Prepared::Layer(layer) => Some(layer),
+            Prepared::Folder(_) => None,
+        });
+        for layer in layers {
             let file = project_dir.join(&layer.sprite);
             write_atomic(&file, &layer.image.png)?;
             report.files.push(file);
@@ -140,34 +176,130 @@ fn parse_existing(bytes: &[u8]) -> Result<Project, ExportError> {
     Ok(project)
 }
 
-fn prepare_layers<'a>(
+/// Слои и папки документа для экспорта. Папка становится частью-группой,
+/// её слои — дочерними частями; пустые папки и референсы пропускаются.
+fn prepare<'a>(
     doc: &'a Document,
     sprite_dir: &str,
     report: &mut ExportReport,
-) -> Result<Vec<PreparedLayer<'a>>, ExportError> {
-    // Папки не становятся частями: слои из них идут в корень с учётом видимости папок.
-    doc.export_layers()
-        .into_iter()
-        .filter_map(|id| doc.node(id).map(|node| (id, node)))
-        .map(|(id, node)| {
-            let (visible, opacity) = doc.effective_visibility(id);
-            if node.blend != BlendMode::Normal {
+) -> Result<Vec<Prepared<'a>>, ExportError> {
+    fn walk<'a>(
+        doc: &'a Document,
+        ids: &[NodeId],
+        exported: &[NodeId],
+        sprite_dir: &str,
+        report: &mut ExportReport,
+        out: &mut Vec<Prepared<'a>>,
+    ) -> Result<(), ExportError> {
+        for &id in ids {
+            let Some(node) = doc.node(id) else { continue };
+            let folder = node.parent.filter(|p| doc.node(*p).is_some_and(ud_model::Node::is_folder));
+            if node.blend != BlendMode::Normal && (node.is_folder() || exported.contains(&id)) {
                 report.warnings.push(format!(
                     "режим «{}» слоя «{}» в .ukey не переносится",
                     node.blend.label(),
                     node.name
                 ));
             }
-            Ok(PreparedLayer {
-                id,
-                name: &node.name,
-                visible,
-                opacity,
-                sprite: format!("{sprite_dir}/{}_{}.png", id.raw(), slug(&node.name)),
-                image: rasterize_layer(doc, id)?.cropped(&node.name)?,
-            })
-        })
-        .collect()
+            if node.is_folder() {
+                let at = out.len();
+                walk(doc, node.children(), exported, sprite_dir, report, out)?;
+                let bounds = out[at..]
+                    .iter()
+                    .filter_map(|item| match item {
+                        Prepared::Layer(l) => Some(sprite_rect(&l.image)),
+                        Prepared::Folder(_) => None,
+                    })
+                    .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+                // Папка без экспортируемых слоёв (пустая, референсы) части не даёт.
+                if let Some(bounds) = bounds {
+                    let item = PreparedFolder {
+                        id,
+                        name: &node.name,
+                        visible: node.visible,
+                        opacity: node.opacity,
+                        folder,
+                        bounds,
+                    };
+                    out.insert(at, Prepared::Folder(item));
+                }
+            } else if exported.contains(&id) {
+                out.push(Prepared::Layer(PreparedLayer {
+                    id,
+                    name: &node.name,
+                    visible: node.visible,
+                    opacity: node.opacity,
+                    folder,
+                    sprite: format!("{sprite_dir}/{}_{}.png", id.raw(), slug(&node.name)),
+                    image: rasterize_layer(doc, id)?.cropped(&node.name)?,
+                }));
+            }
+        }
+        Ok(())
+    }
+    let exported = doc.export_layers();
+    let mut out = Vec::new();
+    walk(doc, doc.layers(), &exported, sprite_dir, report, &mut out)?;
+    Ok(out)
+}
+
+/// Прямоугольник картинки на холсте: `[x0, y0, x1, y1]`.
+#[allow(clippy::cast_precision_loss)]
+fn sprite_rect(image: &CroppedSprite) -> [f32; 4] {
+    let ([x, y], [w, h]) = (image.offset.map(|v| v as f32), image.size.map(|v| v as f32));
+    [x, y, x + w, y + h]
+}
+
+/// Сдвиг пространства части относительно мира: мировая точка = локальная + сдвиг.
+/// Повороты и масштабы родителей не учитываются: части-папки их не получают при экспорте.
+fn space_offset(rig: &format::Rig, mut part: Option<PartId>) -> [f32; 2] {
+    let mut offset = [0.0, 0.0];
+    while let Some(p) = part.and_then(|id| rig.get(id)) {
+        offset[0] += p.base.pos[0] - p.pivot[0];
+        offset[1] += p.base.pos[1] - p.pivot[1];
+        part = p.parent;
+    }
+    offset
+}
+
+/// Добавляет часть в конец детей родителя (или корней).
+fn attach(rig: &mut format::Rig, id: PartId, parent: Option<PartId>) {
+    let list = match parent.and_then(|p| rig.get_mut(p)) {
+        Some(p) => &mut p.children,
+        None => &mut rig.roots,
+    };
+    if !list.contains(&id) {
+        list.push(id);
+    }
+}
+
+/// Переносит существующую часть к другому родителю (слой положили в папку или вынули
+/// из неё), сохраняя её место в мире: анимация — смещения от эталона и не меняется.
+fn ensure_parent(rig: &mut format::Rig, id: PartId, parent: Option<PartId>) {
+    let Some(old) = rig.get(id).map(|p| p.parent) else { return };
+    if old == parent || parent == Some(id) {
+        return;
+    }
+    let (from, to) = (space_offset(rig, old), space_offset(rig, parent));
+    match old.and_then(|p| rig.get_mut(p)) {
+        Some(p) => p.children.retain(|&c| c != id),
+        None => rig.roots.retain(|&c| c != id),
+    }
+    if let Some(part) = rig.get_mut(id) {
+        part.parent = parent;
+        part.base.pos[0] += from[0] - to[0];
+        part.base.pos[1] += from[1] - to[1];
+    }
+    attach(rig, id, parent);
+}
+
+/// Эффект прозрачности для новой части.
+fn alpha_extra(opacity: f32) -> Map<String, Value> {
+    let mut extra = Map::new();
+    if opacity < 1.0 {
+        extra.insert("effect".into(), json!({ "alpha_on": true, "alpha": opacity }));
+    }
+    extra
 }
 
 /// Ключ слоя из пути спрайта `<dir>/<id>_<slug>.png`.
@@ -176,69 +308,112 @@ fn layer_key(sprite: &str, sprite_dir: &str) -> Option<u64> {
     file.split_once('_')?.0.parse().ok()
 }
 
-/// Вносит слои в проект. Возвращает пути спрайтов, которые больше не нужны.
+/// Вносит слои и папки в проект. Возвращает пути спрайтов, которые больше не
+/// нужны, и части папок для файла компаньона.
 fn merge(
     project: &mut Project,
-    layers: &[PreparedLayer<'_>],
+    items: &[Prepared<'_>],
     sprite_dir: &str,
     sidecar: &Sidecar,
     report: &mut ExportReport,
-) -> Vec<String> {
+) -> (Vec<String>, BTreeMap<u64, PartId>) {
     let origin = project.canvas.origin;
     let mut stale = Vec::new();
+    let mut folders = BTreeMap::new();
+    let mut parts: HashMap<NodeId, PartId> = HashMap::new();
     let mut next_z = project.rig.iter().map(|(_, p)| p.z + 1).max().unwrap_or(0);
 
-    for layer in layers {
-        let key = layer.id.raw();
-        let existing = project
-            .rig
-            .iter()
-            .find(|(_, part)| part.sprite.as_deref().and_then(|s| layer_key(s, sprite_dir)) == Some(key))
-            .map(|(id, _)| id);
-
-        if let Some(id) = existing {
-            // Анимационные данные (pivot, base, z, эффекты) принадлежат UKeyAnimate. Меняется
-            // только привязка к картинке, если рисунок сдвинул границы обрезки.
-            let [ox, oy] = sidecar.offsets.get(&key).copied().unwrap_or([0, 0]);
-            let [nx, ny] = layer.image.offset;
-            #[allow(clippy::cast_precision_loss)]
-            let shift = [ox as f32 - nx as f32, oy as f32 - ny as f32];
-            shift_image_space(&mut project.rig, id, shift);
-            let Some(part) = project.rig.get_mut(id) else { continue };
-            part.name = layer.name.to_owned();
-            if part.sprite.as_deref() != Some(layer.sprite.as_str()) {
-                stale.extend(part.sprite.replace(layer.sprite.clone()));
+    for item in items {
+        let parent = item.folder().and_then(|f| parts.get(&f).copied());
+        match item {
+            Prepared::Folder(folder) => {
+                let key = folder.id.raw();
+                let existing = sidecar
+                    .folders
+                    .get(&key)
+                    .copied()
+                    .filter(|&id| project.rig.get(id).is_some_and(|p| p.sprite.is_none()));
+                let id = if let Some(id) = existing {
+                    ensure_parent(&mut project.rig, id, parent);
+                    if let Some(part) = project.rig.get_mut(id) {
+                        part.name = folder.name.to_owned();
+                    }
+                    report.updated += 1;
+                    id
+                } else {
+                    // Локальные координаты группы — пиксели холста, pivot — центр её слоёв.
+                    let [x0, y0, x1, y1] = folder.bounds;
+                    let pivot = [f32::midpoint(x0, x1), f32::midpoint(y0, y1)];
+                    let space = space_offset(&project.rig, parent);
+                    let id = project.rig.insert(Part {
+                        name: folder.name.to_owned(),
+                        parent,
+                        children: Vec::new(),
+                        sprite: None,
+                        pivot,
+                        base: Transform::at([pivot[0] - origin[0] - space[0], pivot[1] - origin[1] - space[1]]),
+                        z: next_z,
+                        visible: folder.visible,
+                        extra: alpha_extra(folder.opacity),
+                    });
+                    attach(&mut project.rig, id, parent);
+                    next_z += 1;
+                    report.created += 1;
+                    id
+                };
+                parts.insert(folder.id, id);
+                folders.insert(key, id);
             }
-            report.updated += 1;
-            continue;
-        }
+            Prepared::Layer(layer) => {
+                let key = layer.id.raw();
+                let existing = project
+                    .rig
+                    .iter()
+                    .find(|(_, part)| part.sprite.as_deref().and_then(|s| layer_key(s, sprite_dir)) == Some(key))
+                    .map(|(id, _)| id);
 
-        // Картинка обрезана по рисунку: её левый верхний угол лежит на холсте в `offset`,
-        // то есть в мировой точке offset − origin. Pivot — центр картинки в её пикселях.
-        // M = T(pos)·T(−pivot) ⇒ pos = offset + pivot − origin.
-        #[allow(clippy::cast_precision_loss)]
-        let ([ox, oy], [w, h]) = (layer.image.offset.map(|v| v as f32), layer.image.size.map(|v| v as f32));
-        let pivot = [w / 2.0, h / 2.0];
-        let mut extra = Map::new();
-        if layer.opacity < 1.0 {
-            extra.insert("effect".into(), json!({ "alpha_on": true, "alpha": layer.opacity }));
+                if let Some(id) = existing {
+                    // Анимационные данные (pivot, base, z, эффекты) принадлежат UKeyAnimate. Меняется
+                    // только привязка к картинке, если рисунок сдвинул границы обрезки, и родитель.
+                    let [ox, oy] = sidecar.offsets.get(&key).copied().unwrap_or([0, 0]);
+                    let [nx, ny] = layer.image.offset;
+                    #[allow(clippy::cast_precision_loss)]
+                    let shift = [ox as f32 - nx as f32, oy as f32 - ny as f32];
+                    shift_image_space(&mut project.rig, id, shift);
+                    ensure_parent(&mut project.rig, id, parent);
+                    let Some(part) = project.rig.get_mut(id) else { continue };
+                    part.name = layer.name.to_owned();
+                    if part.sprite.as_deref() != Some(layer.sprite.as_str()) {
+                        stale.extend(part.sprite.replace(layer.sprite.clone()));
+                    }
+                    report.updated += 1;
+                    continue;
+                }
+
+                // Картинка обрезана по рисунку: её левый верхний угол лежит на холсте в `offset`,
+                // то есть в мировой точке offset − origin. Pivot — центр картинки в её пикселях.
+                // M = T(pos)·T(−pivot) ⇒ pos = offset + pivot − origin − сдвиг пространства родителя.
+                let [x0, y0, x1, y1] = sprite_rect(&layer.image);
+                let pivot = [(x1 - x0) / 2.0, (y1 - y0) / 2.0];
+                let space = space_offset(&project.rig, parent);
+                let id: PartId = project.rig.insert(Part {
+                    name: layer.name.to_owned(),
+                    parent,
+                    children: Vec::new(),
+                    sprite: Some(layer.sprite.clone()),
+                    pivot,
+                    base: Transform::at([x0 + pivot[0] - origin[0] - space[0], y0 + pivot[1] - origin[1] - space[1]]),
+                    z: next_z,
+                    visible: layer.visible,
+                    extra: alpha_extra(layer.opacity),
+                });
+                attach(&mut project.rig, id, parent);
+                next_z += 1;
+                report.created += 1;
+            }
         }
-        let id: PartId = project.rig.insert(Part {
-            name: layer.name.to_owned(),
-            parent: None,
-            children: Vec::new(),
-            sprite: Some(layer.sprite.clone()),
-            pivot,
-            base: Transform::at([ox + pivot[0] - origin[0], oy + pivot[1] - origin[1]]),
-            z: next_z,
-            visible: layer.visible,
-            extra,
-        });
-        project.rig.roots.push(id);
-        next_z += 1;
-        report.created += 1;
     }
-    stale
+    (stale, folders)
 }
 
 /// Картинка части сдвинулась внутри холста: точка, бывшая в пикселе `q`, теперь

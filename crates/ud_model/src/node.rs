@@ -1,7 +1,7 @@
 use crate::{BlendMode, Geometry, NodeId, Style};
 use serde::{Deserialize, Serialize};
 
-/// Узел дерева документа: слой или фигура.
+/// Узел дерева документа: слой, фигура или группа фигур.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub name: String,
@@ -32,6 +32,11 @@ pub enum NodeKind {
         geometry: Geometry,
         style: Style,
     },
+    /// Группа объектов внутри слоя: фигуры склеены, но не слиты. Двигается,
+    /// масштабируется и оформляется как один объект; в экспорт уходит в составе слоя.
+    Group {
+        children: Vec<NodeId>,
+    },
 }
 
 impl Node {
@@ -55,6 +60,12 @@ impl Node {
         }
     }
 
+    /// Группа объектов.
+    #[must_use]
+    pub fn group(name: impl Into<String>) -> Self {
+        Self::with_kind(name, NodeKind::Group { children: Vec::new() })
+    }
+
     #[must_use]
     pub fn shape(name: impl Into<String>, geometry: Geometry, style: Style) -> Self {
         Self::with_kind(name, NodeKind::Shape { geometry, style })
@@ -75,14 +86,14 @@ impl Node {
     #[must_use]
     pub fn children(&self) -> &[NodeId] {
         match &self.kind {
-            NodeKind::Layer { children, .. } => children,
+            NodeKind::Layer { children, .. } | NodeKind::Group { children } => children,
             NodeKind::Shape { .. } => &[],
         }
     }
 
     pub(crate) fn children_mut(&mut self) -> Option<&mut Vec<NodeId>> {
         match &mut self.kind {
-            NodeKind::Layer { children, .. } => Some(children),
+            NodeKind::Layer { children, .. } | NodeKind::Group { children } => Some(children),
             NodeKind::Shape { .. } => None,
         }
     }
@@ -100,6 +111,22 @@ impl Node {
     #[must_use]
     pub const fn is_layer(&self) -> bool {
         matches!(self.kind, NodeKind::Layer { .. })
+    }
+
+    #[must_use]
+    pub const fn is_group(&self) -> bool {
+        matches!(self.kind, NodeKind::Group { .. })
+    }
+
+    #[must_use]
+    pub const fn is_shape(&self) -> bool {
+        matches!(self.kind, NodeKind::Shape { .. })
+    }
+
+    /// Объект холста: фигура или группа (то, что выделяется на холсте).
+    #[must_use]
+    pub const fn is_object(&self) -> bool {
+        !self.is_layer()
     }
 
     #[must_use]

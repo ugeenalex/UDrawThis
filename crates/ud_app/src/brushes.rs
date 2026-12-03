@@ -47,8 +47,9 @@ impl std::fmt::Debug for BrushesPanel {
 /// Кисть выделения (если у всех выделенных фигур одна) или кисть новых обводок.
 fn current_brush(app: &UDrawApp) -> Option<BrushId> {
     let doc = &app.doc.doc;
+    let shapes = app.selected_shapes();
     let mut brushes =
-        app.selection.iter().filter_map(|&id| doc.shape(id)).map(|(_, s)| s.stroke.as_ref().and_then(|s| s.brush));
+        shapes.iter().filter_map(|&id| doc.shape(id)).map(|(_, s)| s.stroke.as_ref().and_then(|s| s.brush));
     match brushes.next() {
         Some(first) if brushes.all(|b| b == first) => first,
         Some(_) => None,
@@ -181,10 +182,10 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
 /// Команды, задающие кисть выделенным фигурам; фигура без обводки её получает.
 fn apply_brush(app: &UDrawApp, brush: Option<BrushId>, template: StrokeStyle) -> Vec<Box<dyn Command>> {
     let doc = &app.doc.doc;
-    app.selection
-        .iter()
-        .filter(|&&id| doc.is_editable(id))
-        .filter_map(|&id| {
+    app.selected_shapes()
+        .into_iter()
+        .filter(|&id| doc.is_editable(id))
+        .filter_map(|id| {
             let mut style = doc.shape(id)?.1.clone();
             let stroke = style.stroke.get_or_insert_with(|| template.clone());
             if stroke.brush == brush {

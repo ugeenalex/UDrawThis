@@ -90,13 +90,18 @@ pub struct SceneOptions {
     pub hidden_layers: bool,
     /// Применять ли прозрачность и режим наложения самого слоя.
     pub layer_effects: bool,
+    /// Группа, в которую вошли двойным щелчком: всё вне её рисуется бледнее.
+    pub focus: Option<NodeId>,
 }
 
 impl Default for SceneOptions {
     fn default() -> Self {
-        Self { background: true, hidden_layers: false, layer_effects: true }
+        Self { background: true, hidden_layers: false, layer_effects: true, focus: None }
     }
 }
+
+/// Во сколько раз бледнее рисуются фигуры вне группы, в которую вошли.
+pub const UNFOCUSED_OPACITY: f32 = 0.3;
 
 /// Допуск аппроксимации обводок в единицах документа.
 const STROKE_TOLERANCE: f64 = 0.05;
@@ -132,7 +137,7 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
     }
     let (opacity, blend) = if opts.layer_effects { (node.opacity, node.blend) } else { (1.0, BlendMode::Normal) };
     match &node.kind {
-        NodeKind::Layer { children, .. } => {
+        NodeKind::Layer { children, .. } | NodeKind::Group { children } => {
             // Обычный слой без прозрачности не требует отдельного буфера.
             let isolated = blend != BlendMode::Normal || opacity < 1.0;
             if isolated {
@@ -149,6 +154,8 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
             let path = geometry.to_bezpath();
             // Удалённая кисть не ломает фигуру: рисуется простая обводка.
             let brush = style.stroke.as_ref().and_then(|s| s.brush).and_then(|id| doc.brush(id)).map(|b| &b.kind);
+            let dimmed = opts.focus.is_some_and(|focus| !doc.is_inside(id, focus));
+            let opacity = if dimmed { opacity * UNFOCUSED_OPACITY } else { opacity };
             push_shape(&path, style, brush, opacity, doc, ops);
         }
     }

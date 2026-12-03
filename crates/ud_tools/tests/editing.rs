@@ -1,7 +1,7 @@
 //! Инструменты правки: выбор, узлы, заливка, B-сплайн.
 
 use kurbo::{Point, Rect, Shape, Vec2};
-use ud_model::command::AddNode;
+use ud_model::command::{AddNode, ReparentNode};
 use ud_model::{
     BezierNode, BezierPath, Document, Geometry, History, Node, NodeId, NodeType, Paint, Primitive, Rgba, Style,
 };
@@ -16,11 +16,34 @@ struct Harness {
     history: History,
     selection: Vec<NodeId>,
     style: Style,
+    /// Группа, в которую вошли двойным щелчком.
+    isolation: Option<NodeId>,
+    /// Сколько раз инструмент попросил продублировать выделение (Alt+перетаскивание).
+    duplicated: usize,
 }
 
 impl Harness {
     fn new() -> Self {
-        Self { doc: Document::default(), history: History::default(), selection: Vec::new(), style: Style::default() }
+        Self {
+            doc: Document::default(),
+            history: History::default(),
+            selection: Vec::new(),
+            style: Style::default(),
+            isolation: None,
+            duplicated: 0,
+        }
+    }
+
+    /// Группа из фигур, как делает Ctrl+G.
+    fn group(&mut self, ids: &[NodeId]) -> NodeId {
+        let layer = self.doc.layers()[0];
+        let cmd = AddNode::new("", Node::group("g"), Some(layer), None);
+        self.history.execute(&mut self.doc, Box::new(cmd)).unwrap();
+        let group = *self.doc.children_of(Some(layer)).last().unwrap();
+        for (i, &id) in ids.iter().enumerate() {
+            self.history.execute(&mut self.doc, Box::new(ReparentNode::new("", id, Some(group), i))).unwrap();
+        }
+        group
     }
 
     fn add(&mut self, geometry: Geometry, style: Style) -> NodeId {
@@ -38,8 +61,13 @@ impl Harness {
             zoom: 1.0,
             smoothing: 0.5,
             selection: &self.selection,
+            isolation: self.isolation,
+            merged: false,
         };
         let out = tool.on_event(&ev, &ctx);
+        if out.duplicate.is_some() {
+            self.duplicated += 1;
+        }
         self.history.execute_all(&mut self.doc, out.commands, out.group).unwrap();
         if let Some(sel) = out.select {
             self.selection = sel;
@@ -107,6 +135,53 @@ fn select_marquee_and_shift_toggle() {
     h.click(&mut tool, Point::new(500.0, 500.0), NONE);
     h.send(&mut tool, InputEvent::Key(ToolKey::Escape));
     assert!(h.selection.is_empty());
+}
+
+#[test]
+fn group_is_selected_and_moved_as_one() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), filled());
+    let b = h.add(rect(100.0, 0.0), filled());
+    let g = h.group(&[a, b]);
+    let mut tool = SelectTool::default();
+    h.drag(&mut tool, Point::new(10.0, 10.0), Point::new(20.0, 30.0), NONE);
+    assert_eq!(h.selection, vec![g]);
+    assert_eq!(h.geometry(a), rect(10.0, 20.0));
+    assert_eq!(h.geometry(b), rect(110.0, 20.0));
+    // Рамка и ручки — по обеим фигурам группы.
+    let ctx = ToolCtx {
+        doc: &h.doc,
+        layer: None,
+        style: Style::default(),
+        zoom: 1.0,
+        smoothing: 0.0,
+        selection: &h.selection,
+        isolation: None,
+        merged: false,
+    };
+    let overlay = tool.overlay(&ctx);
+    assert_eq!(overlay.outlines.len(), 2);
+    assert_eq!(overlay.boxes, vec![Rect::new(10.0, 20.0, 130.0, 40.0)]);
+
+    // Внутри группы выбирается отдельная фигура, а то, что вне группы, недоступно.
+    let c = h.add(rect(0.0, 100.0), filled());
+    h.isolation = Some(g);
+    h.click(&mut tool, Point::new(115.0, 25.0), NONE);
+    assert_eq!(h.selection, vec![b]);
+    h.click(&mut tool, Point::new(5.0, 105.0), NONE);
+    assert!(h.selection.is_empty());
+    assert!(h.doc.node(c).is_some());
+}
+
+#[test]
+fn alt_drag_asks_for_a_copy_once() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), filled());
+    let mut tool = SelectTool::default();
+    h.drag(&mut tool, Point::new(10.0, 10.0), Point::new(50.0, 10.0), Modifiers { alt: true, ..NONE });
+    assert_eq!(h.duplicated, 1);
+    // В тесте копию никто не создал: двигается сам объект, без потери первого шага.
+    assert_eq!(h.geometry(a), rect(40.0, 0.0));
 }
 
 #[test]
