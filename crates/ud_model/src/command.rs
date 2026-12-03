@@ -1,7 +1,8 @@
 //! Команды — единственный способ изменить документ.
 
 use crate::{
-    BrushDef, BrushId, Canvas, Document, DocumentError, Geometry, Node, NodeId, NodeProps, RemovedSubtree, Style,
+    BrushDef, BrushId, Canvas, Document, DocumentError, Geometry, Node, NodeId, NodeProps, NodeTree, RemovedSubtree,
+    Style,
 };
 use kurbo::Vec2;
 use std::any::Any;
@@ -27,14 +28,14 @@ pub trait Command: Debug + Send + Any {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 enum AddState {
-    Pending(Node),
+    Pending(NodeTree),
     Applied(NodeId),
     Reverted(RemovedSubtree),
     /// Временное состояние на время перехода; наружу не видно.
     Empty,
 }
 
-/// Добавить узел. Ключ выдаётся при первом применении и сохраняется при redo.
+/// Добавить узел (или поддерево). Ключи выдаются при первом применении и сохраняются при redo.
 #[derive(Debug)]
 pub struct AddNode {
     label: String,
@@ -46,7 +47,13 @@ pub struct AddNode {
 impl AddNode {
     #[must_use]
     pub fn new(label: impl Into<String>, node: Node, parent: Option<NodeId>, index: Option<usize>) -> Self {
-        Self { label: label.into(), parent, index, state: AddState::Pending(node) }
+        Self::tree(label, NodeTree::leaf(node), parent, index)
+    }
+
+    /// Добавить узел вместе с потомками (вставка и дублирование групп).
+    #[must_use]
+    pub fn tree(label: impl Into<String>, tree: NodeTree, parent: Option<NodeId>, index: Option<usize>) -> Self {
+        Self { label: label.into(), parent, index, state: AddState::Pending(tree) }
     }
 
     /// Ключ созданного узла (после первого `apply`).
@@ -67,7 +74,7 @@ impl Command for AddNode {
 
     fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
         self.state = match std::mem::replace(&mut self.state, AddState::Empty) {
-            AddState::Pending(node) => AddState::Applied(doc.insert_node(node, self.parent, self.index)?),
+            AddState::Pending(tree) => AddState::Applied(doc.insert_tree(tree, self.parent, self.index)?),
             AddState::Reverted(sub) => {
                 let id = sub.root();
                 doc.attach_subtree(sub)?;

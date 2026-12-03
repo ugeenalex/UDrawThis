@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.9.0" date="2026-12-03">
+      <description>
+        <p>Groups and folders. Ctrl+G or Group in the canvas context menu joins the selected objects into a group that moves, scales and takes fill and stroke as one object; Ctrl+U or Ungroup splits it again. Double-click a group to work inside it while everything else is dimmed and locked; double-click outside or press Esc to leave. In the Layers panel, Ctrl+G or New folder moves the selected layers into a new folder, and selecting a layer or folder shows one box around all of its objects. Ctrl+V pastes in place, and Alt-dragging an object drags a copy. In .ukey export a folder becomes a parent part without a picture and its layers become its child parts.</p>
+      </description>
+    </release>
     <release version="0.8.5" date="2026-12-02">
       <description>
         <p>New color picker: saturation and brightness square, hue and opacity sliders, an eyedropper that picks a color from the canvas, and the value as HEX (default), RGB or HSB with an opacity percentage. The HEX field accepts typed or pasted #RRGGBB, #RRGGBBAA, #RGB and rgb()/rgba() values, with Copy and Paste buttons. Document colors and swatches sit below, and + adds the color to the swatches. Changes apply at once. Gradient stops use the same picker. The system clipboard now works for copying and pasting text.</p>

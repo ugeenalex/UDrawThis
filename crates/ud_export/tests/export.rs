@@ -255,3 +255,69 @@ fn png_layers_with_manifest() {
     assert_eq!(manifest["layers"][1]["name"], "Голова");
     assert_eq!(manifest["layers"][1]["file"], "01_голова.png");
 }
+
+/// Мировая точка pivot части: сумма (pos − pivot) родителей плюс её pos.
+fn world_pos(json: &Value, idx: u64) -> [f64; 2] {
+    let part = &json["rig"]["parts"][idx as usize]["value"];
+    let mut pos = vec2(&part["base"]["pos"]);
+    let mut parent = part["parent"].clone();
+    while let Some(i) = parent["idx"].as_u64() {
+        let p = &json["rig"]["parts"][i as usize]["value"];
+        let (ppos, pivot) = (vec2(&p["base"]["pos"]), vec2(&p["pivot"]));
+        pos = [pos[0] + ppos[0] - pivot[0], pos[1] + ppos[1] - pivot[1]];
+        parent = p["parent"].clone();
+    }
+    pos
+}
+
+#[test]
+fn folder_becomes_parent_part() {
+    use ud_model::command::ReparentNode;
+    let (mut doc, mut history) = sample_doc();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hero.ukey");
+    UkeyExporter::default().export(&doc, &path).unwrap();
+    let before: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let head_world = world_pos(&before, 2);
+
+    // «Голову» кладут в папку «Верх» и экспортируют повторно.
+    let head = doc.layers()[1];
+    history.execute(&mut doc, Box::new(AddNode::new("", Node::folder("Верх"), None, None))).unwrap();
+    let folder = doc.layers()[2];
+    history.execute(&mut doc, Box::new(ReparentNode::new("", head, Some(folder), 0))).unwrap();
+    let report = UkeyExporter::default().export(&doc, &path).unwrap();
+    assert_eq!((report.created, report.updated), (1, 2));
+
+    let json: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let group = &json["rig"]["parts"][3]["value"];
+    assert_eq!(group["name"], "Верх");
+    assert!(group["sprite"].is_null());
+    assert_eq!(group["children"], serde_json::json!([{ "idx": 2, "version": 1 }]));
+    assert_eq!(json["rig"]["parts"][2]["value"]["parent"], serde_json::json!({ "idx": 3, "version": 1 }));
+    let roots: Vec<u64> = json["rig"]["roots"].as_array().unwrap().iter().map(|r| r["idx"].as_u64().unwrap()).collect();
+    assert_eq!(roots, vec![1, 3]);
+    let moved = world_pos(&json, 2);
+    assert!((moved[0] - head_world[0]).abs() < 1e-3 && (moved[1] - head_world[1]).abs() < 1e-3, "{moved:?}");
+    format::validate(&serde_json::from_value::<Project>(json).unwrap()).unwrap();
+
+    // Повторный экспорт находит часть папки по файлу компаньона и ничего не дублирует.
+    let report = UkeyExporter::default().export(&doc, &path).unwrap();
+    assert_eq!((report.created, report.updated), (0, 3));
+
+    // Новый файл: папка идёт раньше своих слоёв, слой на том же месте в мире.
+    let fresh = dir.path().join("fresh.ukey");
+    UkeyExporter::default().export(&doc, &fresh).unwrap();
+    let json: Value = serde_json::from_slice(&fs::read(&fresh).unwrap()).unwrap();
+    assert!(json["rig"]["parts"][2]["value"]["sprite"].is_null());
+    let world = world_pos(&json, 3);
+    assert!((world[0] - head_world[0]).abs() < 1e-3 && (world[1] - head_world[1]).abs() < 1e-3, "{world:?}");
+
+    // Слой вынули из папки: часть возвращается в корень на то же место.
+    history.execute(&mut doc, Box::new(ReparentNode::new("", head, None, 1))).unwrap();
+    UkeyExporter::default().export(&doc, &path).unwrap();
+    let json: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(json["rig"]["parts"][2]["value"]["parent"].is_null());
+    let back = world_pos(&json, 2);
+    assert!((back[0] - head_world[0]).abs() < 1e-3 && (back[1] - head_world[1]).abs() < 1e-3, "{back:?}");
+    format::validate(&serde_json::from_value::<Project>(json).unwrap()).unwrap();
+}

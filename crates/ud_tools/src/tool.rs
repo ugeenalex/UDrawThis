@@ -15,11 +15,28 @@ pub struct ToolCtx<'a> {
     pub zoom: f64,
     /// Сглаживание карандаша 0..=1.
     pub smoothing: f64,
-    /// Выделенные узлы (порядок выделения).
+    /// Выделенные объекты: фигуры и группы (порядок выделения).
     pub selection: &'a [NodeId],
+    /// Группа, в которую вошли двойным щелчком: работа только с её объектами.
+    pub isolation: Option<NodeId>,
+    /// Выделение пришло из панели «Слои» (слой, папка): одна общая рамка
+    /// вместо рамки у каждого объекта.
+    pub merged: bool,
 }
 
 impl ToolCtx<'_> {
+    /// Фигуры выделения: группы раскрыты.
+    #[must_use]
+    pub fn selected_shapes(&self) -> Vec<NodeId> {
+        self.doc.expand_shapes(self.selection)
+    }
+
+    /// Объект, которым выделяется фигура под курсором (внешняя группа или сама фигура).
+    #[must_use]
+    pub fn object_of(&self, shape: NodeId) -> NodeId {
+        self.doc.object_of(shape, self.isolation)
+    }
+
     /// Перевод экранных пикселей в единицы документа.
     #[must_use]
     pub fn screen_px(&self, px: f64) -> f64 {
@@ -37,6 +54,9 @@ pub struct ToolOutput {
     pub select: Option<Vec<NodeId>>,
     /// Ключ жеста: команды одного перетаскивания — один шаг отмены.
     pub group: Option<GroupKey>,
+    /// Продублировать выделение на месте (Alt+перетаскивание) в жесте с этим ключом
+    /// и выделить копии; следующие команды инструмента двигают уже копии.
+    pub duplicate: Option<GroupKey>,
 }
 
 impl ToolOutput {

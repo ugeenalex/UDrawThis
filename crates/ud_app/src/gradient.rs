@@ -60,7 +60,7 @@ enum Action {
 }
 
 fn first_gradient(app: &UDrawApp, target: ColorTarget) -> Option<Gradient> {
-    app.selection.iter().find_map(|&id| target.gradient(app.doc.doc.shape(id)?.1).cloned())
+    app.selected_shapes().into_iter().find_map(|id| target.gradient(app.doc.doc.shape(id)?.1).cloned())
 }
 
 /// Цвет точки `index` градиента цели; `None` — градиента или точки нет.
@@ -348,10 +348,10 @@ fn apply(app: &mut UDrawApp, target: ColorTarget, action: &Action) {
     let gesture = matches!(action, Action::Set { gesture: true, .. });
     let doc = &app.doc.doc;
     let commands: Vec<Box<dyn Command>> = app
-        .selection
-        .iter()
-        .filter(|&&id| doc.is_editable(id))
-        .filter_map(|&id| {
+        .selected_shapes()
+        .into_iter()
+        .filter(|&id| doc.is_editable(id))
+        .filter_map(|id| {
             let (geometry, style) = doc.shape(id)?;
             let mut new = style.clone();
             // Градиент на фигуре без обводки включает обводку из настроек.

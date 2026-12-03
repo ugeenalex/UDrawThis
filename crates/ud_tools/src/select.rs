@@ -1,4 +1,4 @@
-use crate::hit::{shape_at, shape_bounds, shapes_in_rect};
+use crate::hit::{object_bounds, shape_at, shapes_in_rect};
 use crate::transform::{HandleDir, ShapeSnapshot, about, selection_bounds, snapshot, transform_snapshot};
 use crate::{
     InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolCursor, ToolKey, ToolOutput, next_group,
@@ -28,7 +28,8 @@ enum Grip {
 #[derive(Debug)]
 enum Gesture {
     /// Перетаскивание выделения; `last` — позиция предыдущего шага.
-    Move { ids: Vec<NodeId>, last: Point, group: GroupKey },
+    /// `duplicate` — с Alt: на первом движении выделение дублируется и тянутся копии.
+    Move { last: Point, group: GroupKey, duplicate: bool },
     /// Рамка; `additive` — добавить к текущему выделению (Shift).
     Marquee { start: Point, end: Point, additive: bool },
     /// Масштаб за ручку; геометрия считается от исходной, чтобы не копить ошибку.
@@ -38,8 +39,9 @@ enum Gesture {
 }
 
 /// Выбор и трансформация, как «Выделение» в Illustrator: клик — выбрать
-/// фигуру, Shift — добавить/убрать, протяжка по фигуре — перенести, по пустому
-/// месту — рамка. Ручки рамки меняют размер, за углами — поворот. Delete удаляет.
+/// объект (фигуру или группу целиком), Shift — добавить/убрать, протяжка по
+/// объекту — перенести (с Alt — тянуть копию), по пустому месту — рамка.
+/// Ручки рамки меняют размер, за углами — поворот. Delete удаляет.
 #[derive(Debug, Default)]
 pub struct SelectTool {
     gesture: Option<Gesture>,
@@ -77,10 +79,11 @@ impl SelectTool {
             });
             return ToolOutput::default();
         }
-        let Some(hit) = shape_at(ctx.doc, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) else {
+        let Some(hit) = shape_at(ctx.doc, ctx.isolation, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) else {
             self.gesture = Some(Gesture::Marquee { start: p.pos, end: p.pos, additive: p.mods.shift });
             return ToolOutput::default();
         };
+        let hit = ctx.object_of(hit);
         let mut selection = ctx.selection.to_vec();
         if p.mods.shift {
             if let Some(i) = selection.iter().position(|&id| id == hit) {
@@ -91,20 +94,26 @@ impl SelectTool {
         } else if !selection.contains(&hit) {
             selection = vec![hit];
         }
-        let movable: Vec<NodeId> = selection.iter().copied().filter(|&id| ctx.doc.is_editable(id)).collect();
-        self.gesture = Some(Gesture::Move { ids: movable, last: p.pos, group: next_group() });
+        self.gesture = Some(Gesture::Move { last: p.pos, group: next_group(), duplicate: p.mods.alt });
         ToolOutput::select(selection)
     }
 
-    fn on_drag(&mut self, p: &PointerEvent) -> ToolOutput {
+    fn on_drag(&mut self, p: &PointerEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
         match &mut self.gesture {
-            Some(Gesture::Move { ids, last, group }) => {
+            Some(Gesture::Move { last, group, duplicate }) => {
+                // Выделение берётся на каждом шаге: после Alt-дублирования в нём уже копии.
+                let ids: Vec<NodeId> = ctx.selection.iter().copied().filter(|&id| ctx.doc.is_editable(id)).collect();
                 let delta = p.pos - *last;
                 if ids.is_empty() || delta.hypot2() == 0.0 {
                     return ToolOutput::default();
                 }
+                if *duplicate {
+                    // Сдвиг этого шага не теряется: `last` остаётся прежним до следующего движения.
+                    *duplicate = false;
+                    return ToolOutput { duplicate: Some(*group), ..ToolOutput::default() };
+                }
                 *last = p.pos;
-                ToolOutput::command(TranslateNodes::new(ids.clone(), delta)).grouped(*group)
+                ToolOutput::command(TranslateNodes::new(ids, delta)).grouped(*group)
             }
             Some(Gesture::Marquee { end, .. }) => {
                 *end = p.pos;
@@ -130,7 +139,13 @@ impl SelectTool {
 
     fn on_up(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput {
         let Some(Gesture::Marquee { start, end, additive }) = self.gesture.take() else { return ToolOutput::default() };
-        let found = shapes_in_rect(ctx.doc, Rect::from_points(start, end));
+        let mut found: Vec<NodeId> = Vec::new();
+        for id in shapes_in_rect(ctx.doc, ctx.isolation, Rect::from_points(start, end)) {
+            let object = ctx.object_of(id);
+            if !found.contains(&object) {
+                found.push(object);
+            }
+        }
         if !additive {
             return ToolOutput::select(found);
         }
@@ -143,7 +158,7 @@ impl SelectTool {
         self.hover = match Self::grip_at(pos, ctx) {
             Some(Grip::Rotate) => Some(ToolCursor::Rotate),
             Some(Grip::Scale(dir)) => Some(resize_cursor(dir)),
-            None => shape_at(ctx.doc, pos, ctx.screen_px(HIT_TOLERANCE_PX)).map(|_| ToolCursor::Move),
+            None => shape_at(ctx.doc, ctx.isolation, pos, ctx.screen_px(HIT_TOLERANCE_PX)).map(|_| ToolCursor::Move),
         };
     }
 
@@ -200,13 +215,13 @@ impl Tool for SelectTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести или выбрать рамкой. Ручки рамки — размер (Shift — пропорционально, Alt — от центра), за углом — поворот (Shift — шаг 15°). Delete — удалить."
+        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести (Alt — копию) или выбрать рамкой. Двойной клик — войти в группу. Ручки рамки — размер (Shift — пропорционально, Alt — от центра), за углом — поворот (Shift — шаг 15°). Delete — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
         match ev {
             InputEvent::Down(p) => self.on_down(p, ctx),
-            InputEvent::Move { ev: p, pressed: true } => self.on_drag(p),
+            InputEvent::Move { ev: p, pressed: true } => self.on_drag(p, ctx),
             InputEvent::Move { ev: p, pressed: false } => {
                 self.on_hover(p.pos, ctx);
                 ToolOutput::default()
@@ -223,13 +238,14 @@ impl Tool for SelectTool {
 
     fn overlay(&self, ctx: &ToolCtx<'_>) -> Overlay {
         let mut overlay = Overlay::default();
-        for &id in ctx.selection {
+        for id in ctx.selected_shapes() {
             if let Some((geometry, _)) = ctx.doc.shape(id) {
                 overlay.outlines.push(geometry.to_bezpath());
             }
-            if ctx.selection.len() > 1 {
-                overlay.boxes.extend(shape_bounds(ctx.doc, id));
-            }
+        }
+        // Рамка у каждого объекта, если их несколько; выделение слоя или папки — одной рамкой.
+        if ctx.selection.len() > 1 && !ctx.merged {
+            overlay.boxes.extend(ctx.selection.iter().filter_map(|&id| object_bounds(ctx.doc, id)));
         }
         if let Some(bounds) = selection_bounds(ctx.doc, ctx.selection) {
             overlay.boxes.push(bounds);

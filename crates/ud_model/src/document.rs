@@ -165,14 +165,14 @@ impl Document {
     pub fn shape(&self, id: NodeId) -> Option<(&Geometry, &Style)> {
         match &self.nodes.get(&id)?.kind {
             NodeKind::Shape { geometry, style } => Some((geometry, style)),
-            NodeKind::Layer { .. } => None,
+            NodeKind::Layer { .. } | NodeKind::Group { .. } => None,
         }
     }
 
     pub(crate) fn shape_mut(&mut self, id: NodeId) -> Result<(&mut Geometry, &mut Style), DocumentError> {
         match &mut self.node_mut(id)?.kind {
             NodeKind::Shape { geometry, style } => Ok((geometry, style)),
-            NodeKind::Layer { .. } => Err(DocumentError::NotAShape(id)),
+            NodeKind::Layer { .. } | NodeKind::Group { .. } => Err(DocumentError::NotAShape(id)),
         }
     }
 
@@ -289,7 +289,7 @@ impl Document {
     pub fn used_images(&self) -> BTreeSet<ImageId> {
         let shapes = self.nodes.values().filter_map(|n| match &n.kind {
             NodeKind::Shape { style, .. } => Some(style.images()),
-            NodeKind::Layer { .. } => None,
+            NodeKind::Layer { .. } | NodeKind::Group { .. } => None,
         });
         shapes.flatten().chain(self.brushes.values().filter_map(|b| b.kind.image())).collect()
     }
@@ -541,6 +541,11 @@ impl Document {
             if (parent.is_none() || parent_is_folder) && !node.is_layer() {
                 return Err(DocumentError::NotAContainer(id));
             }
+            // В группе лежат только фигуры и группы.
+            let parent_is_group = parent.and_then(|p| self.nodes.get(&p)).is_some_and(Node::is_group);
+            if parent_is_group && node.is_layer() {
+                return Err(DocumentError::NotAContainer(id));
+            }
             if id.raw() >= self.next_id
                 || self.brushes.keys().any(|b| b.raw() == id.raw())
                 || self.images.keys().any(|i| i.raw() == id.raw())
@@ -580,12 +585,123 @@ impl Document {
         };
         match node.kind {
             NodeKind::Shape { .. } => f(root, node),
-            NodeKind::Layer { ref children, .. } => {
+            NodeKind::Layer { ref children, .. } | NodeKind::Group { ref children } => {
                 for &child in children {
                     self.visit_shapes(child, f);
                 }
             }
         }
+    }
+
+    /// Фигуры всех узлов списка (группы и слои раскрываются) без повторов,
+    /// в порядке списка.
+    #[must_use]
+    pub fn expand_shapes(&self, ids: &[NodeId]) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for &id in ids {
+            self.visit_shapes(id, &mut |shape, _| {
+                if seen.insert(shape) {
+                    out.push(shape);
+                }
+            });
+        }
+        out
+    }
+
+    /// Объект холста, которым выделяется узел: самая внешняя группа над ним
+    /// внутри `scope` (группы, в которую вошли двойным щелчком) или сам узел.
+    #[must_use]
+    pub fn object_of(&self, mut id: NodeId, scope: Option<NodeId>) -> NodeId {
+        while let Some(parent) = self.nodes.get(&id).and_then(|n| n.parent) {
+            let is_group = self.nodes.get(&parent).is_some_and(Node::is_group);
+            if !is_group || Some(parent) == scope {
+                break;
+            }
+            id = parent;
+        }
+        id
+    }
+
+    /// Объекты верхнего уровня (фигуры и группы) слоя или всех слоёв папки,
+    /// снизу вверх.
+    #[must_use]
+    pub fn objects_in(&self, id: NodeId) -> Vec<NodeId> {
+        let Some(node) = self.nodes.get(&id) else { return Vec::new() };
+        match &node.kind {
+            NodeKind::Layer { children, folder: true, .. } => {
+                children.iter().flat_map(|&child| self.objects_in(child)).collect()
+            }
+            NodeKind::Layer { children, .. } => {
+                children.iter().copied().filter(|c| self.nodes.get(c).is_some_and(Node::is_object)).collect()
+            }
+            NodeKind::Shape { .. } | NodeKind::Group { .. } => vec![id],
+        }
+    }
+
+    /// Копия поддерева узла для буфера обмена и дублирования.
+    #[must_use]
+    pub fn tree(&self, id: NodeId) -> Option<NodeTree> {
+        let node = self.nodes.get(&id)?;
+        let children = node.children().iter().filter_map(|&c| self.tree(c)).collect();
+        let mut node = node.clone();
+        node.parent = None;
+        if let Some(list) = node.children_mut() {
+            list.clear();
+        }
+        Some(NodeTree { node, children })
+    }
+
+    /// Вставляет поддерево с новыми ключами; возвращает ключ корня.
+    pub(crate) fn insert_tree(
+        &mut self,
+        tree: NodeTree,
+        parent: Option<NodeId>,
+        index: Option<usize>,
+    ) -> Result<NodeId, DocumentError> {
+        let NodeTree { mut node, children } = tree;
+        if let Some(list) = node.children_mut() {
+            list.clear();
+        }
+        let id = self.insert_node(node, parent, index)?;
+        for child in children {
+            self.insert_tree(child, Some(id), None)?;
+        }
+        Ok(id)
+    }
+}
+
+/// Узел вместе с потомками, без ключей: копия для вставки в любой документ.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeTree {
+    /// Узел с пустым списком детей.
+    pub node: Node,
+    pub children: Vec<NodeTree>,
+}
+
+impl NodeTree {
+    #[must_use]
+    pub const fn leaf(node: Node) -> Self {
+        Self { node, children: Vec::new() }
+    }
+
+    /// Все узлы дерева в прямом порядке (для правки стилей при переносе).
+    pub fn nodes_mut(&mut self) -> Vec<&mut Node> {
+        let mut out = vec![&mut self.node];
+        for child in &mut self.children {
+            out.extend(child.nodes_mut());
+        }
+        out
+    }
+
+    /// Все узлы дерева в прямом порядке.
+    #[must_use]
+    pub fn nodes(&self) -> Vec<&Node> {
+        let mut out = vec![&self.node];
+        for child in &self.children {
+            out.extend(child.nodes());
+        }
+        out
     }
 }
 
@@ -652,6 +768,47 @@ mod tests {
         assert!(doc.image(id).is_some());
         doc.validate().unwrap();
         assert!(doc.without_unused_images().image(id).is_none());
+    }
+
+    #[test]
+    fn groups_and_trees() {
+        use crate::command::AddNode;
+        use crate::{Command, Geometry, Primitive, Style};
+        let rect = || {
+            let r = kurbo::Rect::new(0.0, 0.0, 1.0, 1.0);
+            Node::shape("s", Geometry::Primitive(Primitive::Rect { rect: r, radius: 0.0 }), Style::default())
+        };
+        let mut doc = Document::default();
+        let layer = doc.layers()[0];
+        let group = doc.insert_node(Node::group("g"), Some(layer), None).unwrap();
+        let inner = doc.insert_node(Node::group("g2"), Some(group), None).unwrap();
+        let a = doc.insert_node(rect(), Some(inner), None).unwrap();
+        let b = doc.insert_node(rect(), Some(group), None).unwrap();
+        doc.validate().unwrap();
+        assert_eq!(doc.object_of(a, None), group);
+        assert_eq!(doc.object_of(a, Some(group)), inner);
+        assert_eq!(doc.object_of(b, Some(group)), b);
+        assert_eq!(doc.expand_shapes(&[group, a]), vec![a, b]);
+        assert_eq!(doc.objects_in(layer), vec![group]);
+
+        // Копия группы вставляется целиком с новыми ключами; отмена и повтор сохраняют их.
+        let tree = doc.tree(group).unwrap();
+        assert_eq!(tree.nodes().len(), 4);
+        let mut add = AddNode::tree("", tree, Some(layer), None);
+        add.apply(&mut doc).unwrap();
+        let copy = add.created().unwrap();
+        let copied = doc.shapes_in(copy);
+        assert_eq!(copied.len(), 2);
+        assert!(!copied.contains(&a));
+        add.revert(&mut doc).unwrap();
+        assert!(doc.node(copy).is_none());
+        add.apply(&mut doc).unwrap();
+        assert_eq!(doc.shapes_in(copy), copied);
+        doc.validate().unwrap();
+
+        // Слой внутри группы — повреждённый файл.
+        doc.insert_node(Node::layer("x"), Some(group), None).unwrap();
+        assert!(doc.validate().is_err());
     }
 
     #[test]

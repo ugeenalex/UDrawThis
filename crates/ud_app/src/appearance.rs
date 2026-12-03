@@ -114,7 +114,7 @@ fn defaults(app: &UDrawApp) -> Appearance {
 #[must_use]
 pub fn current(app: &UDrawApp) -> Appearance {
     let defaults = defaults(app);
-    app.selection
+    app.selected_shapes()
         .first()
         .and_then(|&id| app.doc.doc.shape(id))
         .map_or(defaults, |(_, style)| Appearance::of(style, &defaults))
@@ -143,10 +143,10 @@ pub fn apply(app: &mut UDrawApp, before: &Appearance, edit: &Appearance, kind: E
     s.fill_color = edit.fill_color;
     let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
     let commands: Vec<Box<dyn Command>> = app
-        .selection
-        .iter()
-        .filter(|&&id| app.doc.doc.is_editable(id))
-        .filter_map(|&id| {
+        .selected_shapes()
+        .into_iter()
+        .filter(|&id| app.doc.doc.is_editable(id))
+        .filter_map(|id| {
             let mut style = app.doc.doc.shape(id)?.1.clone();
             edit.apply_diff(before, &mut style, &template);
             Some(Box::new(SetStyle::new(id, style)) as Box<dyn Command>)

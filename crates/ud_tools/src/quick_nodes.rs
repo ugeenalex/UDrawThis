@@ -94,7 +94,7 @@ pub(crate) fn probe(ctx: &ToolCtx<'_>, pos: Point) -> Option<QuickHit> {
     let doc = ctx.doc;
     let node_radius = ctx.screen_px(NODE_RADIUS_PX);
     let line_tol = ctx.screen_px(HIT_TOLERANCE_PX);
-    let candidates = ctx.selection.iter().copied().chain(shapes_top_down(doc));
+    let candidates = ctx.selected_shapes().into_iter().chain(shapes_top_down(doc, ctx.isolation));
     candidates.filter(|&id| doc.is_editable(id)).find_map(|id| {
         let geometry = doc.shape(id)?.0.to_editable();
         if matches!(geometry, Geometry::Compound(_)) {

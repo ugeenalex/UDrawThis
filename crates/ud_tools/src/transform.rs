@@ -47,10 +47,12 @@ impl HandleDir {
     }
 }
 
-/// Габариты геометрии редактируемых фигур выделения (без толщины обводки).
+/// Габариты геометрии редактируемых фигур выделения (без толщины обводки);
+/// группы раскрываются в свои фигуры.
 #[must_use]
 pub fn selection_bounds(doc: &Document, ids: &[NodeId]) -> Option<Rect> {
-    ids.iter()
+    doc.expand_shapes(ids)
+        .iter()
         .filter(|&&id| doc.is_editable(id))
         .filter_map(|&id| doc.shape(id).map(|(g, _)| g.to_bezpath().bounding_box()))
         .reduce(|a, b| a.union(b))
@@ -62,7 +64,8 @@ pub type ShapeSnapshot = (NodeId, Geometry, Style);
 /// Исходное состояние редактируемых фигур: от него считается каждый шаг жеста.
 #[must_use]
 pub fn snapshot(doc: &Document, ids: &[NodeId]) -> Vec<ShapeSnapshot> {
-    ids.iter()
+    doc.expand_shapes(ids)
+        .iter()
         .filter(|&&id| doc.is_editable(id))
         .filter_map(|&id| doc.shape(id).map(|(g, s)| (id, g.clone(), s.clone())))
         .collect()

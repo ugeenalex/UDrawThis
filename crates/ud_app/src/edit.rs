@@ -1,17 +1,17 @@
-//! Действия с выделением: буфер обмена, порядок, трансформация, «Разложить
-//! по слоям». Меню «Правка» и контекстное меню холста строятся отсюда.
+//! Действия с выделением: буфер обмена, группы, порядок, трансформация,
+//! «Разложить по слоям». Меню «Правка» и контекстное меню холста строятся отсюда.
 
 use crate::app::UDrawApp;
 use crate::i18n::{tf, tr};
 use eframe::egui;
 use std::f64::consts::{FRAC_PI_2, PI};
 use ud_model::command::{AddNode, RemoveNode, ReorderChildren, ReparentNode, TranslateNodes};
-use ud_model::kurbo::{Affine, Vec2};
-use ud_model::{Command, Document, GroupKey, Node, NodeId};
+use ud_model::kurbo::{Affine, Point, Vec2};
+use ud_model::{Command, Document, GroupKey, Node, NodeId, NodeTree};
 use ud_tools::transform::transform_about_center;
 
-/// Сдвиг вставленных фигур, чтобы копия не легла ровно на оригинал.
-const PASTE_OFFSET: f64 = 10.0;
+/// Сдвиг копии по Ctrl+D, чтобы она не легла ровно на оригинал.
+const DUPLICATE_OFFSET: f64 = 10.0;
 
 /// Порядок фигур внутри слоя.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,9 +81,32 @@ fn by_parent(doc: &Document, ids: &[NodeId]) -> Vec<(Option<NodeId>, Vec<NodeId>
     groups
 }
 
-/// Фигуры, вставленные последним шагом: новые дети слоя по сравнению с `before`.
-fn new_children(doc: &Document, layer: NodeId, before: &[NodeId]) -> Vec<NodeId> {
-    doc.children_of(Some(layer)).iter().copied().filter(|id| !before.contains(id)).collect()
+/// Объекты, вставленные последним шагом: новые дети контейнера по сравнению с `before`.
+fn new_children(doc: &Document, parent: NodeId, before: &[NodeId]) -> Vec<NodeId> {
+    doc.children_of(Some(parent)).iter().copied().filter(|id| !before.contains(id)).collect()
+}
+
+/// Все узлы документа в порядке отрисовки (снизу вверх, в глубину).
+fn paint_order(doc: &Document) -> Vec<NodeId> {
+    fn walk(doc: &Document, ids: &[NodeId], out: &mut Vec<NodeId>) {
+        for &id in ids {
+            out.push(id);
+            walk(doc, doc.children_of(Some(id)), out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(doc, doc.layers(), &mut out);
+    out
+}
+
+/// Редактируемые объекты выделения в порядке отрисовки, снизу вверх.
+fn objects_in_paint_order(doc: &Document, ids: &[NodeId]) -> Vec<NodeId> {
+    paint_order(doc).into_iter().filter(|id| ids.contains(id) && doc.is_editable(*id)).collect()
+}
+
+/// Копии выделенных объектов (с содержимым групп) в порядке отрисовки.
+fn selection_trees(doc: &Document, ids: &[NodeId]) -> Vec<NodeTree> {
+    objects_in_paint_order(doc, ids).into_iter().filter_map(|id| doc.tree(id)).collect()
 }
 
 impl UDrawApp {
@@ -97,17 +120,17 @@ impl UDrawApp {
         self.active_layer.filter(|&id| doc.node(id).is_some_and(|n| n.is_layer() && !n.is_folder()))
     }
 
+    /// Куда добавлять новые объекты: в группу, в которую вошли, иначе в активный слой.
+    pub(crate) fn insert_target(&self) -> Option<NodeId> {
+        self.isolation.or_else(|| self.drawing_layer())
+    }
+
     pub(crate) fn copy(&mut self) {
         let doc = &self.doc.doc;
-        let nodes: Vec<Node> = by_parent(doc, &self.selection)
-            .into_iter()
-            .flat_map(|(_, ids)| ids)
-            .filter_map(|id| doc.node(id).cloned())
-            .collect();
+        let nodes = selection_trees(doc, &self.selection);
         if !nodes.is_empty() {
             self.clipboard_note = Some(tf("UDrawThis: фигур {}", &[&nodes.len()]));
             self.clipboard = Some(crate::transfer::NodeClip::new(doc, self.doc.uid(), nodes));
-            self.paste_count = 0;
         }
     }
 
@@ -116,46 +139,162 @@ impl UDrawApp {
         self.delete_selection();
     }
 
+    /// Ctrl+V: объекты встают на то же место, где их скопировали, поверх
+    /// активного слоя (или внутрь группы, в которую вошли).
     pub(crate) fn paste(&mut self) {
-        let Some(layer) = self.drawing_layer() else {
+        let Some(target) = self.insert_target() else {
             self.error("Выберите слой для вставки");
             return;
         };
         if self.clipboard.is_none() {
             return;
         }
-        self.paste_count += 1;
-        let shift = Vec2::splat(PASTE_OFFSET * f64::from(self.paste_count));
         let group = ud_tools::next_group();
         let nodes = self.clipboard_nodes(group);
-        self.insert_copies(layer, nodes, shift, "вставка", group);
+        self.insert_copies(target, nodes, Vec2::ZERO, "вставка", group);
     }
 
     pub(crate) fn duplicate(&mut self) {
-        let Some(layer) = self.drawing_layer() else { return };
-        let doc = &self.doc.doc;
-        let nodes: Vec<Node> = by_parent(doc, &self.selection)
-            .into_iter()
-            .flat_map(|(_, ids)| ids)
-            .filter_map(|id| doc.node(id).cloned())
-            .collect();
-        self.insert_copies(layer, nodes, Vec2::splat(PASTE_OFFSET), "дублирование", ud_tools::next_group());
+        let Some(target) = self.insert_target() else { return };
+        let nodes = selection_trees(&self.doc.doc, &self.selection);
+        let shift = Vec2::splat(DUPLICATE_OFFSET);
+        self.insert_copies(target, nodes, shift, "дублирование", ud_tools::next_group());
     }
 
-    /// Добавляет копии узлов наверх слоя, сдвигает их и выделяет.
-    fn insert_copies(&mut self, layer: NodeId, nodes: Vec<Node>, shift: Vec2, label: &'static str, group: GroupKey) {
-        let before = self.doc.doc.children_of(Some(layer)).to_vec();
+    /// Добавляет копии наверх контейнера, сдвигает их и выделяет.
+    fn insert_copies(
+        &mut self,
+        parent: NodeId,
+        nodes: Vec<NodeTree>,
+        shift: Vec2,
+        label: &'static str,
+        group: GroupKey,
+    ) {
+        let before = self.doc.doc.children_of(Some(parent)).to_vec();
         let commands: Vec<Box<dyn Command>> = nodes
             .into_iter()
-            .map(|node| Box::new(AddNode::new(label, node, Some(layer), None)) as Box<dyn Command>)
+            .map(|tree| Box::new(AddNode::tree(label, tree, Some(parent), None)) as Box<dyn Command>)
             .collect();
         self.execute_all(commands, Some(group));
-        let added = new_children(&self.doc.doc, layer, &before);
+        let added = new_children(&self.doc.doc, parent, &before);
         if shift != Vec2::ZERO && !added.is_empty() {
             self.execute_all(vec![Box::new(TranslateNodes::new(added.clone(), shift))], Some(group));
         }
         self.doc.history.seal();
-        self.selection = added;
+        self.select(added);
+    }
+
+    /// Alt+перетаскивание: копия каждого объекта встаёт прямо над ним, на то же
+    /// место, и выделяется вместо оригинала. Шаг истории не закрывается: сдвиг
+    /// копий тем же жестом `group` отменяется вместе с дублированием.
+    pub(crate) fn duplicate_in_place(&mut self, group: GroupKey) {
+        let doc = &self.doc.doc;
+        let mut commands: Vec<Box<dyn Command>> = Vec::new();
+        let mut parents: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
+        for (parent, ids) in by_parent(doc, &self.selection) {
+            let Some(parent) = parent else { continue };
+            let order = doc.children_of(Some(parent)).to_vec();
+            // Сверху вниз: вставка над верхним объектом не сдвигает места нижних.
+            for &id in ids.iter().rev() {
+                let (Some(index), Some(tree)) = (order.iter().position(|&x| x == id), doc.tree(id)) else { continue };
+                commands.push(Box::new(AddNode::tree("дублирование", tree, Some(parent), Some(index + 1))));
+            }
+            parents.push((parent, order));
+        }
+        self.execute_all(commands, Some(group));
+        let doc = &self.doc.doc;
+        // Выделение заменяется копиями напрямую: общая рамка папки сохраняется.
+        self.selection = parents.iter().flat_map(|(parent, before)| new_children(doc, *parent, before)).collect();
+    }
+
+    /// Ctrl+G на холсте: выделенные объекты склеиваются в группу на месте верхнего из них.
+    pub(crate) fn group_selection(&mut self) {
+        let doc = &self.doc.doc;
+        let objects = objects_in_paint_order(doc, &self.selection);
+        let Some(&top) = objects.last() else { return };
+        if objects.len() < 2 {
+            self.info("Выделите два объекта или больше");
+            return;
+        }
+        let Some((parent, index)) = doc.position_of(top) else { return };
+        let Some(container) = parent else { return };
+        let key = ud_tools::next_group();
+        let before = doc.children_of(parent).to_vec();
+        let add = AddNode::new("группировку", Node::group(tr("Группа")), parent, Some(index + 1));
+        self.execute_all(vec![Box::new(add)], Some(key));
+        let Some(&group) = new_children(&self.doc.doc, container, &before).first() else { return };
+        let moves: Vec<Box<dyn Command>> = objects
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| Box::new(ReparentNode::new("группировку", id, Some(group), i)) as Box<dyn Command>)
+            .collect();
+        self.execute_all(moves, Some(key));
+        self.doc.history.seal();
+        self.select(vec![group]);
+        self.active_layer = self.doc.doc.layer_of(group).or(self.active_layer);
+    }
+
+    /// Ctrl+U: выделенные группы распадаются на отдельные объекты на своём месте.
+    pub(crate) fn ungroup_selection(&mut self) {
+        let doc = &self.doc.doc;
+        let groups: Vec<NodeId> = objects_in_paint_order(doc, &self.selection)
+            .into_iter()
+            .filter(|&id| doc.node(id).is_some_and(Node::is_group))
+            .collect();
+        if groups.is_empty() {
+            return;
+        }
+        let key = ud_tools::next_group();
+        let mut selection: Vec<NodeId> = self.selection.iter().copied().filter(|id| !groups.contains(id)).collect();
+        for group in groups {
+            let doc = &self.doc.doc;
+            let Some((parent, index)) = doc.position_of(group) else { continue };
+            let children = doc.children_of(Some(group)).to_vec();
+            // Дети встают на место группы в прежнем порядке, сама группа удаляется.
+            let mut commands: Vec<Box<dyn Command>> = children
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| {
+                    Box::new(ReparentNode::new("разгруппировку", id, parent, index + i)) as Box<dyn Command>
+                })
+                .collect();
+            commands.push(Box::new(RemoveNode::new(group)));
+            self.execute_all(commands, Some(key));
+            selection.extend(children);
+        }
+        self.doc.history.seal();
+        self.select(selection);
+    }
+
+    /// Двойной щелчок по группе: работа только с её объектами, остальное бледнее.
+    /// Выделяется объект группы под курсором.
+    pub(crate) fn enter_group(&mut self, group: NodeId, pos: Point) {
+        let doc = &self.doc.doc;
+        let tol = 4.0 / self.canvas.view.zoom;
+        let inner = ud_tools::hit::shape_at(doc, Some(group), pos, tol).map(|id| doc.object_of(id, Some(group)));
+        self.isolation = Some(group);
+        self.active_layer = doc.layer_of(group).or(self.active_layer);
+        let name = doc.node(group).map_or_else(String::new, |n| n.name.clone());
+        self.select(inner.into_iter().collect());
+        self.info(tf("Группа «{}»: двойной щелчок мимо или Esc — выйти", &[&name]));
+    }
+
+    /// Выход из группы на уровень выше; сама группа остаётся выделенной.
+    pub(crate) fn exit_isolation(&mut self) {
+        let Some(group) = self.isolation else { return };
+        let doc = &self.doc.doc;
+        self.isolation = doc.node(group).and_then(|n| n.parent).filter(|&p| doc.node(p).is_some_and(Node::is_group));
+        self.select(vec![group]);
+        self.status = crate::app::Status::default();
+    }
+
+    pub(crate) fn can_group(&self) -> bool {
+        self.selection.iter().filter(|&&id| self.doc.doc.is_editable(id)).count() >= 2
+    }
+
+    pub(crate) fn can_ungroup(&self) -> bool {
+        let doc = &self.doc.doc;
+        self.selection.iter().any(|&id| doc.is_editable(id) && doc.node(id).is_some_and(Node::is_group))
     }
 
     pub(crate) fn delete_selection(&mut self) {
@@ -170,16 +309,23 @@ impl UDrawApp {
         self.selection.clear();
     }
 
+    /// Ctrl+A: все объекты (внутри группы, в которую вошли, — её объекты).
     pub(crate) fn select_all(&mut self) {
         let doc = &self.doc.doc;
-        self.selection =
-            ud_tools::hit::shapes_top_down(doc).into_iter().rev().filter(|&id| doc.is_editable(id)).collect();
+        let objects: Vec<NodeId> = match self.isolation {
+            Some(group) => doc.children_of(Some(group)).to_vec(),
+            None => doc.drawing_layers().into_iter().flat_map(|layer| doc.objects_in(layer)).collect(),
+        };
+        let objects = objects.into_iter().filter(|&id| doc.is_editable(id)).collect();
+        self.select(objects);
     }
 
     pub(crate) fn select_all_in_layer(&mut self) {
         let doc = &self.doc.doc;
         let Some(layer) = self.active_layer else { return };
-        self.selection = doc.shapes_in(layer).into_iter().filter(|&id| doc.is_editable(id)).collect();
+        let objects = doc.objects_in(layer).into_iter().filter(|&id| doc.is_editable(id)).collect();
+        self.isolation = None;
+        self.select(objects);
     }
 
     pub(crate) fn arrange(&mut self, how: Arrange) {
@@ -223,7 +369,8 @@ impl UDrawApp {
         let group = ud_tools::next_group();
         let mut created = Vec::new();
         for (parent, shapes) in by_parent(&self.doc.doc, &self.selection) {
-            let Some(source) = parent else { continue };
+            // Объекты внутри группы остаются в ней: слой нельзя положить в группу.
+            let Some(source) = parent.filter(|&p| self.doc.doc.node(p).is_some_and(Node::is_layer)) else { continue };
             let Some((container, index)) = self.doc.doc.position_of(source) else { continue };
             let before = self.doc.doc.children_of(container).to_vec();
             let names = self.doc.doc.unique_layer_names(tr("Слой"), shapes.len());
@@ -287,7 +434,7 @@ pub fn history_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
 /// Пункты для выделения: общие для меню «Правка» и правой кнопки на холсте.
 pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let has = app.has_selection();
-    let can_paste = app.clipboard.is_some() && app.drawing_layer().is_some();
+    let can_paste = app.clipboard.is_some() && app.insert_target().is_some();
     if item(ui, has, "Вырезать", "Ctrl+X") {
         app.cut();
     }
@@ -302,6 +449,16 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     if item(ui, has, "Удалить", "Delete") {
         app.delete_selection();
+    }
+    ui.separator();
+    if item(ui, app.can_group(), "Сгруппировать", "Ctrl+G") {
+        app.group_selection();
+    }
+    if item(ui, app.can_ungroup(), "Разгруппировать", "Ctrl+U") {
+        app.ungroup_selection();
+    }
+    if app.isolation.is_some() && item(ui, true, "Выйти из группы", "Esc") {
+        app.exit_isolation();
     }
     ui.separator();
     if item(ui, has, "Скопировать свойства", "") {

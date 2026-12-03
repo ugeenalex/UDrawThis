@@ -29,6 +29,8 @@ pub struct DocSession {
     pub fit: bool,
     pub active_layer: Option<NodeId>,
     pub selection: Vec<NodeId>,
+    pub merged_selection: bool,
+    pub isolation: Option<NodeId>,
     pub layers_panel: LayersPanel,
 }
 
@@ -83,6 +85,8 @@ impl UDrawApp {
             fit: self.canvas.fit_requested,
             active_layer: self.active_layer.take(),
             selection: std::mem::take(&mut self.selection),
+            merged_selection: self.merged_selection,
+            isolation: self.isolation.take(),
             layers_panel: std::mem::take(&mut self.layers_panel),
         }
     }
@@ -94,9 +98,10 @@ impl UDrawApp {
         self.canvas.fit_requested = session.fit;
         self.active_layer = session.active_layer;
         self.selection = session.selection;
+        self.merged_selection = session.merged_selection;
+        self.isolation = session.isolation;
         self.layers_panel = session.layers_panel;
         self.rotation_field = None;
-        self.paste_count = 0;
         self.tools.gradient_mut().set_active_stop(None);
         // Миниатюры кистей помнят ключи кистей прошлого документа.
         self.brushes_panel = crate::brushes::BrushesPanel::default();

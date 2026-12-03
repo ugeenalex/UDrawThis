@@ -93,7 +93,7 @@ impl GradientTool {
 
     /// Фигура с градиентом, ось которой показана: первая такая в выделении.
     fn subject(&self, ctx: &ToolCtx<'_>) -> Option<(NodeId, Gradient)> {
-        ctx.selection.iter().find_map(|&id| {
+        ctx.selected_shapes().into_iter().find_map(|id| {
             if !ctx.doc.is_editable(id) {
                 return None;
             }
@@ -124,12 +124,16 @@ impl GradientTool {
         }
         let tol = ctx.screen_px(HIT_TOLERANCE_PX);
         let editable = |id: &NodeId| ctx.doc.is_editable(*id);
-        let under = shape_at(ctx.doc, p.pos, tol).or_else(|| shape_at_interior(ctx.doc, p.pos, tol));
+        let scope = ctx.isolation;
+        let under = shape_at(ctx.doc, scope, p.pos, tol)
+            .or_else(|| shape_at_interior(ctx.doc, scope, p.pos, tol))
+            .map(|hit| ctx.object_of(hit));
+        let selected = || ctx.selected_shapes().into_iter().filter(editable).collect();
         let (ids, out) = match under {
-            Some(hit) if !ctx.selection.contains(&hit) => (vec![hit], ToolOutput::select(vec![hit])),
-            Some(_) => (ctx.selection.iter().copied().filter(editable).collect(), ToolOutput::default()),
+            Some(hit) if !ctx.selection.contains(&hit) => (ctx.doc.shapes_in(hit), ToolOutput::select(vec![hit])),
+            Some(_) => (selected(), ToolOutput::default()),
             None if ctx.selection.is_empty() => return ToolOutput::default(),
-            None => (ctx.selection.iter().copied().filter(editable).collect(), ToolOutput::default()),
+            None => (selected(), ToolOutput::default()),
         };
         self.active_stop = None;
         self.drag = Some(Drag { kind: DragKind::Vector { ids }, start: p.pos, group, moved: false });
@@ -385,7 +389,16 @@ mod tests {
     use crate::Modifiers;
 
     fn ctx_with<'a>(doc: &'a ud_model::Document, selection: &'a [NodeId]) -> ToolCtx<'a> {
-        ToolCtx { doc, layer: None, style: Style::default(), zoom: 1.0, smoothing: 0.0, selection }
+        ToolCtx {
+            doc,
+            layer: None,
+            style: Style::default(),
+            zoom: 1.0,
+            smoothing: 0.0,
+            selection,
+            isolation: None,
+            merged: false,
+        }
     }
 
     fn gradient() -> Gradient {

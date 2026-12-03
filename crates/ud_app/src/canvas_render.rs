@@ -7,7 +7,7 @@
 use eframe::egui::{self, TextureHandle, TextureId, TextureOptions};
 use eframe::egui_wgpu;
 use kurbo::{Affine, Rect, Shape};
-use ud_model::{Document, FillRule, Rgba};
+use ud_model::{Document, FillRule, NodeId, Rgba};
 use ud_render_cpu::render_to_pixmap;
 use ud_render_vello::{VelloBackend, VelloTarget};
 use ud_scene::{DrawOp, SceneOptions, build_document};
@@ -85,18 +85,20 @@ impl CanvasRenderer {
 
     /// Перерисовывает текстуру размером `size` физических пикселей.
     /// `view` — документ → физические пиксели.
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         ctx: &egui::Context,
         render_state: Option<&egui_wgpu::RenderState>,
         doc: &Document,
+        focus: Option<NodeId>,
         view: Affine,
         size: [u32; 2],
         workspace: egui::Color32,
     ) {
         let [r, g, b, a] = workspace.to_normalized_gamma_f32();
         let mut ops = backdrop(doc, view, size, Rgba::new(r, g, b, a));
-        ops.extend(build_document(doc, SceneOptions { background: false, ..SceneOptions::default() }));
+        ops.extend(build_document(doc, SceneOptions { background: false, focus, ..SceneOptions::default() }));
 
         if let Some(rs) = render_state
             && self.render_gpu(rs, &ops, view, size)

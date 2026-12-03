@@ -10,7 +10,7 @@ use crate::theme;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use eframe::egui_wgpu;
 use kurbo::{Affine, BezPath, PathEl, Point};
-use ud_model::{Document, Guides, Rgba};
+use ud_model::{Document, Guides, NodeId, Rgba};
 use ud_tools::gradient::GradientPart;
 use ud_tools::{GradientOverlay, InputEvent, Modifiers, Overlay, OverlayHandle, PointerEvent};
 
@@ -76,6 +76,7 @@ impl View {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CacheKey {
     revision: u64,
+    focus: Option<NodeId>,
     workspace: Color32,
     view: View,
     size: [usize; 2],
@@ -328,17 +329,19 @@ impl CanvasView {
     }
 
     /// Рисует документ, рамку холста и оверлей инструмента.
+    #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &mut self,
         ui: &egui::Ui,
         rect: Rect,
         doc: &Document,
+        focus: Option<NodeId>,
         overlay: &Overlay,
         settings: ViewSettings,
         render_state: Option<&egui_wgpu::RenderState>,
     ) {
         let painter = ui.painter_at(rect);
-        self.update_texture(ui.ctx(), render_state, rect, doc);
+        self.update_texture(ui.ctx(), render_state, rect, doc, focus);
         if let Some(texture) = self.renderer.texture() {
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             painter.image(texture, rect, uv, Color32::WHITE);
@@ -368,19 +371,20 @@ impl CanvasView {
         render_state: Option<&egui_wgpu::RenderState>,
         rect: Rect,
         doc: &Document,
+        focus: Option<NodeId>,
     ) {
         let ppp = ctx.pixels_per_point();
         let px = (rect.size() * ppp).min(Vec2::splat(MAX_TEXTURE_SIDE));
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let size = [px.x.round().max(1.0) as usize, px.y.round().max(1.0) as usize];
         let workspace = theme::palette(ctx).viewport;
-        let key = CacheKey { revision: doc.revision(), workspace, view: self.view, size, ppp };
+        let key = CacheKey { revision: doc.revision(), focus, workspace, view: self.view, size, ppp };
         if self.cache_key == Some(key) {
             return;
         }
         #[allow(clippy::cast_possible_truncation)]
         let size_px = [size[0] as u32, size[1] as u32];
-        self.renderer.render(ctx, render_state, doc, self.view.to_pixels(ppp), size_px, workspace);
+        self.renderer.render(ctx, render_state, doc, focus, self.view.to_pixels(ppp), size_px, workspace);
         self.cache_key = Some(key);
     }
 
