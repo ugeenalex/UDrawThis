@@ -33,6 +33,7 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if menu_item(ui, "Открыть…", "Ctrl+O") {
                 app.open_dialog();
             }
+            recent_menu(app, ui);
             if menu_item(ui, "Закрыть вкладку", "Ctrl+W") {
                 app.request_close_tab(app.tabs.active());
             }
@@ -85,6 +86,31 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
         });
         ui.menu_button(tr("Настройки"), |ui| settings_menu(app, ui));
     });
+}
+
+/// «Недавние файлы»: имя файла, справа — папка, полный путь во всплывающей подсказке.
+fn recent_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    let mut open = None;
+    let mut clear = false;
+    ui.add_enabled_ui(!app.recent.is_empty(), |ui| {
+        ui.menu_button(tr("Недавние файлы"), |ui| {
+            for path in app.recent.paths() {
+                let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                let folder = path.parent().and_then(|p| p.file_name()).map(|f| f.to_string_lossy()).unwrap_or_default();
+                let button = egui::Button::new(name).shortcut_text(folder);
+                if ui.add(button).on_hover_text(path.display().to_string()).clicked() {
+                    open = Some(path.clone());
+                }
+            }
+            ui.separator();
+            clear = menu_item(ui, "Очистить список", "");
+        });
+    });
+    if let Some(path) = open {
+        app.open_path(&path);
+    } else if clear {
+        app.clear_recent();
+    }
 }
 
 /// Линейки, направляющие и привязка (как в меню «Вид» UKeyAnimate).

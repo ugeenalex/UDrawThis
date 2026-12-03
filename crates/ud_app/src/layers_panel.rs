@@ -334,9 +334,12 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut click = None;
     let mut drop_target = None;
     let mut flags: Vec<(NodeId, Flag)> = Vec::new();
-    let mut clear = false;
     let pointer = ui.input(|i| i.pointer.latest_pos());
 
+    // Пустое место под строками: щелчок снимает выделение слоёв. Это фон под списком,
+    // а не строка в нём: место, занятое в прокрутке под «остаток», при дробном масштабе
+    // интерфейса округлялось на долю пикселя больше окна и включало полосу прокрутки.
+    let background = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("layers-empty"), Sense::click());
     egui::ScrollArea::vertical().id_salt("layers-list").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for row in &rows {
@@ -470,12 +473,8 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 panel.renaming = Some(Rename { id, text: props.name.clone(), focused: false });
             }
         }
-        // Пустое место под строками: щелчок снимает выделение слоёв.
-        let rest = ui.allocate_response(ui.available_size().max(Vec2::new(0.0, 8.0)), Sense::click());
-        if rest.clicked() {
-            clear = true;
-        }
     });
+    let clear = background.clicked();
     // Слой удалили или спрятали в свёрнутую папку — поля больше нет, переименование закончено.
     if panel.renaming.as_ref().is_some_and(|r| !rows.iter().any(|row| row.id == r.id)) {
         panel.renaming = None;

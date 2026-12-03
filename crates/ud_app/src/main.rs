@@ -21,6 +21,7 @@ mod layers_panel;
 mod panels;
 mod pathfinder;
 mod picker;
+mod recent;
 mod settings;
 mod swatches;
 mod tabs;
