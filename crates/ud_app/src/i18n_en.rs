@@ -8,6 +8,8 @@ const PAIRS: &[(&str, &str)] = &[
     ("Настройки", "Settings"),
     ("Новый", "New"),
     ("Открыть…", "Open…"),
+    ("Недавние файлы", "Recent files"),
+    ("Очистить список", "Clear list"),
     ("Сохранить", "Save"),
     ("Сохранить как…", "Save as…"),
     ("Экспорт в UKeyAnimate (.ukey)…", "Export to UKeyAnimate (.ukey)…"),

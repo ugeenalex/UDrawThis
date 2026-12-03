@@ -47,9 +47,33 @@ impl UDrawApp {
                 } else {
                     self.open_tab(opened)
                 }
+                self.remember_recent(&path);
                 self.info(format!("Открыт {}", path.display()));
             }
-            Err(err) => self.error(format!("Не удалось открыть {}: {err}", path.display())),
+            Err(err) => {
+                // Файла больше нет — из «Недавних» он только мешает.
+                if !path.exists() && self.recent.remove(&path) {
+                    self.save_recent();
+                }
+                self.error(format!("Не удалось открыть {}: {err}", path.display()));
+            }
+        }
+    }
+
+    pub(crate) fn clear_recent(&mut self) {
+        self.recent.clear();
+        self.save_recent();
+    }
+
+    fn remember_recent(&mut self, path: &Path) {
+        if self.recent.push(path) {
+            self.save_recent();
+        }
+    }
+
+    fn save_recent(&mut self) {
+        if let Err(err) = self.recent.save() {
+            log::warn!("не сохранить список недавних файлов: {err}");
         }
     }
 
@@ -93,7 +117,9 @@ impl UDrawApp {
         match ud_io::save(&self.doc.doc, path) {
             Ok(()) => {
                 // Путь хранится каноническим: по нему вкладки узнают уже открытый файл.
-                self.doc.mark_saved(&canonical(path).unwrap_or_else(|| path.to_owned()));
+                let path = canonical(path).unwrap_or_else(|| path.to_owned());
+                self.doc.mark_saved(&path);
+                self.remember_recent(&path);
                 self.info(format!("Сохранено: {}", path.display()));
                 true
             }

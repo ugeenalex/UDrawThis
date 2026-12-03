@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.9.1" date="2026-12-03">
+      <description>
+        <p>File → Recent files lists the last ten opened or saved drawings and keeps the list between launches; a file that no longer exists drops out of the list, and Clear list empties it. Fixed an empty vertical scroll bar in the Layers panel at fractional interface scales such as 125 %.</p>
+      </description>
+    </release>
     <release version="0.9.0" date="2026-12-03">
       <description>
         <p>Groups and folders. Ctrl+G or Group in the canvas context menu joins the selected objects into a group that moves, scales and takes fill and stroke as one object; Ctrl+U or Ungroup splits it again. Double-click a group to work inside it while everything else is dimmed and locked; double-click outside or press Esc to leave. In the Layers panel, Ctrl+G or New folder moves the selected layers into a new folder, and selecting a layer or folder shows one box around all of its objects. Ctrl+V pastes in place, and Alt-dragging an object drags a copy. In .ukey export a folder becomes a parent part without a picture and its layers become its child parts.</p>

@@ -42,6 +42,8 @@ pub struct UDrawApp {
     pub(crate) tools: ToolBox,
     pub(crate) settings: ToolSettings,
     pub(crate) config: AppConfig,
+    /// «Файл → Недавние файлы», общий для всех вкладок и запусков.
+    pub(crate) recent: crate::recent::RecentFiles,
     pub(crate) active_layer: Option<NodeId>,
     /// Выделенные объекты холста (фигуры и группы); меняются инструментами и панелью «Слои».
     pub(crate) selection: Vec<NodeId>,
@@ -87,6 +89,7 @@ impl UDrawApp {
             tools: ToolBox::default(),
             settings: ToolSettings::default(),
             config,
+            recent: crate::recent::RecentFiles::load(),
             active_layer: None,
             selection: Vec::new(),
             merged_selection: false,
