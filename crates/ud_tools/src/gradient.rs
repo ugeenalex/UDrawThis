@@ -386,7 +386,7 @@ impl Tool for GradientTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Modifiers;
+    use crate::{Modifiers, ShapeParams};
 
     fn ctx_with<'a>(doc: &'a ud_model::Document, selection: &'a [NodeId]) -> ToolCtx<'a> {
         ToolCtx {
@@ -398,6 +398,8 @@ mod tests {
             selection,
             isolation: None,
             merged: false,
+            shape: ShapeParams::default(),
+            corner: None,
         }
     }
 

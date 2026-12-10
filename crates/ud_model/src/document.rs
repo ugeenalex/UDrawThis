@@ -778,7 +778,7 @@ mod tests {
         use crate::{Command, Geometry, Primitive, Style};
         let rect = || {
             let r = kurbo::Rect::new(0.0, 0.0, 1.0, 1.0);
-            Node::shape("s", Geometry::Primitive(Primitive::Rect { rect: r, radius: 0.0 }), Style::default())
+            Node::shape("s", Geometry::Primitive(Primitive::rect(r)), Style::default())
         };
         let mut doc = Document::default();
         let layer = doc.layers()[0];

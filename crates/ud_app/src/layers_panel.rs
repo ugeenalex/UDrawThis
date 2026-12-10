@@ -855,8 +855,8 @@ mod tests {
     fn selection_links_layers_and_shapes() {
         let mut doc = Document::default();
         let mut history = History::default();
-        let rect = ud_model::Primitive::Rect { rect: ud_model::kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), radius: 0.0 };
-        let shape = || Node::shape("s", ud_model::Geometry::Primitive(rect), ud_model::Style::default());
+        let rect = ud_model::Primitive::rect(ud_model::kurbo::Rect::new(0.0, 0.0, 1.0, 1.0));
+        let shape = || Node::shape("s", ud_model::Geometry::Primitive(rect.clone()), ud_model::Style::default());
         history.execute(&mut doc, Box::new(AddNode::new("", Node::layer("b"), None, None))).unwrap();
         history.execute(&mut doc, Box::new(AddNode::new("", Node::folder("f"), None, None))).unwrap();
         let n = doc.layers().len();

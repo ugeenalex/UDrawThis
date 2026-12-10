@@ -240,7 +240,7 @@ mod tests {
         let mut doc = Document::default();
         let mut history = History::default();
         let layer = doc.layers()[0];
-        let rect = Geometry::Primitive(Primitive::Rect { rect: Rect::new(0.0, 0.0, 10.0, 10.0), radius: 0.0 });
+        let rect = Geometry::Primitive(Primitive::rect(Rect::new(0.0, 0.0, 10.0, 10.0)));
         history
             .execute(
                 &mut doc,

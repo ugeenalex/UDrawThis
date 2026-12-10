@@ -6,8 +6,8 @@ use ud_model::{
     BezierNode, BezierPath, Document, Geometry, History, Node, NodeId, NodeType, Paint, Primitive, Rgba, Style,
 };
 use ud_tools::{
-    BSplineTool, FillTool, InputEvent, Modifiers, NodeTool, PencilTool, PointerEvent, QuickNodes, SelectTool, Tool,
-    ToolCtx, ToolCursor, ToolKey,
+    BSplineTool, FillTool, InputEvent, Modifiers, NodeTool, PencilTool, PointerEvent, QuickNodes, SelectTool,
+    ShapeParams, Tool, ToolCtx, ToolCursor, ToolKey,
 };
 
 /// Документ, история и выделение — как их держит приложение.
@@ -20,6 +20,8 @@ struct Harness {
     isolation: Option<NodeId>,
     /// Сколько раз инструмент попросил продублировать выделение (Alt+перетаскивание).
     duplicated: usize,
+    /// Выделенный угол для скругления.
+    corner: Option<usize>,
 }
 
 impl Harness {
@@ -31,6 +33,7 @@ impl Harness {
             style: Style::default(),
             isolation: None,
             duplicated: 0,
+            corner: None,
         }
     }
 
@@ -63,6 +66,8 @@ impl Harness {
             selection: &self.selection,
             isolation: self.isolation,
             merged: false,
+            shape: ShapeParams::default(),
+            corner: self.corner,
         };
         let out = tool.on_event(&ev, &ctx);
         if out.duplicate.is_some() {
@@ -71,6 +76,9 @@ impl Harness {
         self.history.execute_all(&mut self.doc, out.commands, out.group).unwrap();
         if let Some(sel) = out.select {
             self.selection = sel;
+        }
+        if let Some(corner) = out.corner {
+            self.corner = corner;
         }
         if matches!(ev, InputEvent::Up(_)) {
             self.history.seal();
@@ -107,7 +115,7 @@ fn filled() -> Style {
 }
 
 fn rect(x: f64, y: f64) -> Geometry {
-    Geometry::Primitive(Primitive::Rect { rect: Rect::new(x, y, x + 20.0, y + 20.0), radius: 0.0 })
+    Geometry::Primitive(Primitive::rect(Rect::new(x, y, x + 20.0, y + 20.0)))
 }
 
 #[test]
@@ -158,6 +166,8 @@ fn group_is_selected_and_moved_as_one() {
         selection: &h.selection,
         isolation: None,
         merged: false,
+        shape: ShapeParams::default(),
+        corner: None,
     };
     let overlay = tool.overlay(&ctx);
     assert_eq!(overlay.outlines.len(), 2);
@@ -378,4 +388,77 @@ fn alt_over_outline_adds_and_alt_over_node_removes_with_any_drawing_tool() {
     // Без Alt инструмент рисует как обычно.
     h.drag(&mut tool, Point::new(50.0, 50.0), Point::new(90.0, 60.0), NONE);
     assert_eq!(h.doc.children_of(h.doc.layers().first().copied()).len(), 2);
+}
+
+/// Точка скругления угла `i` при масштабе 1 (отступ 14 px).
+fn corner_widget(h: &Harness, id: NodeId, i: usize) -> Point {
+    let Geometry::Primitive(prim) = h.geometry(id) else { panic!("не примитив") };
+    let c = prim.corners()[i];
+    c.vertex + c.bisector * (14.0 + c.effective / c.sin_half)
+}
+
+fn primitive(h: &Harness, id: NodeId) -> Primitive {
+    let Geometry::Primitive(prim) = h.geometry(id) else { panic!("не примитив") };
+    prim
+}
+
+#[test]
+fn corner_widget_rounds_all_corners_then_one() {
+    let mut h = Harness::new();
+    let a = h.add(Geometry::Primitive(Primitive::rect(Rect::new(0.0, 0.0, 200.0, 100.0))), filled());
+    let mut tool = SelectTool::default();
+    h.click(&mut tool, Point::new(100.0, 50.0), NONE);
+    assert_eq!(h.selection, vec![a]);
+
+    // Протяжка вдоль биссектрисы на 10√2 даёт радиус 10 всем углам, одним шагом отмены.
+    let from = corner_widget(&h, a, 0);
+    h.drag(&mut tool, from, from + Vec2::new(10.0, 10.0), NONE);
+    assert!((primitive(&h, a).uniform_corner_radius().unwrap() - 10.0).abs() < 1e-6);
+    assert_eq!(h.corner, None);
+
+    // Щелчок по точке выделяет угол, протяжка меняет только его.
+    let w = corner_widget(&h, a, 2);
+    h.click(&mut tool, w, NONE);
+    assert_eq!(h.corner, Some(2));
+    h.drag(&mut tool, w, w + Vec2::new(-10.0, -10.0), NONE);
+    let prim = primitive(&h, a);
+    assert!((prim.corner_radius(2) - 20.0).abs() < 1e-6);
+    assert!((prim.corner_radius(0) - 10.0).abs() < 1e-6);
+    assert_eq!(h.selection, vec![a]);
+
+    // Радиус ограничен местом, которое оставили соседние углы: 100 − 20 на правой стороне.
+    let w = corner_widget(&h, a, 1);
+    h.drag(&mut tool, w, w + Vec2::new(-500.0, 500.0), Modifiers { alt: true, ..NONE });
+    assert!((primitive(&h, a).corner_radius(1) - 80.0).abs() < 1e-6);
+    assert_eq!(h.corner, Some(1));
+
+    // Esc сначала снимает выделение угла.
+    h.send(&mut tool, InputEvent::Key(ToolKey::Escape));
+    assert_eq!(h.corner, None);
+    assert_eq!(h.selection, vec![a]);
+
+    h.history.undo(&mut h.doc).unwrap();
+    h.history.undo(&mut h.doc).unwrap();
+    assert!((primitive(&h, a).uniform_corner_radius().unwrap() - 10.0).abs() < 1e-6);
+}
+
+#[test]
+fn small_shapes_have_no_corner_widgets() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), filled());
+    h.selection = vec![a];
+    let ctx = ToolCtx {
+        doc: &h.doc,
+        layer: None,
+        style: Style::default(),
+        zoom: 1.0,
+        smoothing: 0.0,
+        selection: &h.selection,
+        isolation: None,
+        merged: false,
+        shape: ShapeParams::default(),
+        corner: None,
+    };
+    let overlay = SelectTool::default().overlay(&ctx);
+    assert!(!overlay.handles.iter().any(|h| matches!(h, ud_tools::OverlayHandle::Corner { .. })));
 }

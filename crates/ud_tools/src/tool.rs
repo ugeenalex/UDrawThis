@@ -22,6 +22,27 @@ pub struct ToolCtx<'a> {
     /// Выделение пришло из панели «Слои» (слой, папка): одна общая рамка
     /// вместо рамки у каждого объекта.
     pub merged: bool,
+    /// Параметры новых примитивов (число углов, сведение, скругление).
+    pub shape: ShapeParams,
+    /// Выделенный угол единственной выделенной фигуры; `None` — все углы.
+    pub corner: Option<usize>,
+}
+
+/// Параметры новых прямоугольников и многоугольников из панели свойств.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapeParams {
+    /// Число углов многоугольника (инструмент «Треугольник»).
+    pub sides: u8,
+    /// Сведение к центру: больше нуля — звезда.
+    pub pinch: f64,
+    /// Радиус скругления углов.
+    pub corner: f64,
+}
+
+impl Default for ShapeParams {
+    fn default() -> Self {
+        Self { sides: 3, pinch: 0.0, corner: 0.0 }
+    }
 }
 
 impl ToolCtx<'_> {
@@ -57,6 +78,8 @@ pub struct ToolOutput {
     /// Продублировать выделение на месте (Alt+перетаскивание) в жесте с этим ключом
     /// и выделить копии; следующие команды инструмента двигают уже копии.
     pub duplicate: Option<GroupKey>,
+    /// Выбрать угол фигуры для скругления (`Some(None)` — все углы, `None` — не менять).
+    pub corner: Option<Option<usize>>,
 }
 
 impl ToolOutput {
@@ -109,6 +132,11 @@ pub enum OverlayHandle {
     Transform {
         pos: Point,
     },
+    /// Контрольная точка скругления угла; `selected` — правится только этот угол.
+    Corner {
+        pos: Point,
+        selected: bool,
+    },
 }
 
 /// Курсор, который инструмент просит показать над холстом (поверх курсора инструмента).
@@ -128,6 +156,8 @@ pub enum ToolCursor {
     RemoveNode,
     /// Ручка градиента: перетащить.
     GradientHandle,
+    /// Контрольная точка скругления угла.
+    CornerHandle,
 }
 
 /// Временная графика поверх холста, в координатах документа.

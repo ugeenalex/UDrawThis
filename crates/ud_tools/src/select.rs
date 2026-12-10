@@ -1,3 +1,4 @@
+use crate::corners::{self, CornerGrab};
 use crate::hit::{object_bounds, shape_at, shapes_in_rect};
 use crate::transform::{HandleDir, ShapeSnapshot, about, selection_bounds, snapshot, transform_snapshot};
 use crate::{
@@ -36,6 +37,8 @@ enum Gesture {
     Scale { handle: HandleDir, bounds: Rect, original: Vec<ShapeSnapshot>, group: GroupKey },
     /// Поворот вокруг центра рамки.
     Rotate { center: Point, start: f64, original: Vec<ShapeSnapshot>, group: GroupKey },
+    /// Точка скругления угла; `only` — только этот угол, `moved` — была протяжка (иначе щелчок).
+    Corner { grab: CornerGrab, only: bool, moved: bool, group: GroupKey },
 }
 
 /// Выбор и трансформация, как «Выделение» в Illustrator: клик — выбрать
@@ -65,6 +68,12 @@ impl SelectTool {
     }
 
     fn on_down(&mut self, p: &PointerEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
+        if let Some(grab) = corners::grab(p.pos, ctx) {
+            // Alt или уже выделенный угол — скругляется только он, иначе все углы.
+            let only = p.mods.alt || ctx.corner == Some(grab.index);
+            self.gesture = Some(Gesture::Corner { grab, only, moved: false, group: next_group() });
+            return ToolOutput::default();
+        }
         if let Some(grip) = Self::grip_at(p.pos, ctx)
             && let Some(bounds) = selection_bounds(ctx.doc, ctx.selection)
         {
@@ -133,12 +142,27 @@ impl SelectTool {
                 transform_snapshot("поворот", original, a)
                     .map_or_else(ToolOutput::default, |cmd| ToolOutput::command(cmd).grouped(*group))
             }
+            Some(Gesture::Corner { grab, only, moved, group }) => {
+                *moved = true;
+                grab.drag(p.pos, *only, ctx)
+                    .map_or_else(ToolOutput::default, |cmd| ToolOutput::command(cmd).grouped(*group))
+            }
             None => ToolOutput::default(),
         }
     }
 
     fn on_up(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput {
-        let Some(Gesture::Marquee { start, end, additive }) = self.gesture.take() else { return ToolOutput::default() };
+        let gesture = self.gesture.take();
+        if let Some(Gesture::Corner { grab, only, moved, .. }) = gesture {
+            // Щелчок выделяет угол или снимает выделение с него; протяжка оставляет выделенным то, что правила.
+            let corner = match (moved, only) {
+                (false, _) => (ctx.corner != Some(grab.index)).then_some(grab.index),
+                (true, true) => Some(grab.index),
+                (true, false) => None,
+            };
+            return ToolOutput { corner: Some(corner), ..ToolOutput::default() };
+        }
+        let Some(Gesture::Marquee { start, end, additive }) = gesture else { return ToolOutput::default() };
         let mut found: Vec<NodeId> = Vec::new();
         for id in shapes_in_rect(ctx.doc, ctx.isolation, Rect::from_points(start, end)) {
             let object = ctx.object_of(id);
@@ -155,6 +179,10 @@ impl SelectTool {
     }
 
     fn on_hover(&mut self, pos: Point, ctx: &ToolCtx<'_>) {
+        if corners::grab(pos, ctx).is_some() {
+            self.hover = Some(ToolCursor::CornerHandle);
+            return;
+        }
         self.hover = match Self::grip_at(pos, ctx) {
             Some(Grip::Rotate) => Some(ToolCursor::Rotate),
             Some(Grip::Scale(dir)) => Some(resize_cursor(dir)),
@@ -215,12 +243,19 @@ impl Tool for SelectTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести (Alt — копию) или выбрать рамкой. Двойной клик — войти в группу. Ручки рамки — размер (Shift — пропорционально, Alt — от центра), за углом — поворот (Shift — шаг 15°). Delete — удалить."
+        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести (Alt — копию) или выбрать рамкой. Двойной клик — войти в группу. Ручки рамки — размер (Shift — пропорционально, Alt — от центра), за углом — поворот (Shift — шаг 15°). Кружки в углах — скругление: щелчок выделяет угол, протяжка скругляет все углы или выделенный (Alt — только этот). Delete — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
         match ev {
-            InputEvent::Down(p) => self.on_down(p, ctx),
+            InputEvent::Down(p) => {
+                let mut out = self.on_down(p, ctx);
+                // Щелчок мимо точек скругления возвращает правку ко всем углам.
+                if ctx.corner.is_some() && !matches!(self.gesture, Some(Gesture::Corner { .. })) {
+                    out.corner = Some(None);
+                }
+                out
+            }
             InputEvent::Move { ev: p, pressed: true } => self.on_drag(p, ctx),
             InputEvent::Move { ev: p, pressed: false } => {
                 self.on_hover(p.pos, ctx);
@@ -230,6 +265,10 @@ impl Tool for SelectTool {
             InputEvent::Key(ToolKey::Delete | ToolKey::Backspace) => Self::delete(ctx),
             InputEvent::Key(ToolKey::Escape) => {
                 self.gesture = None;
+                // Сначала снимается выделение угла, затем выделение фигур.
+                if ctx.corner.is_some() {
+                    return ToolOutput { corner: Some(None), ..ToolOutput::default() };
+                }
                 ToolOutput::select(Vec::new())
             }
             InputEvent::Key(ToolKey::Enter | ToolKey::Split | ToolKey::Join) => ToolOutput::default(),
@@ -251,6 +290,7 @@ impl Tool for SelectTool {
             overlay.boxes.push(bounds);
             overlay.handles.extend(HandleDir::ALL.iter().map(|d| OverlayHandle::Transform { pos: d.point(bounds) }));
         }
+        overlay.handles.extend(corners::handles(ctx));
         if let Some(Gesture::Marquee { start, end, .. }) = self.gesture {
             overlay.marquee = Some(Rect::from_points(start, end));
         }
@@ -275,6 +315,7 @@ impl Tool for SelectTool {
             Some(Gesture::Scale { handle, .. }) => Some(resize_cursor(*handle)),
             Some(Gesture::Rotate { .. }) => Some(ToolCursor::Rotate),
             Some(Gesture::Move { .. }) => Some(ToolCursor::Move),
+            Some(Gesture::Corner { .. }) => Some(ToolCursor::CornerHandle),
             Some(Gesture::Marquee { .. }) => None,
             None => self.hover,
         }
