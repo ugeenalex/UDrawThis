@@ -21,7 +21,7 @@ struct Harness {
     /// Сколько раз инструмент попросил продублировать выделение (Alt+перетаскивание).
     duplicated: usize,
     /// Выделенный угол для скругления.
-    corner: Option<usize>,
+    corner: Option<(NodeId, usize)>,
 }
 
 impl Harness {
@@ -403,7 +403,7 @@ fn primitive(h: &Harness, id: NodeId) -> Primitive {
 }
 
 #[test]
-fn corner_widget_rounds_all_corners_then_one() {
+fn select_tool_corner_widget_rounds_all_corners() {
     let mut h = Harness::new();
     let a = h.add(Geometry::Primitive(Primitive::rect(Rect::new(0.0, 0.0, 200.0, 100.0))), filled());
     let mut tool = SelectTool::default();
@@ -414,32 +414,49 @@ fn corner_widget_rounds_all_corners_then_one() {
     let from = corner_widget(&h, a, 0);
     h.drag(&mut tool, from, from + Vec2::new(10.0, 10.0), NONE);
     assert!((primitive(&h, a).uniform_corner_radius().unwrap() - 10.0).abs() < 1e-6);
-    assert_eq!(h.corner, None);
-
-    // Щелчок по точке выделяет угол, протяжка меняет только его.
-    let w = corner_widget(&h, a, 2);
-    h.click(&mut tool, w, NONE);
-    assert_eq!(h.corner, Some(2));
-    h.drag(&mut tool, w, w + Vec2::new(-10.0, -10.0), NONE);
-    let prim = primitive(&h, a);
-    assert!((prim.corner_radius(2) - 20.0).abs() < 1e-6);
-    assert!((prim.corner_radius(0) - 10.0).abs() < 1e-6);
     assert_eq!(h.selection, vec![a]);
 
-    // Радиус ограничен местом, которое оставили соседние углы: 100 − 20 на правой стороне.
+    // Радиус всех углов не больше половины короткой стороны.
     let w = corner_widget(&h, a, 1);
-    h.drag(&mut tool, w, w + Vec2::new(-500.0, 500.0), Modifiers { alt: true, ..NONE });
-    assert!((primitive(&h, a).corner_radius(1) - 80.0).abs() < 1e-6);
-    assert_eq!(h.corner, Some(1));
-
-    // Esc сначала снимает выделение угла.
-    h.send(&mut tool, InputEvent::Key(ToolKey::Escape));
-    assert_eq!(h.corner, None);
-    assert_eq!(h.selection, vec![a]);
-
-    h.history.undo(&mut h.doc).unwrap();
+    h.drag(&mut tool, w, w + Vec2::new(-500.0, 500.0), NONE);
+    assert!((primitive(&h, a).uniform_corner_radius().unwrap() - 50.0).abs() < 1e-6);
     h.history.undo(&mut h.doc).unwrap();
     assert!((primitive(&h, a).uniform_corner_radius().unwrap() - 10.0).abs() < 1e-6);
+}
+
+#[test]
+fn node_tool_picks_vertex_and_rounds_only_it() {
+    let mut h = Harness::new();
+    let mut star = Primitive::polygon(Point::new(100.0, 100.0), 80.0, 5);
+    star.set_pinch(0.5);
+    let a = h.add(Geometry::Primitive(star.clone()), filled());
+    h.selection = vec![a];
+    let mut tool = NodeTool::default();
+
+    // Щелчок по вершине выбирает угол и не превращает фигуру в контур.
+    let tip = star.vertices()[2];
+    h.click(&mut tool, tip, NONE);
+    assert_eq!(h.corner, Some((a, 2)));
+    assert!(matches!(h.geometry(a), Geometry::Primitive(_)));
+
+    // Кружок выбранного угла скругляет только его.
+    let w = corner_widget(&h, a, 2);
+    let c = star.corners()[2];
+    h.drag(&mut tool, w, w + c.bisector * 10.0, NONE);
+    let prim = primitive(&h, a);
+    assert!((prim.corner_radius(2) - 10.0 * c.sin_half).abs() < 1e-6);
+    assert_eq!(prim.corner_radius(0), 0.0);
+    h.history.undo(&mut h.doc).unwrap();
+    assert_eq!(primitive(&h, a), star);
+
+    // Щелчок мимо вершин снимает выбор угла.
+    h.click(&mut tool, Point::new(100.0, 110.0), NONE);
+    assert_eq!(h.corner, None);
+
+    // Протяжка острой вершины, как раньше, превращает фигуру в контур и двигает узел.
+    h.drag(&mut tool, tip, tip + Vec2::new(5.0, 0.0), NONE);
+    let Geometry::Bezier(path) = h.geometry(a) else { panic!("ожидался контур") };
+    assert!(path.nodes.iter().any(|n| n.pos.distance(tip + Vec2::new(5.0, 0.0)) < 1e-6));
 }
 
 #[test]

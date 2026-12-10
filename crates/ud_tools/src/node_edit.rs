@@ -1,3 +1,4 @@
+use crate::corners::{self, CornerGrab, Corners};
 use crate::hit::shape_at;
 use crate::path_edit::{self, PathEditError};
 use crate::quick_nodes::{self, QuickAction, QuickHit};
@@ -7,7 +8,7 @@ use crate::{
 };
 use kurbo::{BezPath, Point, Vec2};
 use ud_model::command::SetGeometry;
-use ud_model::{BezierNode, BezierPath, Geometry, GroupKey, NodeId, NodeType};
+use ud_model::{BezierNode, BezierPath, Geometry, GroupKey, NodeId, NodeType, Primitive};
 
 /// Радиус захвата узла или ручки, экранные пиксели.
 const GRAB_RADIUS_PX: f64 = 7.0;
@@ -43,17 +44,69 @@ pub struct NodeTool {
     drag: Option<Drag>,
     /// Что сделает щелчок с Alt под курсором: для значка «+» / «−».
     hover: Option<QuickAction>,
+    /// Протяжка точки скругления выбранной вершины живого примитива.
+    corner_drag: Option<(CornerGrab, GroupKey)>,
 }
 
 impl NodeTool {
-    /// Редактируемая фигура: последняя выбранная этим инструментом или первая из выделения.
-    fn target(&self, ctx: &ToolCtx<'_>) -> Option<(NodeId, Geometry)> {
+    fn target_id(&self, ctx: &ToolCtx<'_>) -> Option<NodeId> {
         let shapes = ctx.selected_shapes();
         let id = self.target.filter(|id| shapes.contains(id)).or_else(|| shapes.first().copied())?;
-        if !ctx.doc.is_editable(id) {
+        ctx.doc.is_editable(id).then_some(id)
+    }
+
+    /// Редактируемая фигура: последняя выбранная этим инструментом или первая из выделения.
+    fn target(&self, ctx: &ToolCtx<'_>) -> Option<(NodeId, Geometry)> {
+        let id = self.target_id(ctx)?;
+        Some((id, ctx.doc.shape(id)?.0.to_editable()))
+    }
+
+    /// Живой прямоугольник или многоугольник: вместо узлов Безье — его вершины,
+    /// у выбранной вершины — точка скругления этого угла.
+    fn live<'a>(&self, ctx: &ToolCtx<'a>) -> Option<(NodeId, &'a Primitive)> {
+        let id = self.target_id(ctx)?;
+        corners::live_primitive(ctx, id).map(|prim| (id, prim))
+    }
+
+    /// Выбранная вершина живого примитива.
+    fn picked(ctx: &ToolCtx<'_>, id: NodeId) -> Option<usize> {
+        ctx.corner.filter(|&(c, _)| c == id).map(|(_, i)| i)
+    }
+
+    /// Нажатие на живом примитиве: точка скругления выбранной вершины или сама вершина.
+    /// Вершина выбирается щелчком; протяжка острой вершины превращает фигуру в контур
+    /// и двигает узел, как раньше.
+    fn on_down_live(&mut self, p: &PointerEvent, ctx: &ToolCtx<'_>) -> Option<ToolOutput> {
+        let (id, prim) = self.live(ctx)?;
+        if let Some(i) = Self::picked(ctx, id)
+            && let Some(grab) = corners::grab(id, prim, Corners::One(i), p.pos, ctx)
+        {
+            self.target = Some(id);
+            self.corner_drag = Some((grab, next_group()));
+            return Some(ToolOutput::default());
+        }
+        if p.mods.alt {
             return None;
         }
-        Some((id, ctx.doc.shape(id)?.0.to_editable()))
+        let radius = ctx.screen_px(GRAB_RADIUS_PX);
+        let vertex = prim.vertices().iter().rposition(|v| v.distance(p.pos) <= radius)?;
+        self.target = Some(id);
+        self.selected.clear();
+        let editable = Geometry::Primitive(prim.clone()).to_editable();
+        if let Geometry::Bezier(path) = &editable
+            && let Some(node) = path.nodes.iter().rposition(|n| n.pos.distance(p.pos) <= radius)
+        {
+            self.selected.push(node);
+            self.drag = Some(Drag {
+                grab: Grab::Node(node),
+                start: p.pos,
+                origin: editable,
+                group: next_group(),
+                moved: false,
+                toggle_on_click: false,
+            });
+        }
+        Some(ToolOutput { corner: Some(Some((id, vertex))), ..ToolOutput::default() })
     }
 
     fn grab_at(&self, geometry: &Geometry, pos: Point, radius: f64) -> Option<Grab> {
@@ -94,9 +147,14 @@ impl NodeTool {
     }
 
     fn on_down(&mut self, p: &PointerEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
+        if let Some(out) = self.on_down_live(p, ctx) {
+            return out;
+        }
         let radius = ctx.screen_px(GRAB_RADIUS_PX);
         let target = self.target(ctx);
-        let grab = target.as_ref().and_then(|(_, geometry)| self.grab_at(geometry, p.pos, radius));
+        // У живого примитива узлы Безье скрыты: тянуть можно только вершины (выше).
+        let live = self.live(ctx).is_some();
+        let grab = target.as_ref().filter(|_| !live).and_then(|(_, geometry)| self.grab_at(geometry, p.pos, radius));
         // Alt над контуром добавляет точку, над узлом удаляет; ручка с Alt тянется с изломом.
         if p.mods.alt
             && !matches!(grab, Some(Grab::HandleIn(_) | Grab::HandleOut(_)))
@@ -125,7 +183,7 @@ impl NodeTool {
             return ToolOutput::default();
         }
         self.selected.clear();
-        match shape_at(ctx.doc, ctx.isolation, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) {
+        let mut out = match shape_at(ctx.doc, ctx.isolation, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) {
             Some(hit) => {
                 self.target = Some(hit);
                 ToolOutput::select(vec![hit])
@@ -134,7 +192,11 @@ impl NodeTool {
                 self.target = None;
                 ToolOutput::select(Vec::new())
             }
+        };
+        if ctx.corner.is_some() {
+            out.corner = Some(None);
         }
+        out
     }
 
     /// Точка добавлена или удалена щелчком с Alt; правленая фигура становится редактируемой.
@@ -161,6 +223,11 @@ impl NodeTool {
     }
 
     fn on_drag(&mut self, p: &PointerEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
+        if let Some((grab, group)) = &self.corner_drag {
+            return grab
+                .drag(p.pos, ctx)
+                .map_or_else(ToolOutput::default, |cmd| ToolOutput::command(cmd).grouped(*group));
+        }
         let (Some(drag), Some(id)) = (&mut self.drag, self.target) else { return ToolOutput::default() };
         let delta = p.pos - drag.start;
         if !drag.moved && delta.hypot() < ctx.screen_px(DRAG_THRESHOLD_PX) {
@@ -172,6 +239,9 @@ impl NodeTool {
     }
 
     fn on_up(&mut self) -> ToolOutput {
+        if self.corner_drag.take().is_some() {
+            return ToolOutput::default();
+        }
         let Some(drag) = self.drag.take() else { return ToolOutput::default() };
         match (drag.moved, drag.toggle_on_click, drag.grab, self.target) {
             (false, true, Grab::Node(i), Some(id)) => match drag.origin {
@@ -301,7 +371,7 @@ impl Tool for NodeTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Тяните узлы и ручки (Alt — излом). Alt+клик по контуру — новый узел, Alt+клик по узлу — удалить его, Ctrl+клик — угол/гладкий, Shift+клик — ещё узел, Delete — удалить выбранные, C — разрезать в узле, Ctrl+J — соединить два узла."
+        "Тяните узлы и ручки (Alt — излом). Alt+клик по контуру — новый узел, Alt+клик по узлу — удалить его, Ctrl+клик — угол/гладкий, Shift+клик — ещё узел, Delete — удалить выбранные, C — разрезать в узле, Ctrl+J — соединить два узла. У прямоугольника и многоугольника щелчок по вершине показывает кружок скругления этого угла."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
@@ -331,6 +401,20 @@ impl Tool for NodeTool {
     }
 
     fn overlay(&self, ctx: &ToolCtx<'_>) -> Overlay {
+        if let Some((id, prim)) = self.live(ctx) {
+            let picked = Self::picked(ctx, id);
+            let mut overlay = Overlay { outlines: vec![prim.to_bezpath()], ..Overlay::default() };
+            overlay.handles.extend(
+                prim.vertices()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, pos)| OverlayHandle::Node { pos, highlighted: picked == Some(i) }),
+            );
+            if let Some(i) = picked {
+                overlay.handles.extend(corners::handles(prim, Corners::One(i), ctx));
+            }
+            return overlay;
+        }
         let Some((_, geometry)) = self.target(ctx) else { return Overlay::default() };
         let mut overlay = Overlay { outlines: vec![geometry.to_bezpath()], ..Overlay::default() };
         match &geometry {
@@ -374,18 +458,20 @@ impl Tool for NodeTool {
 
     fn finish(&mut self, _ctx: &ToolCtx<'_>) -> ToolOutput {
         self.drag = None;
+        self.corner_drag = None;
         ToolOutput::default()
     }
 
     fn cancel(&mut self) {
         self.drag = None;
+        self.corner_drag = None;
         self.hover = None;
         self.selected.clear();
         self.target = None;
     }
 
     fn is_active(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.corner_drag.is_some()
     }
 
     fn wants_keys(&self) -> bool {
@@ -393,6 +479,9 @@ impl Tool for NodeTool {
     }
 
     fn cursor(&self) -> Option<ToolCursor> {
+        if self.corner_drag.is_some() {
+            return Some(ToolCursor::CornerHandle);
+        }
         self.hover.filter(|_| self.drag.is_none()).map(QuickAction::cursor)
     }
 }

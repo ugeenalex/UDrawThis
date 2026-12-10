@@ -1,6 +1,10 @@
 //! Секция «Фигура» в «Свойствах»: число углов и сведение к центру у многоугольника,
-//! скругление углов у прямоугольника и многоугольника. Правит выделенную фигуру,
-//! а без неё — параметры новых фигур активного инструмента.
+//! скругление углов у прямоугольника и многоугольника.
+//!
+//! С инструментом «Прямоугольник» или «Треугольник» секция задаёт параметры новых
+//! фигур этого инструмента, с остальными — правит выделенную фигуру. Один угол
+//! скругляется в «Редакторе точек»: щелчок по вершине выбирает её, и здесь
+//! появляется строка этого угла.
 
 use crate::app::UDrawApp;
 use crate::i18n::{tf, tr};
@@ -10,59 +14,58 @@ use eframe::egui;
 use ud_model::command::SetGeometry;
 use ud_model::{Geometry, MAX_PINCH, MAX_SIDES, NodeId, Primitive};
 
-/// Наибольший радиус в поле параметров новых фигур: размер фигуры ещё неизвестен.
-const MAX_NEW_RADIUS: f64 = 1000.0;
+/// Наибольший радиус ползунка параметров новых фигур: размер фигуры ещё неизвестен.
+const MAX_NEW_RADIUS: f64 = 200.0;
 
 /// Правки, общие для выделенной фигуры и параметров новых.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct ShapeEdit {
     sides: Option<u8>,
     pinch: Option<f64>,
+    /// Радиус всех углов.
     radius: Option<f64>,
-}
-
-impl ShapeEdit {
-    const fn is_empty(&self) -> bool {
-        self.sides.is_none() && self.pinch.is_none() && self.radius.is_none()
-    }
+    /// Радиус выбранного угла.
+    corner: Option<f64>,
 }
 
 pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    if let Some((id, prim)) = selected_primitive(app) {
-        widgets::section(ui, "shape", tr("Фигура"), |_| {}, |ui| selected(app, ui, id, &prim));
-        return;
-    }
     let kind = app.tools.kind();
     if matches!(kind, ToolKind::Rectangle | ToolKind::Triangle) {
         widgets::section(ui, "shape", tr("Фигура"), |_| {}, |ui| defaults(app, ui, kind));
+    } else if let Some((id, prim)) = edited_primitive(app) {
+        widgets::section(ui, "shape", tr("Фигура"), |_| {}, |ui| selected(app, ui, id, &prim));
     }
 }
 
-/// Единственная выделенная редактируемая фигура-примитив с углами.
-fn selected_primitive(app: &UDrawApp) -> Option<(NodeId, Primitive)> {
-    let &[id] = app.selection.as_slice() else { return None };
+/// Фигура с выбранной вершиной или единственная выделенная фигура-примитив с углами.
+fn edited_primitive(app: &UDrawApp) -> Option<(NodeId, Primitive)> {
+    let id = match (app.active_corner(), app.selection.as_slice()) {
+        (Some((id, _)), _) | (None, &[id]) => id,
+        _ => return None,
+    };
     let Some((Geometry::Primitive(prim), _)) = app.doc.doc.shape(id) else { return None };
     (prim.corner_count() > 0 && app.doc.doc.is_editable(id)).then(|| (id, prim.clone()))
 }
 
 fn selected(app: &mut UDrawApp, ui: &mut egui::Ui, id: NodeId, prim: &Primitive) {
-    let corner = app.active_corner();
+    let picked = app.active_corner().filter(|&(c, _)| c == id).map(|(_, i)| i);
     let mut edit = ShapeEdit::default();
     if let Primitive::Polygon { sides, pinch, .. } = *prim {
         polygon_rows(ui, sides, pinch, &mut edit);
     }
-    let max = prim.max_corner_radius(corner);
-    let radius = corner.map_or_else(|| prim.corner_radius(0), |i| prim.corner_radius(i));
-    let mut target = corner;
-    radius_row(ui, radius, max, Some((&mut target, prim.corner_count())), &mut edit);
-    if target != corner {
-        app.corner = target.map(|i| (id, i));
-    }
-    if corner.is_none() && prim.uniform_corner_radius().is_none() {
+    let all = prim.uniform_corner_radius().unwrap_or_else(|| prim.corner_radius(0));
+    edit.radius = radius_row(ui, tr("Скругление"), tr("Скругление всех углов"), all, prim.max_corner_radius(None));
+    if prim.uniform_corner_radius().is_none() {
         widgets::hint(ui, tr("Углы скруглены по-разному"));
     }
-    widgets::hint(ui, tr("Кружки в углах фигуры — скругление, щелчок по кружку выделяет угол"));
-    if edit.is_empty() {
+    if let Some(i) = picked {
+        let label = tf("Угол {}", &[&(i + 1)]);
+        let tip = tr("Скругление угла, выбранного в «Редакторе точек»");
+        edit.corner = radius_row(ui, &label, tip, prim.corner_radius(i), prim.max_corner_radius(Some(i)));
+    } else {
+        widgets::hint(ui, tr("Один угол: «Редактор точек» (A), щелчок по вершине и её кружок"));
+    }
+    if edit == ShapeEdit::default() {
         return;
     }
     let mut next = prim.clone();
@@ -72,12 +75,15 @@ fn selected(app: &mut UDrawApp, ui: &mut egui::Ui, id: NodeId, prim: &Primitive)
     if let Some(pinch) = edit.pinch {
         next.set_pinch(pinch);
     }
-    let label = if let Some(radius) = edit.radius {
-        next.set_corner_radius(target, radius);
-        "скругление"
-    } else {
-        "параметры фигуры"
-    };
+    let mut label = "параметры фигуры";
+    if let Some(radius) = edit.radius {
+        next.set_corner_radius(None, radius);
+        label = "скругление";
+    }
+    if let (Some(radius), Some(i)) = (edit.corner, picked) {
+        next.set_corner_radius(Some(i), radius);
+        label = "скругление";
+    }
     if next != *prim {
         app.execute_ui_edit(vec![Box::new(SetGeometry::labeled(id, Geometry::Primitive(next), label))]);
     }
@@ -90,7 +96,7 @@ fn defaults(app: &mut UDrawApp, ui: &mut egui::Ui, kind: ToolKind) {
     if !rectangle {
         polygon_rows(ui, params.sides, params.pinch, &mut edit);
     }
-    radius_row(ui, params.corner, MAX_NEW_RADIUS, None, &mut edit);
+    edit.radius = radius_row(ui, tr("Скругление"), tr("Скругление всех углов"), params.corner, MAX_NEW_RADIUS);
     widgets::hint(ui, tr("Параметры новых фигур"));
     let settings = &mut app.settings;
     if let Some(sides) = edit.sides {
@@ -112,8 +118,8 @@ fn defaults(app: &mut UDrawApp, ui: &mut egui::Ui, kind: ToolKind) {
 fn polygon_rows(ui: &mut egui::Ui, sides: u8, pinch: f64, edit: &mut ShapeEdit) {
     widgets::prop_row(ui, tr("Углы"), |ui| {
         let mut value = sides;
-        let response = ui.add(widgets::value_field(&mut value, 3..=MAX_SIDES).speed(0.1));
-        if response.on_hover_text(tr("Число углов многоугольника")).changed() {
+        let slider = egui::Slider::new(&mut value, 3..=MAX_SIDES).clamping(egui::SliderClamping::Edits);
+        if ui.add(slider).on_hover_text(tr("Число углов многоугольника")).changed() {
             edit.sides = Some(value);
         }
     });
@@ -130,31 +136,15 @@ fn polygon_rows(ui: &mut egui::Ui, sides: u8, pinch: f64, edit: &mut ShapeEdit) 
     });
 }
 
-/// «Скругление»: радиус и, у выделенной фигуры, выбор угла (`None` — все углы).
-fn radius_row(
-    ui: &mut egui::Ui,
-    radius: f64,
-    max: f64,
-    target: Option<(&mut Option<usize>, usize)>,
-    edit: &mut ShapeEdit,
-) {
-    widgets::prop_row(ui, tr("Скругление"), |ui| {
+/// Ползунок радиуса скругления; `Some` — новое значение, если его поменяли.
+/// Значение больше `max` (фигуру уменьшили) показывается как есть, без подрезки.
+fn radius_row(ui: &mut egui::Ui, label: &str, tip: &str, radius: f64, max: f64) -> Option<f64> {
+    widgets::prop_row(ui, label, |ui| {
         let mut value = radius;
-        let field = widgets::value_field(&mut value, 0.0..=max.max(0.0)).suffix(" px").max_decimals(1).speed(0.25);
-        if ui.add(field).changed() {
-            edit.radius = Some(value);
-        }
-        let Some((target, count)) = target else { return };
-        let label = |t: Option<usize>| t.map_or_else(|| tr("Все углы").to_owned(), |i| tf("Угол {}", &[&(i + 1)]));
-        egui::ComboBox::from_id_salt("corner-target")
-            .selected_text(label(*target))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(target, None, label(None));
-                for i in 0..count {
-                    ui.selectable_value(target, Some(i), label(Some(i)));
-                }
-            })
-            .response
-            .on_hover_text(tr("Какие углы скруглять"));
-    });
+        let slider = egui::Slider::new(&mut value, 0.0..=max.max(0.1))
+            .clamping(egui::SliderClamping::Edits)
+            .suffix(" px")
+            .max_decimals(1);
+        ui.add(slider).on_hover_text(tip).changed().then_some(value)
+    })
 }

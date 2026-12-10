@@ -24,8 +24,8 @@ pub struct ToolCtx<'a> {
     pub merged: bool,
     /// Параметры новых примитивов (число углов, сведение, скругление).
     pub shape: ShapeParams,
-    /// Выделенный угол единственной выделенной фигуры; `None` — все углы.
-    pub corner: Option<usize>,
+    /// Вершина фигуры-примитива, выбранная «Редактором точек» для скругления.
+    pub corner: Option<(NodeId, usize)>,
 }
 
 /// Параметры новых прямоугольников и многоугольников из панели свойств.
@@ -78,8 +78,8 @@ pub struct ToolOutput {
     /// Продублировать выделение на месте (Alt+перетаскивание) в жесте с этим ключом
     /// и выделить копии; следующие команды инструмента двигают уже копии.
     pub duplicate: Option<GroupKey>,
-    /// Выбрать угол фигуры для скругления (`Some(None)` — все углы, `None` — не менять).
-    pub corner: Option<Option<usize>>,
+    /// Выбрать вершину фигуры для скругления (`Some(None)` — снять выбор, `None` — не менять).
+    pub corner: Option<Option<(NodeId, usize)>>,
 }
 
 impl ToolOutput {
@@ -132,7 +132,7 @@ pub enum OverlayHandle {
     Transform {
         pos: Point,
     },
-    /// Контрольная точка скругления угла; `selected` — правится только этот угол.
+    /// Контрольная точка скругления угла; `selected` — правится только этот угол («Редактор точек»).
     Corner {
         pos: Point,
         selected: bool,
