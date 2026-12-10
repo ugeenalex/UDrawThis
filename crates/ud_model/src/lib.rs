@@ -15,6 +15,7 @@ mod history;
 mod ids;
 mod image;
 mod node;
+mod primitive;
 mod style;
 
 pub use blend::BlendMode;
@@ -23,11 +24,12 @@ pub use color::Rgba;
 pub use command::{Command, CommandError};
 pub use document::{Canvas, Document, DocumentError, ExportLinks, Guides, NodeTree, RemovedSubtree};
 pub use effect::{Effect, EffectKind, EffectType, NoiseDistribution, active_effects};
-pub use geometry::{BSpline, BezierNode, BezierPath, Geometry, NodeType, Primitive, StrokeSample};
+pub use geometry::{BSpline, BezierNode, BezierPath, Geometry, NodeType, StrokeSample};
 pub use history::{GroupKey, History};
 pub use ids::NodeId;
 pub use image::{ImageAsset, ImageId, Pixels};
 pub use node::{Node, NodeKind, NodeProps};
+pub use primitive::{CornerInfo, MAX_PINCH, MAX_SIDES, Primitive};
 pub use style::{
     FillRule, Gradient, GradientKind, GradientStop, LineCap, LineJoin, Paint, PaintTarget, StrokeStyle, Style, Texture,
 };

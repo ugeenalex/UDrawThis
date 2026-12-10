@@ -1,4 +1,5 @@
-use kurbo::{Affine, BezPath, CubicBez, Ellipse, PathEl, Point, Rect, RoundedRect, Shape, Vec2};
+use crate::primitive::Primitive;
+use kurbo::{Affine, BezPath, CubicBez, PathEl, Point, Vec2};
 use serde::{Deserialize, Serialize};
 
 /// Тип узла контура: определяет, как ведут себя ручки при редактировании.
@@ -201,12 +202,6 @@ fn linear_part(a: Affine) -> Affine {
     Affine::new([m0, m1, m2, m3, 0.0, 0.0])
 }
 
-/// Масштаб по осям, если матрица не поворачивает и не скашивает.
-fn axis_scale(a: Affine) -> Option<(f64, f64)> {
-    let [sx, b, c, sy, _, _] = a.as_coeffs();
-    (b.abs() < 1e-9 && c.abs() < 1e-9).then_some((sx, sy))
-}
-
 fn is_collinear(a: Vec2, b: Vec2) -> bool {
     let (la, lb) = (a.hypot(), b.hypot());
     if la < 1e-9 || lb < 1e-9 {
@@ -224,79 +219,6 @@ pub struct StrokeSample {
     pub pressure: f32,
     /// Время от начала штриха, секунды.
     pub t: f32,
-}
-
-/// Живой примитив: остаётся параметрическим, пока его не превратят в контур.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Primitive {
-    Ellipse {
-        rect: Rect,
-    },
-    Rect {
-        rect: Rect,
-        radius: f64,
-    },
-    /// Правильный многоугольник, вершина направлена вверх; треугольник — `sides = 3`.
-    Polygon {
-        center: Point,
-        radius: f64,
-        sides: u8,
-    },
-}
-
-/// Допуск аппроксимации эллипса и скруглений кривыми Безье.
-const PRIMITIVE_TOLERANCE: f64 = 0.01;
-
-impl Primitive {
-    pub fn translate(&mut self, delta: Vec2) {
-        match self {
-            Self::Ellipse { rect } | Self::Rect { rect, .. } => *rect = *rect + delta,
-            Self::Polygon { center, .. } => *center += delta,
-        }
-    }
-
-    #[must_use]
-    pub fn to_bezpath(&self) -> BezPath {
-        match *self {
-            Self::Ellipse { rect } => Ellipse::from_rect(rect).to_path(PRIMITIVE_TOLERANCE),
-            Self::Rect { rect, radius } if radius > 0.0 => {
-                RoundedRect::from_rect(rect, radius).to_path(PRIMITIVE_TOLERANCE)
-            }
-            Self::Rect { rect, .. } => rect.to_path(PRIMITIVE_TOLERANCE),
-            Self::Polygon { center, radius, sides } => {
-                let n = sides.max(3);
-                let mut path = BezPath::new();
-                for i in 0..n {
-                    let angle = std::f64::consts::TAU * f64::from(i) / f64::from(n) - std::f64::consts::FRAC_PI_2;
-                    let p = center + Vec2::from_angle(angle) * radius;
-                    if i == 0 { path.move_to(p) } else { path.line_to(p) }
-                }
-                path.close_path();
-                path
-            }
-        }
-    }
-}
-
-impl Primitive {
-    /// Тот же примитив после преобразования или `None`, если форма им не выражается.
-    fn transformed(&self, a: Affine) -> Option<Self> {
-        let (sx, sy) = axis_scale(a)?;
-        match *self {
-            Self::Ellipse { rect } => Some(Self::Ellipse { rect: a.transform_rect_bbox(rect) }),
-            Self::Rect { rect, radius } => {
-                let uniform = (sx.abs() - sy.abs()).abs() < 1e-9;
-                (radius == 0.0 || uniform)
-                    .then(|| Self::Rect { rect: a.transform_rect_bbox(rect), radius: radius * sx.abs() })
-            }
-            // Вершина многоугольника направлена вверх: отражение по вертикали её переворачивает.
-            Self::Polygon { center, radius, sides } => ((sx - sy).abs() < 1e-9 && sy > 0.0).then(|| Self::Polygon {
-                center: a * center,
-                radius: radius * sx,
-                sides,
-            }),
-        }
-    }
 }
 
 /// Равномерный кубический B-сплайн по контрольным точкам.
@@ -415,7 +337,7 @@ impl Geometry {
     /// Аффинное преобразование (масштаб, поворот, отражение).
     /// Примитив остаётся параметрическим, пока это возможно без искажения:
     /// эллипс и прямоугольник — при масштабе по осям, многоугольник — при
-    /// равномерном масштабе; иначе он становится контуром Безье.
+    /// подобии (поворот, равномерный масштаб, отражение); иначе он становится контуром Безье.
     #[must_use]
     pub fn transformed(&self, a: Affine) -> Self {
         let mut out = match self {
@@ -467,7 +389,7 @@ impl Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kurbo::PathEl;
+    use kurbo::{PathEl, Rect, Shape};
 
     #[test]
     fn straight_segments_become_lines() {
@@ -513,7 +435,7 @@ mod tests {
     #[test]
     fn bezpath_roundtrip_through_editable_path() {
         let ellipse = Primitive::Ellipse { rect: Rect::new(0.0, 0.0, 20.0, 10.0) };
-        let Geometry::Bezier(editable) = Geometry::Primitive(ellipse).to_editable() else { panic!() };
+        let Geometry::Bezier(editable) = Geometry::Primitive(ellipse.clone()).to_editable() else { panic!() };
         assert!(editable.closed);
         assert_eq!(editable.nodes.len(), 4);
         assert!(editable.nodes.iter().all(|n| n.kind == NodeType::Smooth));
@@ -547,14 +469,6 @@ mod tests {
         let Geometry::Bezier(out) = Geometry::Bezier(path).transformed(a) else { panic!() };
         assert_eq!(out.nodes[0].pos, Point::new(120.0, 0.0));
         assert_eq!(out.nodes[0].handle_out, Vec2::new(10.0, 0.0));
-    }
-
-    #[test]
-    fn triangle_points_up() {
-        let tri = Primitive::Polygon { center: Point::new(0.0, 0.0), radius: 10.0, sides: 3 }.to_bezpath();
-        let bbox = tri.bounding_box();
-        assert!((bbox.y0 + 10.0).abs() < 1e-9, "вершина сверху: {bbox:?}");
-        assert_eq!(tri.segments().count(), 3);
     }
 
     #[test]

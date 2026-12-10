@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.11.0" date="2026-12-10">
+      <description>
+        <p>Shape settings. The triangle tool gets Corners (3 to 64, a regular polygon) and Pinch to center, which turns it into a star by pulling the points between corners toward the center. Rectangles and polygons get Corner radius for all corners at once or for one chosen corner. With the Select tool every corner of the selected shape shows a circle: drag it to round all corners, click it to select that corner and round only it (Alt-drag rounds just that corner). Shapes stay editable until converted to a path; rotating, uniformly scaling or mirroring a polygon keeps its settings.</p>
+      </description>
+    </release>
     <release version="0.10.0" date="2026-12-03">
       <description>
         <p>Layer and folder effects. Right-click a layer or folder and choose Add effect: Hue / Saturation, Brightness / Contrast or Noise (amount, uniform or Gaussian, color or monochromatic). An effect changes everything inside the layer or folder without touching the shapes; it is listed under its layer, where the eye turns it on or off, a click opens its settings and the trash icon removes it. On export effects are baked into the PNG of each layer together with the effects of the folders it lies in.</p>

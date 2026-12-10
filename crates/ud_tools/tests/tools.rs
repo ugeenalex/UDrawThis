@@ -1,6 +1,6 @@
 use kurbo::Point;
 use ud_model::{Document, Geometry, History, NodeKind, NodeType, Style};
-use ud_tools::{InputEvent, Modifiers, PenTool, PencilTool, PointerEvent, Tool, ToolCtx, ToolKey};
+use ud_tools::{InputEvent, Modifiers, PenTool, PencilTool, PointerEvent, ShapeParams, Tool, ToolCtx, ToolKey};
 
 fn ev(x: f64, y: f64) -> PointerEvent {
     PointerEvent { pos: Point::new(x, y), pressure: 1.0, time: 0.0, mods: Modifiers::default() }
@@ -16,6 +16,8 @@ fn ctx(doc: &Document) -> ToolCtx<'_> {
         selection: &[],
         isolation: None,
         merged: false,
+        shape: ShapeParams::default(),
+        corner: None,
     }
 }
 
@@ -146,4 +148,25 @@ fn shape_tool_click_without_drag_adds_nothing() {
         &[InputEvent::Down(ev(5.0, 5.0)), InputEvent::Up(ev(5.0, 5.0))],
     );
     assert!(doc.children_of(doc.layers().first().copied()).is_empty());
+}
+
+#[test]
+fn triangle_tool_draws_rounded_star_with_params() {
+    let mut doc = Document::default();
+    let mut history = History::default();
+    let mut tool = ud_tools::ShapeTool::new(ud_tools::ShapeKind::Triangle);
+    let mut c = ctx(&doc);
+    c.shape = ShapeParams { sides: 5, pinch: 0.5, corner: 2.0 };
+    let out = tool.on_event(&InputEvent::Down(ev(0.0, 0.0)), &c);
+    assert!(out.commands.is_empty());
+    tool.on_event(&InputEvent::Move { ev: ev(50.0, 50.0), pressed: true }, &c);
+    let out = tool.on_event(&InputEvent::Up(ev(100.0, 100.0)), &c);
+    for cmd in out.commands {
+        history.execute(&mut doc, cmd).unwrap();
+    }
+    let id = doc.shapes_in(doc.layers()[0])[0];
+    assert_eq!(doc.node(id).unwrap().name, "Звезда");
+    let Geometry::Primitive(prim) = doc.shape(id).unwrap().0 else { panic!() };
+    assert_eq!(prim.corner_count(), 10);
+    assert_eq!(prim.uniform_corner_radius(), Some(2.0));
 }

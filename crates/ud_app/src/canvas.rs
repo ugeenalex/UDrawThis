@@ -438,6 +438,11 @@ impl CanvasView {
                     let fill = if highlighted { active } else { handle_fill };
                     painter.circle(to_screen(pos), if highlighted { 5.5 } else { 4.5 }, fill, Stroke::new(1.0, accent));
                 }
+                OverlayHandle::Corner { pos, selected } => {
+                    let fill = if selected { accent } else { handle_fill };
+                    painter.circle(to_screen(pos), 4.0, fill, Stroke::new(1.0, accent));
+                    painter.circle_filled(to_screen(pos), 1.5, if selected { handle_fill } else { accent });
+                }
                 OverlayHandle::Transform { pos } => {
                     let r = Rect::from_center_size(to_screen(pos), Vec2::splat(7.0));
                     painter.rect(r, 0.0, handle_fill, Stroke::new(1.0, accent), egui::StrokeKind::Middle);

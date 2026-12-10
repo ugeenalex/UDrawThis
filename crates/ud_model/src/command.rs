@@ -344,12 +344,19 @@ impl Command for SetCanvas {
 pub struct SetGeometry {
     id: NodeId,
     geometry: Geometry,
+    label: &'static str,
 }
 
 impl SetGeometry {
     #[must_use]
     pub const fn new(id: NodeId, geometry: Geometry) -> Self {
-        Self { id, geometry }
+        Self { id, geometry, label: "правка узлов" }
+    }
+
+    /// То же с подписью шага отмены (параметры фигуры, скругление).
+    #[must_use]
+    pub const fn labeled(id: NodeId, geometry: Geometry, label: &'static str) -> Self {
+        Self { id, geometry, label }
     }
 
     fn swap(&mut self, doc: &mut Document) -> Result<(), CommandError> {
@@ -361,7 +368,7 @@ impl SetGeometry {
 
 impl Command for SetGeometry {
     fn label(&self) -> &str {
-        "правка узлов"
+        self.label
     }
 
     fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {

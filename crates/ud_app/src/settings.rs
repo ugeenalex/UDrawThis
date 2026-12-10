@@ -1,4 +1,5 @@
 use ud_model::{BrushId, Document, LineCap, LineJoin, Paint, Rgba, StrokeStyle, Style};
+use ud_tools::ShapeParams;
 
 /// Параметры новых фигур из панели «Инструмент».
 #[derive(Clone, Copy, Debug)]
@@ -11,6 +12,10 @@ pub struct ToolSettings {
     pub smoothing: f64,
     /// Кисть обводки; `None` — простая обводка.
     pub brush: Option<BrushId>,
+    /// Новые многоугольники и звёзды (инструмент «Треугольник»).
+    pub polygon: ShapeParams,
+    /// Скругление углов новых прямоугольников.
+    pub rect_corner: f64,
 }
 
 impl Default for ToolSettings {
@@ -23,11 +28,19 @@ impl Default for ToolSettings {
             fill_color: [0.95, 0.55, 0.25, 1.0],
             smoothing: 0.5,
             brush: None,
+            polygon: ShapeParams::default(),
+            rect_corner: 0.0,
         }
     }
 }
 
 impl ToolSettings {
+    /// Параметры новых примитивов для инструмента: у прямоугольника — своё скругление.
+    #[must_use]
+    pub fn shape_params(&self, rectangle: bool) -> ShapeParams {
+        if rectangle { ShapeParams { corner: self.rect_corner, ..self.polygon } } else { self.polygon }
+    }
+
     /// Стиль новых фигур; кисть, которой уже нет в документе, не используется.
     #[must_use]
     pub fn style(&self, doc: &Document) -> Style {

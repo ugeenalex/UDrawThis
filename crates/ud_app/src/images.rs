@@ -81,7 +81,7 @@ fn picture_node(image: ImageId, name: String, (w, h): (u32, u32), width: u32, he
         stroke: None,
         ..Style::default()
     };
-    Node::shape(name, Geometry::Primitive(Primitive::Rect { rect, radius: 0.0 }), style)
+    Node::shape(name, Geometry::Primitive(Primitive::rect(rect)), style)
 }
 
 /// Текстуры выделенных фигур: правится первая, остальные получают те же значения.

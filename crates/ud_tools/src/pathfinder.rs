@@ -88,7 +88,7 @@ mod tests {
     fn add_rect(doc: &mut Document, history: &mut History, rect: Rect, color: Rgba) -> NodeId {
         let layer = doc.layers()[0];
         let style = Style { fill: Some(Paint::Solid(color)), stroke: None, ..Style::default() };
-        let node = Node::shape("r", Geometry::Primitive(Primitive::Rect { rect, radius: 0.0 }), style);
+        let node = Node::shape("r", Geometry::Primitive(Primitive::rect(rect)), style);
         history.execute(doc, Box::new(AddNode::new("", node, Some(layer), None))).unwrap();
         *doc.children_of(Some(layer)).last().unwrap()
     }

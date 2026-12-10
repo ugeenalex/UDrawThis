@@ -24,6 +24,7 @@ mod pathfinder;
 mod picker;
 mod recent;
 mod settings;
+mod shape_props;
 mod swatches;
 mod tabs;
 mod theme;

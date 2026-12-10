@@ -16,7 +16,7 @@ use crate::toolbox::{ToolBox, ToolKind};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use eframe::egui_wgpu;
 use std::path::PathBuf;
-use ud_model::{Command, GroupKey, Node, NodeId, Paint, Rgba};
+use ud_model::{Command, Geometry, GroupKey, Node, NodeId, Paint, Rgba};
 use ud_tools::{InputEvent, Overlay, ToolCtx, ToolCursor, ToolKey, ToolOutput};
 
 /// Шаг масштаба холста по Ctrl+/Ctrl−.
@@ -62,6 +62,8 @@ pub struct UDrawApp {
     /// Текст для системного буфера после копирования: без него egui не присылает
     /// событие вставки по Ctrl+V, если системный буфер пуст.
     pub(crate) clipboard_note: Option<String>,
+    /// Выделенный угол фигуры для скругления; действует, пока выделена только эта фигура.
+    pub(crate) corner: Option<(NodeId, usize)>,
     /// Поворот из поля «Поворот» для текущего выделения.
     pub(crate) rotation_field: Option<(Vec<NodeId>, f64)>,
     pub(crate) status: Status,
@@ -101,6 +103,7 @@ impl UDrawApp {
             about: AboutWindow::default(),
             clipboard: None,
             clipboard_note: None,
+            corner: None,
             rotation_field: None,
             status: Status::default(),
             pending: None,
@@ -224,10 +227,24 @@ impl UDrawApp {
                 self.active_layer = Some(layer);
             }
         }
+        if let Some(corner) = out.corner {
+            self.corner = corner.and_then(|i| match self.selection.as_slice() {
+                &[id] => Some((id, i)),
+                _ => None,
+            });
+        }
         if let Some(group) = out.duplicate {
             self.duplicate_in_place(group);
         }
         self.execute_all(out.commands, out.group);
+    }
+
+    /// Выделенный угол, если выделена именно та фигура и угол у неё есть.
+    pub(crate) fn active_corner(&self) -> Option<usize> {
+        let (id, i) = self.corner?;
+        let selected = self.selection.as_slice() == [id];
+        let exists = matches!(self.doc.doc.shape(id), Some((Geometry::Primitive(p), _)) if i < p.corner_count());
+        (selected && exists).then_some(i)
     }
 
     pub(crate) fn dispatch_to_tool(&mut self, events: &[InputEvent]) {
@@ -568,7 +585,7 @@ impl UDrawApp {
             Some(ToolCursor::Rotate) => (egui::CursorIcon::Default, Some(crate::icons::ROTATE_CW)),
             Some(ToolCursor::AddNode) => (egui::CursorIcon::Default, Some(crate::icons::PLUS)),
             Some(ToolCursor::RemoveNode) => (egui::CursorIcon::Default, Some(crate::icons::MINUS)),
-            Some(ToolCursor::GradientHandle) => (egui::CursorIcon::Grab, None),
+            Some(ToolCursor::GradientHandle | ToolCursor::CornerHandle) => (egui::CursorIcon::Grab, None),
             None => (kind.cursor(), kind.badge()),
         };
         let (cursor, badge) =
@@ -596,6 +613,8 @@ fn tool_ctx(app: &UDrawApp, kind: ToolKind) -> ToolCtx<'_> {
         selection: &app.selection,
         isolation: app.isolation,
         merged: app.merged_selection,
+        shape: app.settings.shape_params(kind == ToolKind::Rectangle),
+        corner: app.active_corner(),
     }
 }
 

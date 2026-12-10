@@ -1,4 +1,4 @@
-use crate::{InputEvent, Modifiers, Overlay, Tool, ToolCtx, ToolKey, ToolOutput, writable_layer};
+use crate::{InputEvent, Modifiers, Overlay, ShapeParams, Tool, ToolCtx, ToolKey, ToolOutput, writable_layer};
 use kurbo::{Point, Rect, Vec2};
 use ud_model::command::AddNode;
 use ud_model::{Geometry, Node, NodeId, Primitive};
@@ -46,7 +46,7 @@ impl ShapeTool {
         self.kind
     }
 
-    fn primitive(&self, d: &Drag) -> Option<Primitive> {
+    fn primitive(&self, d: &Drag, params: ShapeParams) -> Option<Primitive> {
         let mut delta = d.end - d.start;
         if d.mods.shift {
             let side = delta.x.abs().max(delta.y.abs());
@@ -60,17 +60,32 @@ impl ShapeTool {
         if rect.width() < 1e-3 || rect.height() < 1e-3 {
             return None;
         }
-        Some(match self.kind {
-            ShapeKind::Rectangle => Primitive::Rect { rect, radius: 0.0 },
-            ShapeKind::Ellipse => Primitive::Ellipse { rect },
+        let mut prim = match self.kind {
+            ShapeKind::Rectangle => Primitive::rect(rect),
+            ShapeKind::Ellipse => return Some(Primitive::Ellipse { rect }),
             ShapeKind::Triangle => {
-                Primitive::Polygon { center: rect.center(), radius: rect.width().min(rect.height()) / 2.0, sides: 3 }
+                let mut p = Primitive::polygon(rect.center(), rect.width().min(rect.height()) / 2.0, params.sides);
+                p.set_pinch(params.pinch);
+                p
             }
-        })
+        };
+        prim.set_corner_radius(None, params.corner);
+        Some(prim)
+    }
+
+    /// Имя новой фигуры: инструмент «Треугольник» рисует и многоугольники, и звёзды.
+    fn node_name(prim: &Primitive) -> &'static str {
+        match prim {
+            Primitive::Polygon { pinch, .. } if *pinch > 0.0 => "Звезда",
+            Primitive::Polygon { sides, .. } if *sides != 3 => "Многоугольник",
+            Primitive::Polygon { .. } => "Треугольник",
+            Primitive::Rect { .. } => "Прямоугольник",
+            Primitive::Ellipse { .. } => "Эллипс",
+        }
     }
 
     fn style(ctx: &ToolCtx<'_>, prim: &Primitive) -> ud_model::Style {
-        crate::new_shape_style(ctx, &Geometry::Primitive(*prim))
+        crate::new_shape_style(ctx, &Geometry::Primitive(prim.clone()))
     }
 }
 
@@ -107,9 +122,11 @@ impl Tool for ShapeTool {
                 let Some(mut d) = self.drag.take() else { return ToolOutput::default() };
                 d.end = p.pos;
                 d.mods = p.mods;
-                self.primitive(&d).map_or_else(ToolOutput::default, |prim| {
-                    let node = Node::shape(self.kind.name(), Geometry::Primitive(prim), Self::style(ctx, &prim));
-                    ToolOutput::command(AddNode::new(self.kind.name().to_lowercase(), node, Some(d.layer), None))
+                self.primitive(&d, ctx.shape).map_or_else(ToolOutput::default, |prim| {
+                    let name = Self::node_name(&prim);
+                    let style = Self::style(ctx, &prim);
+                    let node = Node::shape(name, Geometry::Primitive(prim), style);
+                    ToolOutput::command(AddNode::new(name.to_lowercase(), node, Some(d.layer), None))
                 })
             }
             InputEvent::Key(ToolKey::Escape) => {
@@ -121,8 +138,11 @@ impl Tool for ShapeTool {
     }
 
     fn overlay(&self, ctx: &ToolCtx<'_>) -> Overlay {
-        let preview =
-            self.drag.as_ref().and_then(|d| self.primitive(d)).map(|p| (p.to_bezpath(), Self::style(ctx, &p)));
+        let preview = self
+            .drag
+            .as_ref()
+            .and_then(|d| self.primitive(d, ctx.shape))
+            .map(|p| (p.to_bezpath(), Self::style(ctx, &p)));
         Overlay { preview, ..Overlay::default() }
     }
 

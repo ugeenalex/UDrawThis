@@ -5,6 +5,7 @@
 //! тестировать, подавая последовательность событий.
 
 mod bspline;
+mod corners;
 mod fill;
 pub mod gradient;
 pub mod hit;
@@ -32,7 +33,7 @@ pub use pencil::PencilTool;
 pub use quick_nodes::QuickNodes;
 pub use select::SelectTool;
 pub use shape::{ShapeKind, ShapeTool};
-pub use tool::{Overlay, OverlayHandle, Tool, ToolCtx, ToolCursor, ToolOutput, next_group};
+pub use tool::{Overlay, OverlayHandle, ShapeParams, Tool, ToolCtx, ToolCursor, ToolOutput, next_group};
 pub use ud_geom::BoolOp;
 
 use ud_model::{Document, Geometry, NodeId, Paint, Rgba, Style};

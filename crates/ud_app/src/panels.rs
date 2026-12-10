@@ -220,6 +220,7 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if selection_bounds(&app.doc.doc, &app.selection).is_some() {
                 widgets::section(ui, "transform", tr("Трансформация"), |_| {}, |ui| transform(app, ui));
             }
+            crate::shape_props::section(app, ui);
             widgets::section(ui, "appearance", &title, |_| {}, |ui| appearance(app, ui));
             crate::images::texture_section(app, ui);
             crate::gradient::section(app, ui);
