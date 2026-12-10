@@ -1,10 +1,11 @@
 //! Секция «Фигура» в «Свойствах»: число углов и сведение к центру у многоугольника,
 //! скругление углов у прямоугольника и многоугольника.
 //!
-//! С инструментом «Прямоугольник» или «Треугольник» секция задаёт параметры новых
-//! фигур этого инструмента, с остальными — правит выделенную фигуру. Один угол
-//! скругляется в «Редакторе точек»: щелчок по вершине выбирает её, и здесь
-//! появляется строка этого угла.
+//! Нарисованная фигура сразу выделена, и секция правит её при любом инструменте;
+//! правка заодно становится параметрами следующих фигур. Без выделения секция
+//! задаёт параметры новых фигур инструмента «Прямоугольник» или «Треугольник».
+//! Один угол скругляется в «Редакторе точек»: щелчок по вершине выбирает её,
+//! и здесь появляется строка этого угла.
 
 use crate::app::UDrawApp;
 use crate::i18n::{tf, tr};
@@ -30,10 +31,10 @@ struct ShapeEdit {
 
 pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let kind = app.tools.kind();
-    if matches!(kind, ToolKind::Rectangle | ToolKind::Triangle) {
-        widgets::section(ui, "shape", tr("Фигура"), |_| {}, |ui| defaults(app, ui, kind));
-    } else if let Some((id, prim)) = edited_primitive(app) {
+    if let Some((id, prim)) = edited_primitive(app) {
         widgets::section(ui, "shape", tr("Фигура"), |_| {}, |ui| selected(app, ui, id, &prim));
+    } else if matches!(kind, ToolKind::Rectangle | ToolKind::Triangle) {
+        widgets::section(ui, "shape", tr("Фигура"), |_| {}, |ui| defaults(app, ui, kind));
     }
 }
 
@@ -85,7 +86,23 @@ fn selected(app: &mut UDrawApp, ui: &mut egui::Ui, id: NodeId, prim: &Primitive)
         label = "скругление";
     }
     if next != *prim {
+        remember(app, &next);
         app.execute_ui_edit(vec![Box::new(SetGeometry::labeled(id, Geometry::Primitive(next), label))]);
+    }
+}
+
+/// Параметры отредактированной фигуры становятся параметрами следующих фигур её инструмента.
+fn remember(app: &mut UDrawApp, prim: &Primitive) {
+    let radius = prim.uniform_corner_radius().unwrap_or_else(|| prim.corner_radius(0));
+    let settings = &mut app.settings;
+    match *prim {
+        Primitive::Rect { .. } => settings.rect_corner = radius,
+        Primitive::Polygon { sides, pinch, .. } => {
+            settings.polygon.sides = sides;
+            settings.polygon.pinch = pinch;
+            settings.polygon.corner = radius;
+        }
+        Primitive::Ellipse { .. } => {}
     }
 }
 

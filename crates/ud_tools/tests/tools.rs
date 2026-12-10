@@ -161,6 +161,8 @@ fn triangle_tool_draws_rounded_star_with_params() {
     assert!(out.commands.is_empty());
     tool.on_event(&InputEvent::Move { ev: ev(50.0, 50.0), pressed: true }, &c);
     let out = tool.on_event(&InputEvent::Up(ev(100.0, 100.0)), &c);
+    // Созданная фигура выделяется приложением: инструмент называет её родителя.
+    assert_eq!(out.select_created, doc.layers().first().copied());
     for cmd in out.commands {
         history.execute(&mut doc, cmd).unwrap();
     }
@@ -169,4 +171,40 @@ fn triangle_tool_draws_rounded_star_with_params() {
     let Geometry::Primitive(prim) = doc.shape(id).unwrap().0 else { panic!() };
     assert_eq!(prim.corner_count(), 10);
     assert_eq!(prim.uniform_corner_radius(), Some(2.0));
+}
+
+#[test]
+fn shape_tool_rounds_selected_shape_without_switching_tools() {
+    let mut doc = Document::default();
+    let mut history = History::default();
+    let mut tool = ud_tools::ShapeTool::new(ud_tools::ShapeKind::Rectangle);
+    let out = {
+        let c = ctx(&doc);
+        tool.on_event(&InputEvent::Down(ev(0.0, 0.0)), &c);
+        tool.on_event(&InputEvent::Up(ev(200.0, 100.0)), &c)
+    };
+    for cmd in out.commands {
+        history.execute(&mut doc, cmd).unwrap();
+    }
+    let id = doc.shapes_in(doc.layers()[0])[0];
+    let selection = [id];
+    // Кружок левого верхнего угла: на биссектрисе в 14 px от вершины.
+    let widget = Point::new(14.0 * std::f64::consts::FRAC_1_SQRT_2, 14.0 * std::f64::consts::FRAC_1_SQRT_2);
+    let events = [
+        InputEvent::Down(ev(widget.x, widget.y)),
+        InputEvent::Move { ev: ev(widget.x + 10.0, widget.y + 10.0), pressed: true },
+        InputEvent::Up(ev(widget.x + 10.0, widget.y + 10.0)),
+    ];
+    for e in &events {
+        let mut c = ctx(&doc);
+        c.selection = &selection;
+        let out = tool.on_event(e, &c);
+        assert!(out.select_created.is_none(), "протяжка кружка не рисует новую фигуру");
+        for cmd in out.commands {
+            history.execute(&mut doc, cmd).unwrap();
+        }
+    }
+    assert_eq!(doc.shapes_in(doc.layers()[0]).len(), 1);
+    let Geometry::Primitive(prim) = doc.shape(id).unwrap().0 else { panic!() };
+    assert!((prim.uniform_corner_radius().unwrap() - 10.0).abs() < 1e-6);
 }

@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.11.2" date="2026-12-10">
+      <description>
+        <p>A shape is selected as soon as it is drawn, and the Shape section edits it whatever tool is active: corners, pinch and corner radius change the new shape right away. The edited settings become the settings of the next shape. The rounding circles of the selected shape also work with the Rectangle and Triangle tools.</p>
+      </description>
+    </release>
     <release version="0.11.1" date="2026-12-10">
       <description>
         <p>With the Rectangle or Triangle tool active, the Shape section now always sets up the next shape instead of changing the last selected one. One corner is rounded with Direct selection: click a corner point of a rectangle or polygon and drag the circle that appears. The Select tool's circles round all corners at once. The corner list is gone, and corner radius, corners and pinch are sliders, so dragging no longer gets stuck in a number field.</p>
