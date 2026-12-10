@@ -62,7 +62,7 @@ pub struct UDrawApp {
     /// Текст для системного буфера после копирования: без него egui не присылает
     /// событие вставки по Ctrl+V, если системный буфер пуст.
     pub(crate) clipboard_note: Option<String>,
-    /// Выделенный угол фигуры для скругления; действует, пока выделена только эта фигура.
+    /// Вершина фигуры, выбранная «Редактором точек» для скругления одного угла.
     pub(crate) corner: Option<(NodeId, usize)>,
     /// Поворот из поля «Поворот» для текущего выделения.
     pub(crate) rotation_field: Option<(Vec<NodeId>, f64)>,
@@ -228,10 +228,7 @@ impl UDrawApp {
             }
         }
         if let Some(corner) = out.corner {
-            self.corner = corner.and_then(|i| match self.selection.as_slice() {
-                &[id] => Some((id, i)),
-                _ => None,
-            });
+            self.corner = corner;
         }
         if let Some(group) = out.duplicate {
             self.duplicate_in_place(group);
@@ -239,12 +236,12 @@ impl UDrawApp {
         self.execute_all(out.commands, out.group);
     }
 
-    /// Выделенный угол, если выделена именно та фигура и угол у неё есть.
-    pub(crate) fn active_corner(&self) -> Option<usize> {
+    /// Вершина, выбранная «Редактором точек», пока её фигура выделена и угол у неё есть.
+    pub(crate) fn active_corner(&self) -> Option<(NodeId, usize)> {
         let (id, i) = self.corner?;
-        let selected = self.selection.as_slice() == [id];
+        let selected = self.selected_shapes().contains(&id);
         let exists = matches!(self.doc.doc.shape(id), Some((Geometry::Primitive(p), _)) if i < p.corner_count());
-        (selected && exists).then_some(i)
+        (selected && exists).then_some((id, i))
     }
 
     pub(crate) fn dispatch_to_tool(&mut self, events: &[InputEvent]) {
