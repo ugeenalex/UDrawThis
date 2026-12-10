@@ -1,5 +1,10 @@
-use crate::{InputEvent, Modifiers, Overlay, ShapeParams, Tool, ToolCtx, ToolKey, ToolOutput, writable_layer};
+use crate::corners::{self, CornerGrab, Corners};
+use crate::{
+    InputEvent, Modifiers, Overlay, ShapeParams, Tool, ToolCtx, ToolCursor, ToolKey, ToolOutput, next_group,
+    writable_layer,
+};
 use kurbo::{Point, Rect, Vec2};
+use ud_model::GroupKey;
 use ud_model::command::AddNode;
 use ud_model::{Geometry, Node, NodeId, Primitive};
 
@@ -21,10 +26,16 @@ impl ShapeKind {
 }
 
 /// Примитив протяжкой: Shift — равные стороны, Alt — от центра.
+/// Созданная фигура сразу выделяется; кружки скругления на ней работают,
+/// не меняя инструмента.
 #[derive(Debug)]
 pub struct ShapeTool {
     kind: ShapeKind,
     drag: Option<Drag>,
+    /// Протяжка кружка скругления выделенной фигуры.
+    corner: Option<(CornerGrab, GroupKey)>,
+    /// Указатель над кружком скругления: для курсора.
+    over_corner: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -38,7 +49,7 @@ struct Drag {
 impl ShapeTool {
     #[must_use]
     pub const fn new(kind: ShapeKind) -> Self {
-        Self { kind, drag: None }
+        Self { kind, drag: None, corner: None, over_corner: false }
     }
 
     #[must_use]
@@ -84,6 +95,12 @@ impl ShapeTool {
         }
     }
 
+    /// Кружок скругления выделенной фигуры под указателем.
+    fn corner_grab(pos: Point, ctx: &ToolCtx<'_>) -> Option<CornerGrab> {
+        let (id, prim) = corners::selected_target(ctx)?;
+        corners::grab(id, prim, Corners::All, pos, ctx)
+    }
+
     fn style(ctx: &ToolCtx<'_>, prim: &Primitive) -> ud_model::Style {
         crate::new_shape_style(ctx, &Geometry::Primitive(prim.clone()))
     }
@@ -104,6 +121,18 @@ impl Tool for ShapeTool {
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
         match ev {
+            InputEvent::Down(p) if Self::corner_grab(p.pos, ctx).is_some() => {
+                self.corner = Self::corner_grab(p.pos, ctx).map(|g| (g, next_group()));
+                ToolOutput::default()
+            }
+            InputEvent::Move { ev: p, pressed: true } if self.corner.is_some() => {
+                let Some((grab, group)) = &self.corner else { return ToolOutput::default() };
+                grab.drag(p.pos, ctx).map_or_else(ToolOutput::default, |cmd| ToolOutput::command(cmd).grouped(*group))
+            }
+            InputEvent::Up(_) if self.corner.is_some() => {
+                self.corner = None;
+                ToolOutput::default()
+            }
             InputEvent::Down(p) => match writable_layer(ctx.doc, ctx.layer) {
                 Ok(layer) => {
                     self.drag = Some(Drag { layer, start: p.pos, end: p.pos, mods: p.mods });
@@ -126,14 +155,20 @@ impl Tool for ShapeTool {
                     let name = Self::node_name(&prim);
                     let style = Self::style(ctx, &prim);
                     let node = Node::shape(name, Geometry::Primitive(prim), style);
-                    ToolOutput::command(AddNode::new(name.to_lowercase(), node, Some(d.layer), None))
+                    let mut out = ToolOutput::command(AddNode::new(name.to_lowercase(), node, Some(d.layer), None));
+                    out.select_created = Some(d.layer);
+                    out
                 })
             }
             InputEvent::Key(ToolKey::Escape) => {
                 self.cancel();
                 ToolOutput::default()
             }
-            InputEvent::Move { pressed: false, .. } | InputEvent::Key(_) => ToolOutput::default(),
+            InputEvent::Move { ev: p, pressed: false } => {
+                self.over_corner = Self::corner_grab(p.pos, ctx).is_some();
+                ToolOutput::default()
+            }
+            InputEvent::Key(_) => ToolOutput::default(),
         }
     }
 
@@ -143,7 +178,13 @@ impl Tool for ShapeTool {
             .as_ref()
             .and_then(|d| self.primitive(d, ctx.shape))
             .map(|p| (p.to_bezpath(), Self::style(ctx, &p)));
-        Overlay { preview, ..Overlay::default() }
+        // Выделенная (только что созданная) фигура видна контуром и кружками скругления.
+        let outlines =
+            ctx.selected_shapes().iter().filter_map(|&id| ctx.doc.shape(id)).map(|(g, _)| g.to_bezpath()).collect();
+        let handles = corners::selected_target(ctx)
+            .map(|(_, prim)| corners::handles(prim, Corners::All, ctx))
+            .unwrap_or_default();
+        Overlay { preview, outlines, handles, ..Overlay::default() }
     }
 
     fn finish(&mut self, _ctx: &ToolCtx<'_>) -> ToolOutput {
@@ -153,9 +194,14 @@ impl Tool for ShapeTool {
 
     fn cancel(&mut self) {
         self.drag = None;
+        self.corner = None;
     }
 
     fn is_active(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.corner.is_some()
+    }
+
+    fn cursor(&self) -> Option<ToolCursor> {
+        (self.corner.is_some() || (self.over_corner && self.drag.is_none())).then_some(ToolCursor::CornerHandle)
     }
 }

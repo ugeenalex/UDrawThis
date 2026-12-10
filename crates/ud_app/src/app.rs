@@ -233,7 +233,16 @@ impl UDrawApp {
         if let Some(group) = out.duplicate {
             self.duplicate_in_place(group);
         }
+        let before = out.select_created.map(|parent| (parent, self.doc.doc.children_of(Some(parent)).to_vec()));
         self.execute_all(out.commands, out.group);
+        // Новая фигура сразу выделена: панель «Фигура» правит её при любом инструменте.
+        if let Some((parent, before)) = before {
+            let created: Vec<NodeId> =
+                self.doc.doc.children_of(Some(parent)).iter().copied().filter(|id| !before.contains(id)).collect();
+            if !created.is_empty() {
+                self.select(created);
+            }
+        }
     }
 
     /// Вершина, выбранная «Редактором точек», пока её фигура выделена и угол у неё есть.
