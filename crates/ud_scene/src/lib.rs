@@ -180,7 +180,11 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
             let brush = style.stroke.as_ref().and_then(|s| s.brush).and_then(|id| doc.brush(id)).map(|b| &b.kind);
             let dimmed = opts.focus.is_some_and(|focus| !doc.is_inside(id, focus));
             let opacity = if dimmed { opacity * UNFOCUSED_OPACITY } else { opacity };
-            push_shape(&path, style, brush, opacity, doc, ops);
+            let pressure = match geometry {
+                ud_model::Geometry::Freehand { samples, .. } => ud_brush::PressureProfile::from_samples(samples),
+                _ => None,
+            };
+            push_shape_with_pressure(&path, style, brush, pressure.as_ref(), opacity, doc, ops);
         }
     }
 }
@@ -194,21 +198,39 @@ pub fn push_shape(
     images: &impl ImageSource,
     ops: &mut Vec<DrawOp>,
 ) {
+    push_shape_with_pressure(path, style, brush, None, opacity, images, ops);
+}
+
+/// То же с нажимом пера: штрих карандаша меняет ширину вдоль пути
+/// (у текстурной кисти — размер штампов).
+pub fn push_shape_with_pressure(
+    path: &BezPath,
+    style: &Style,
+    brush: Option<&BrushKind>,
+    pressure: Option<&ud_brush::PressureProfile>,
+    opacity: f32,
+    images: &impl ImageSource,
+    ops: &mut Vec<DrawOp>,
+) {
     if let Some(paint) = style.fill.as_ref().and_then(|p| op_paint(p, opacity, images)) {
         ops.push(DrawOp::Fill { path: path.clone(), rule: style.fill_rule, paint });
     }
     let Some(stroke) = style.stroke.as_ref().filter(|s| s.width > 0.0) else { return };
     if let Some(&BrushKind::Stamp { image, spacing, rotate, tint }) = brush {
         if let Some(pixels) = images.pixels(image) {
-            push_stamps(path, stroke, pixels, ud_brush::stamp_step(spacing, stroke.width), rotate, tint, opacity, ops);
+            let step = ud_brush::stamp_step(spacing, stroke.width);
+            push_stamps(path, stroke, pixels, StampLayout { step, rotate, tint, pressure }, opacity, ops);
         }
         return;
     }
     let Some(paint) = op_paint(&stroke.paint, opacity, images) else { return };
-    let outline = brush.map_or_else(
-        || stroke_outline(path, stroke),
-        |kind| ud_brush::outline(path, stroke.width, kind, STROKE_TOLERANCE),
-    );
+    let outline = match (brush, pressure) {
+        (Some(kind), _) => ud_brush::outline_with_pressure(path, stroke.width, kind, pressure, STROKE_TOLERANCE),
+        (None, Some(_)) => {
+            ud_brush::outline_with_pressure(path, stroke.width, &PLAIN_PRESSURE_STROKE, pressure, STROKE_TOLERANCE)
+        }
+        (None, None) => stroke_outline(path, stroke),
+    };
     ops.push(DrawOp::Fill { path: outline, rule: FillRule::NonZero, paint });
 }
 
@@ -235,18 +257,25 @@ fn op_paint(paint: &Paint, opacity: f32, images: &impl ImageSource) -> Option<Op
     }
 }
 
+/// Как штампы текстурной кисти ложатся вдоль пути.
+struct StampLayout<'a> {
+    step: f64,
+    rotate: bool,
+    tint: bool,
+    /// Нажим пера: штамп уменьшается вместе с шириной.
+    pressure: Option<&'a ud_brush::PressureProfile>,
+}
+
 /// Штампы текстурной кисти: высота штампа равна ширине обводки, пропорции картинки сохраняются.
-#[allow(clippy::too_many_arguments)]
 fn push_stamps(
     path: &BezPath,
     stroke: &StrokeStyle,
     pixels: &Pixels,
-    step: f64,
-    rotate: bool,
-    tint: bool,
+    layout: StampLayout<'_>,
     opacity: f32,
     ops: &mut Vec<DrawOp>,
 ) {
+    let StampLayout { step, rotate, tint, pressure } = layout;
     let (w, h) = (f64::from(pixels.width()), f64::from(pixels.height()));
     let (pixels, alpha) = match (tint, &stroke.paint) {
         // Градиентная обводка тонирует штамп своим первым цветом.
@@ -258,9 +287,9 @@ fn push_stamps(
         // Текстурную обводку тонировать нечем: штамп рисуется как есть.
         (_, Paint::Texture(t)) => (pixels.clone(), t.opacity * opacity),
     };
-    let scale = stroke.width / h;
     let unit = Rect::new(0.0, 0.0, w, h);
     for stamp in ud_brush::stamps(path, step, STROKE_TOLERANCE) {
+        let scale = stroke.width * pressure.map_or(1.0, |p| p.factor(stamp.t)) / h;
         let angle = if rotate { stamp.angle } else { 0.0 };
         let transform = Affine::translate(stamp.center.to_vec2())
             * Affine::rotate(angle)
@@ -296,6 +325,9 @@ fn tinted(pixels: &Pixels, color: Rgba) -> Pixels {
     cache.push((pixels.key(), rgba, out.clone()));
     out
 }
+
+/// Простая обводка с нажимом: круглый кончик без сужений.
+const PLAIN_PRESSURE_STROKE: BrushKind = BrushKind::Profile { taper_start: 0.0, taper_end: 0.0, taper_min: 1.0 };
 
 fn stroke_outline(path: &BezPath, stroke: &StrokeStyle) -> BezPath {
     kurbo::stroke(

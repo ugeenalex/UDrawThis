@@ -40,6 +40,13 @@ const PAIRS: &[(&str, &str)] = &[
     ("Двойной клик — переименовать", "Double-click to rename"),
     ("Наложение", "Blending"),
     ("Сглаживание", "Smoothing"),
+    ("Нажим пера", "Pen pressure"),
+    ("Сила нажима пера планшета меняет толщину штриха", "Tablet pen pressure changes the stroke width"),
+    ("Графический планшет (XWayland)", "Graphics tablet (XWayland)"),
+    (
+        "Под Wayland перо работает только через XWayland. Изменение вступит в силу после перезапуска",
+        "On Wayland the pen works only through XWayland. Takes effect after a restart",
+    ),
     ("Оформление", "Appearance"),
     ("Оформление: выделено {}", "Appearance: {} selected"),
     ("Обводка", "Stroke"),

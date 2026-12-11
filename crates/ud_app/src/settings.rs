@@ -10,6 +10,8 @@ pub struct ToolSettings {
     pub fill_enabled: bool,
     pub fill_color: [f32; 4],
     pub smoothing: f64,
+    /// Нажим пера меняет ширину штриха карандаша.
+    pub pressure: bool,
     /// Кисть обводки; `None` — простая обводка.
     pub brush: Option<BrushId>,
     /// Новые многоугольники и звёзды (инструмент «Треугольник»).
@@ -27,6 +29,7 @@ impl Default for ToolSettings {
             fill_enabled: false,
             fill_color: [0.95, 0.55, 0.25, 1.0],
             smoothing: 0.5,
+            pressure: true,
             brush: None,
             polygon: ShapeParams::default(),
             rect_corner: 0.0,

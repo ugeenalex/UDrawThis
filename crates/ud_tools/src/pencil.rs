@@ -107,8 +107,17 @@ impl Tool for PencilTool {
         if let Some(&first) = points.next() {
             path.move_to(first);
             points.for_each(|&p| path.line_to(p));
+            // Сглаженная линия идёт чуть позади пера: хвост до сырой точки,
+            // чтобы превью не отставало от курсора.
+            if let Some(raw) = stroke.samples.last() {
+                path.line_to(raw.pos);
+            }
         }
-        Overlay { preview: Some((path, ctx.style.clone())), ..Overlay::default() }
+        Overlay {
+            preview: Some((path, ctx.style.clone())),
+            preview_samples: stroke.samples.clone(),
+            ..Overlay::default()
+        }
     }
 
     fn finish(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput {

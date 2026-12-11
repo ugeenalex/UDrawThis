@@ -17,6 +17,9 @@ pub struct AppConfig {
     pub language: Language,
     /// Линейки, направляющие и привязка.
     pub view: crate::guides::ViewSettings,
+    /// Под Wayland открывать окно через XWayland, чтобы работало перо планшета
+    /// (меняется после перезапуска).
+    pub tablet_x11: bool,
 }
 
 impl Default for AppConfig {
@@ -26,6 +29,7 @@ impl Default for AppConfig {
             theme: Theme::Dark,
             language: Language::from_system(),
             view: crate::guides::ViewSettings::default(),
+            tablet_x11: true,
         }
     }
 }

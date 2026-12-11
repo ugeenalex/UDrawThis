@@ -115,6 +115,11 @@ pub struct CanvasView {
     last_mods: egui::Modifiers,
     /// Размер области холста в прошлом кадре: центр для Ctrl+/Ctrl−.
     area: Vec2,
+    /// Нажим пера планшета; `pressure` — учитывать ли его в новых штрихах.
+    pub tablet: crate::tablet::Tablet,
+    pub pressure: bool,
+    /// Физических пикселей на точку egui в этом кадре: перо отдаёт пиксели окна.
+    pixels_per_point: f32,
 }
 
 impl Default for CanvasView {
@@ -134,6 +139,9 @@ impl Default for CanvasView {
             guide_hover: None,
             snap: None,
             area: Vec2::ZERO,
+            tablet: crate::tablet::Tablet::default(),
+            pressure: true,
+            pixels_per_point: 1.0,
         }
     }
 }
@@ -156,6 +164,7 @@ impl CanvasView {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let origin = rect.min;
         self.area = rect.size();
+        self.pixels_per_point = ui.ctx().pixels_per_point();
         if self.fit_requested && rect.width() > 1.0 {
             self.fit(doc, rect.size());
         }
@@ -294,7 +303,15 @@ impl CanvasView {
         if ui.ctx().layer_id_at(pos) != Some(ui.layer_id()) {
             return;
         }
-        ui.ctx().set_cursor_icon(cursor);
+        if self.tablet.pen_active() {
+            // Курсор пера под XWayland композитор рисует со сдвигом (горячая точка
+            // учитывается неверно), и он не совпадает с линией. Под пером системный
+            // курсор прячется, а перекрестие рисует сама программа — ровно в точке ввода.
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            paint_pen_cursor(&ui.painter_at(rect), pos, cursor);
+        } else {
+            ui.ctx().set_cursor_icon(cursor);
+        }
         let Some(badge) = badge else { return };
         let p = theme::palette(ui.ctx());
         let at = Rect::from_min_size(pos + Vec2::new(12.0, 12.0), Vec2::splat(20.0));
@@ -303,14 +320,15 @@ impl CanvasView {
         egui::Image::new(badge).tint(p.text).paint_at(ui, at.shrink(2.0));
     }
 
-    fn pointer_event(&self, origin: Pos2, pos: Pos2, time: f64, m: egui::Modifiers) -> PointerEvent {
-        let pos = self.view.screen_to_doc(origin, pos);
+    fn pointer_event(&self, origin: Pos2, screen: Pos2, time: f64, m: egui::Modifiers) -> PointerEvent {
+        let pos = self.view.screen_to_doc(origin, screen);
+        let ppp = self.pixels_per_point;
+        let pressure = if self.pressure { self.tablet.pressure_at([screen.x * ppp, screen.y * ppp]) } else { 1.0 };
         // Alt временно отключает привязку, как в UKeyAnimate (и не мешает правке точек с Alt).
         let snap = self.snap.as_ref().filter(|_| !m.alt);
         PointerEvent {
             pos: snap.map_or(pos, |s| s.snap(pos)),
-            // Допущение v0.1: давление пера пока не читается (winit не отдаёт его на Linux).
-            pressure: 1.0,
+            pressure,
             time,
             mods: Modifiers { shift: m.shift, alt: m.alt, ctrl: m.command },
         }
@@ -403,9 +421,15 @@ impl CanvasView {
                 let w = (s.width * self.view.zoom).max(1.0) as f32;
                 (Color32::from_rgba_unmultiplied(r, g, b, a), w)
             });
+            let pressure = ud_brush::PressureProfile::from_samples(&overlay.preview_samples);
             for line in polylines(path, tolerance) {
                 let points: Vec<Pos2> = line.into_iter().map(to_screen).collect();
-                painter.add(egui::Shape::line(points, Stroke::new(width, color)));
+                match &pressure {
+                    Some(profile) => paint_pressure_line(painter, &points, width, color, profile),
+                    None => {
+                        painter.add(egui::Shape::line(points, Stroke::new(width, color)));
+                    }
+                }
             }
         }
         for outline in &overlay.outlines {
@@ -512,6 +536,57 @@ fn polylines(path: &BezPath, tolerance: f64) -> Vec<Vec<Point>> {
     });
     lines.retain(|l| l.len() > 1);
     lines
+}
+
+/// Линия превью с толщиной по нажиму: отрезки разной ширины и круглые стыки
+/// (egui не заливает невыпуклые контуры, а точный контур строит рендер документа).
+fn paint_pressure_line(
+    painter: &egui::Painter,
+    points: &[Pos2],
+    width: f32,
+    color: Color32,
+    profile: &ud_brush::PressureProfile,
+) {
+    let mut lengths = Vec::with_capacity(points.len());
+    let mut total = 0.0_f32;
+    for (i, p) in points.iter().enumerate() {
+        if i > 0 {
+            total += points[i - 1].distance(*p);
+        }
+        lengths.push(total);
+    }
+    // Сужение до f32 безопасно: множитель нажима в диапазоне 0..=1.
+    #[allow(clippy::cast_possible_truncation)]
+    let widths: Vec<f32> = lengths
+        .iter()
+        .map(|&s| width * profile.factor(if total > 0.0 { f64::from(s / total) } else { 0.0 }) as f32)
+        .collect();
+    for (w, pair) in widths.windows(2).zip(points.windows(2)) {
+        painter.line_segment([pair[0], pair[1]], Stroke::new((w[0] + w[1]) / 2.0, color));
+    }
+    for (p, w) in points.iter().zip(&widths) {
+        painter.circle_filled(*p, w / 2.0, color);
+    }
+}
+
+/// Курсор пера: перекрестие для рисующих инструментов, иначе точка в кольце.
+/// Чёрная линия с белой подложкой видна и на светлом, и на тёмном.
+fn paint_pen_cursor(painter: &egui::Painter, pos: Pos2, cursor: egui::CursorIcon) {
+    let (halo, ink) = (Stroke::new(3.0, Color32::WHITE), Stroke::new(1.0, Color32::BLACK));
+    if cursor == egui::CursorIcon::Crosshair {
+        let (gap, len) = (3.0, 9.0);
+        let arms = [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y].map(|d| [pos + d * gap, pos + d * len]);
+        for stroke in [halo, ink] {
+            for arm in arms {
+                painter.line_segment(arm, stroke);
+            }
+        }
+    } else {
+        for stroke in [halo, ink] {
+            painter.circle_stroke(pos, 4.0, stroke);
+        }
+        painter.circle_filled(pos, 1.0, Color32::BLACK);
+    }
 }
 
 #[cfg(test)]
