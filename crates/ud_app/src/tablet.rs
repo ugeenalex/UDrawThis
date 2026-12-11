@@ -87,6 +87,13 @@ impl Tablet {
         }
     }
 
+    /// Последней точкой ввода было перо (у устройства есть ось давления).
+    #[must_use]
+    pub fn pen_active(&self) -> bool {
+        let Some(samples) = &self.samples else { return false };
+        samples.lock().unwrap_or_else(PoisonError::into_inner).back().is_some_and(|s| s.pressure.is_some())
+    }
+
     /// Давление в точке `pos_px` (физические пиксели окна): последняя точка
     /// пера рядом с ней, иначе последняя точка ввода. Мышь — 1.0.
     #[must_use]

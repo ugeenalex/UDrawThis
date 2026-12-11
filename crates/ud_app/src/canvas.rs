@@ -303,7 +303,15 @@ impl CanvasView {
         if ui.ctx().layer_id_at(pos) != Some(ui.layer_id()) {
             return;
         }
-        ui.ctx().set_cursor_icon(cursor);
+        if self.tablet.pen_active() {
+            // Курсор пера под XWayland композитор рисует со сдвигом (горячая точка
+            // учитывается неверно), и он не совпадает с линией. Под пером системный
+            // курсор прячется, а перекрестие рисует сама программа — ровно в точке ввода.
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            paint_pen_cursor(&ui.painter_at(rect), pos, cursor);
+        } else {
+            ui.ctx().set_cursor_icon(cursor);
+        }
         let Some(badge) = badge else { return };
         let p = theme::palette(ui.ctx());
         let at = Rect::from_min_size(pos + Vec2::new(12.0, 12.0), Vec2::splat(20.0));
@@ -522,6 +530,26 @@ fn polylines(path: &BezPath, tolerance: f64) -> Vec<Vec<Point>> {
     });
     lines.retain(|l| l.len() > 1);
     lines
+}
+
+/// Курсор пера: перекрестие для рисующих инструментов, иначе точка в кольце.
+/// Чёрная линия с белой подложкой видна и на светлом, и на тёмном.
+fn paint_pen_cursor(painter: &egui::Painter, pos: Pos2, cursor: egui::CursorIcon) {
+    let (halo, ink) = (Stroke::new(3.0, Color32::WHITE), Stroke::new(1.0, Color32::BLACK));
+    if cursor == egui::CursorIcon::Crosshair {
+        let (gap, len) = (3.0, 9.0);
+        let arms = [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y].map(|d| [pos + d * gap, pos + d * len]);
+        for stroke in [halo, ink] {
+            for arm in arms {
+                painter.line_segment(arm, stroke);
+            }
+        }
+    } else {
+        for stroke in [halo, ink] {
+            painter.circle_stroke(pos, 4.0, stroke);
+        }
+        painter.circle_filled(pos, 1.0, Color32::BLACK);
+    }
 }
 
 #[cfg(test)]

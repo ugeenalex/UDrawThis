@@ -10,6 +10,11 @@ impl Tablet {
     }
 
     #[must_use]
+    pub const fn pen_active(&self) -> bool {
+        false
+    }
+
+    #[must_use]
     pub fn pressure_at(&self, _pos_px: [f32; 2]) -> f32 {
         1.0
     }
