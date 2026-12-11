@@ -168,6 +168,8 @@ pub enum ToolCursor {
 pub struct Overlay {
     /// Превью будущей фигуры в её стиле.
     pub preview: Option<(BezPath, Style)>,
+    /// Отсчёты пера для превью: по их нажиму меняется толщина линии превью.
+    pub preview_samples: Vec<ud_model::StrokeSample>,
     /// Тонкие вспомогательные линии (резинка до курсора).
     pub guides: Vec<BezPath>,
     pub handles: Vec<OverlayHandle>,

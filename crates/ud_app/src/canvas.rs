@@ -421,9 +421,15 @@ impl CanvasView {
                 let w = (s.width * self.view.zoom).max(1.0) as f32;
                 (Color32::from_rgba_unmultiplied(r, g, b, a), w)
             });
+            let pressure = ud_brush::PressureProfile::from_samples(&overlay.preview_samples);
             for line in polylines(path, tolerance) {
                 let points: Vec<Pos2> = line.into_iter().map(to_screen).collect();
-                painter.add(egui::Shape::line(points, Stroke::new(width, color)));
+                match &pressure {
+                    Some(profile) => paint_pressure_line(painter, &points, width, color, profile),
+                    None => {
+                        painter.add(egui::Shape::line(points, Stroke::new(width, color)));
+                    }
+                }
             }
         }
         for outline in &overlay.outlines {
@@ -530,6 +536,37 @@ fn polylines(path: &BezPath, tolerance: f64) -> Vec<Vec<Point>> {
     });
     lines.retain(|l| l.len() > 1);
     lines
+}
+
+/// Линия превью с толщиной по нажиму: отрезки разной ширины и круглые стыки
+/// (egui не заливает невыпуклые контуры, а точный контур строит рендер документа).
+fn paint_pressure_line(
+    painter: &egui::Painter,
+    points: &[Pos2],
+    width: f32,
+    color: Color32,
+    profile: &ud_brush::PressureProfile,
+) {
+    let mut lengths = Vec::with_capacity(points.len());
+    let mut total = 0.0_f32;
+    for (i, p) in points.iter().enumerate() {
+        if i > 0 {
+            total += points[i - 1].distance(*p);
+        }
+        lengths.push(total);
+    }
+    // Сужение до f32 безопасно: множитель нажима в диапазоне 0..=1.
+    #[allow(clippy::cast_possible_truncation)]
+    let widths: Vec<f32> = lengths
+        .iter()
+        .map(|&s| width * profile.factor(if total > 0.0 { f64::from(s / total) } else { 0.0 }) as f32)
+        .collect();
+    for (w, pair) in widths.windows(2).zip(points.windows(2)) {
+        painter.line_segment([pair[0], pair[1]], Stroke::new((w[0] + w[1]) / 2.0, color));
+    }
+    for (p, w) in points.iter().zip(&widths) {
+        painter.circle_filled(*p, w / 2.0, color);
+    }
 }
 
 /// Курсор пера: перекрестие для рисующих инструментов, иначе точка в кольце.

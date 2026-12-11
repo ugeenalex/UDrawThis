@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 ud_model.workspace = true
 ud_scene.workspace = true
+ud_brush.workspace = true
 ud_render_cpu.workspace = true
 ud_io.workspace = true
 ud_tools.workspace = true

@@ -24,7 +24,7 @@
   <releases>
     <release version="0.12.0" date="2026-12-11">
       <description>
-        <p>Graphics tablet support. On Wayland the window now opens through XWayland, so the pen draws, moves the window and works in menus. The Pencil reads pen pressure: the stroke gets thinner and thicker with it, for plain strokes and for profile and calligraphic brushes. Pressure can be turned off in the Pencil properties, and XWayland in Settings.</p>
+        <p>Graphics tablet support. On Wayland the window now opens through XWayland, so the pen draws, moves the window and works in menus. The Pencil reads pen pressure: the stroke gets thinner and thicker with it, for plain strokes, profile and calligraphic brushes, and the stamp size of texture brushes; the live preview shows it too. Over the canvas the app draws its own crosshair under the pen, exactly at the input point, and frames are queued with less latency. Pressure can be turned off in the Pencil properties, and XWayland in Settings.</p>
       </description>
     </release>
     <release version="0.11.2" date="2026-12-10">

@@ -113,7 +113,11 @@ impl Tool for PencilTool {
                 path.line_to(raw.pos);
             }
         }
-        Overlay { preview: Some((path, ctx.style.clone())), ..Overlay::default() }
+        Overlay {
+            preview: Some((path, ctx.style.clone())),
+            preview_samples: stroke.samples.clone(),
+            ..Overlay::default()
+        }
     }
 
     fn finish(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput {

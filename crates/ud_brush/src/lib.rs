@@ -212,6 +212,8 @@ impl PressureProfile {
 pub struct Stamp {
     pub center: Point,
     pub angle: f64,
+    /// Доля длины подпути (0..=1): по ней берётся нажим пера.
+    pub t: f64,
 }
 
 /// Минимальный шаг штампов в единицах документа: защита от миллионов штампов.
@@ -230,10 +232,14 @@ pub fn stamps(path: &BezPath, step: f64, tolerance: f64) -> Vec<Stamp> {
         }
         let Some(&(first, first_end)) = segments.first() else {
             // Одиночная точка: один штамп.
-            out.extend(pts.first().map(|&center| Stamp { center, angle: 0.0 }));
+            out.extend(pts.first().map(|&center| Stamp { center, angle: 0.0, t: 0.0 }));
             continue;
         };
-        out.push(Stamp { center: first, angle: (first_end - first).atan2() });
+        let total: f64 = segments.iter().map(|(a, b)| a.distance(*b)).sum();
+        let fraction = |s: f64| if total > 0.0 { (s / total).clamp(0.0, 1.0) } else { 0.0 };
+        out.push(Stamp { center: first, angle: (first_end - first).atan2(), t: 0.0 });
+        // Пройденная длина до начала текущего участка.
+        let mut before = 0.0;
         // Сколько длины осталось пройти до следующего штампа.
         let mut until_next = step;
         for (a, b) in segments {
@@ -246,10 +252,11 @@ pub fn stamps(path: &BezPath, step: f64, tolerance: f64) -> Vec<Stamp> {
             let mut walked = 0.0;
             while len - walked >= until_next {
                 walked += until_next;
-                out.push(Stamp { center: a + d * (walked / len), angle });
+                out.push(Stamp { center: a + d * (walked / len), angle, t: fraction(before + walked) });
                 until_next = step;
             }
             until_next -= len - walked;
+            before += len;
         }
     }
     out
@@ -285,7 +292,8 @@ pub fn outline_with_pressure(
     if let BrushKind::Stamp { spacing, .. } = *kind {
         // Для выделения и габаритов хватает квадратов штампов.
         for stamp in stamps(path, stamp_step(spacing, width), tolerance) {
-            let rect = kurbo::Rect::from_center_size(stamp.center, (width, width));
+            let side = width * pressure.map_or(1.0, |p| p.factor(stamp.t));
+            let rect = kurbo::Rect::from_center_size(stamp.center, (side, side));
             out.extend(kurbo::Shape::path_elements(&rect, tolerance));
         }
         return out;
@@ -484,6 +492,8 @@ mod tests {
         let s = stamps(&line(100.0), 25.0, 0.05);
         let xs: Vec<f64> = s.iter().map(|s| s.center.x.round()).collect();
         assert_eq!(xs, vec![0.0, 25.0, 50.0, 75.0, 100.0]);
+        let ts: Vec<f64> = s.iter().map(|s| s.t).collect();
+        assert_eq!(ts, vec![0.0, 0.25, 0.5, 0.75, 1.0]);
         assert!(s.iter().all(|s| s.angle.abs() < 1e-9));
     }
 }
