@@ -90,6 +90,17 @@ fn main() -> eframe::Result {
             .with_min_inner_size([640.0, 400.0])
             .with_icon(app_icon()),
         event_loop_builder: window_backend(config.tablet_x11),
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            // По умолчанию eframe держит в очереди два кадра: штрих и значок
+            // инструмента заметно отстают от курсора пера. Один кадр без ожидания
+            // вертикальной развёртки (Mailbox/Immediate, если есть) — минимальная задержка;
+            // egui перерисовывает только по вводу, так что лишних кадров нет.
+            surface: eframe::egui_wgpu::SurfaceConfig {
+                present_mode: eframe::wgpu::PresentMode::AutoNoVsync,
+                desired_maximum_frame_latency: Some(1),
+            },
+            ..Default::default()
+        },
         ..Default::default()
     };
     let files: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(std::path::PathBuf::from).collect();
