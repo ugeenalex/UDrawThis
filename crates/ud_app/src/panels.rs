@@ -157,6 +157,16 @@ fn settings_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
         }
     });
+    let mut tablet_x11 = config.tablet_x11;
+    if ui
+        .checkbox(&mut tablet_x11, tr("Графический планшет (XWayland)"))
+        .on_hover_text(tr(
+            "Под Wayland перо работает только через XWayland. Изменение вступит в силу после перезапуска",
+        ))
+        .changed()
+    {
+        app.update_config(&ctx, |c| c.tablet_x11 = tablet_x11);
+    }
     ui.separator();
     if menu_item(ui, "О программе…", "") {
         app.about.show_window(&ctx);
@@ -209,6 +219,8 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                                 app.settings.smoothing = percent / 100.0;
                             }
                         });
+                        ui.checkbox(&mut app.settings.pressure, tr("Нажим пера"))
+                            .on_hover_text(tr("Сила нажима пера планшета меняет толщину штриха"));
                     },
                 );
             }

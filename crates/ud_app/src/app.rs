@@ -85,9 +85,11 @@ impl UDrawApp {
         let config = AppConfig::load();
         // Язык нужен до создания документа: имена слоя и кистей по умолчанию переводятся.
         i18n::set_language(config.language);
+        let mut canvas = CanvasView::default();
+        canvas.tablet = crate::tablet::Tablet::start(cc);
         let mut app = Self {
             doc: DocState::new_document(),
-            canvas: CanvasView::default(),
+            canvas,
             tools: ToolBox::default(),
             settings: ToolSettings::default(),
             config,
@@ -522,6 +524,7 @@ impl UDrawApp {
         // инструментом рисования уводил бы её вместо точки.
         let grab_guides = kind == ToolKind::Select;
         let mut guides = self.doc.doc.guides.clone();
+        self.canvas.pressure = self.settings.pressure;
         let (response, events) = self.canvas.handle_input(
             ui,
             &self.doc.doc,

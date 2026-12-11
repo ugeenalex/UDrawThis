@@ -115,6 +115,11 @@ pub struct CanvasView {
     last_mods: egui::Modifiers,
     /// Размер области холста в прошлом кадре: центр для Ctrl+/Ctrl−.
     area: Vec2,
+    /// Нажим пера планшета; `pressure` — учитывать ли его в новых штрихах.
+    pub tablet: crate::tablet::Tablet,
+    pub pressure: bool,
+    /// Физических пикселей на точку egui в этом кадре: перо отдаёт пиксели окна.
+    pixels_per_point: f32,
 }
 
 impl Default for CanvasView {
@@ -134,6 +139,9 @@ impl Default for CanvasView {
             guide_hover: None,
             snap: None,
             area: Vec2::ZERO,
+            tablet: crate::tablet::Tablet::default(),
+            pressure: true,
+            pixels_per_point: 1.0,
         }
     }
 }
@@ -156,6 +164,7 @@ impl CanvasView {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let origin = rect.min;
         self.area = rect.size();
+        self.pixels_per_point = ui.ctx().pixels_per_point();
         if self.fit_requested && rect.width() > 1.0 {
             self.fit(doc, rect.size());
         }
@@ -303,14 +312,15 @@ impl CanvasView {
         egui::Image::new(badge).tint(p.text).paint_at(ui, at.shrink(2.0));
     }
 
-    fn pointer_event(&self, origin: Pos2, pos: Pos2, time: f64, m: egui::Modifiers) -> PointerEvent {
-        let pos = self.view.screen_to_doc(origin, pos);
+    fn pointer_event(&self, origin: Pos2, screen: Pos2, time: f64, m: egui::Modifiers) -> PointerEvent {
+        let pos = self.view.screen_to_doc(origin, screen);
+        let ppp = self.pixels_per_point;
+        let pressure = if self.pressure { self.tablet.pressure_at([screen.x * ppp, screen.y * ppp]) } else { 1.0 };
         // Alt временно отключает привязку, как в UKeyAnimate (и не мешает правке точек с Alt).
         let snap = self.snap.as_ref().filter(|_| !m.alt);
         PointerEvent {
             pos: snap.map_or(pos, |s| s.snap(pos)),
-            // Допущение v0.1: давление пера пока не читается (winit не отдаёт его на Linux).
-            pressure: 1.0,
+            pressure,
             time,
             mods: Modifiers { shift: m.shift, alt: m.alt, ctrl: m.command },
         }

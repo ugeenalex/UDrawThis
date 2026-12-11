@@ -7,7 +7,7 @@
 
 use kurbo::{BezPath, Point, Vec2};
 use std::f64::consts::TAU;
-use ud_model::BrushKind;
+use ud_model::{BrushKind, StrokeSample};
 
 /// Минимальная полуширина, ниже которой штамп не рисуется.
 const MIN_HALF_WIDTH: f64 = 1e-3;
@@ -155,6 +155,58 @@ fn tip_at(kind: &BrushKind, half: f64, t: f64) -> Tip {
     }
 }
 
+/// Самая тонкая доля ширины при почти нулевом нажиме: штрих не рвётся.
+const MIN_PRESSURE_FACTOR: f64 = 0.05;
+/// Окно сглаживания давления (отсчётов): датчик пера шумит.
+const PRESSURE_SMOOTHING: usize = 2;
+
+/// Нажим пера вдоль штриха: множитель ширины по доле длины пути (0..=1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PressureProfile {
+    /// Доли длины, по возрастанию, и давление в них.
+    points: Vec<(f64, f64)>,
+}
+
+impl PressureProfile {
+    /// Профиль по отсчётам ввода. `None` — нажима не было (мышь: везде 1.0).
+    #[must_use]
+    pub fn from_samples(samples: &[StrokeSample]) -> Option<Self> {
+        if samples.iter().all(|s| s.pressure >= 0.999) {
+            return None;
+        }
+        let mut length = 0.0;
+        let mut raw = Vec::with_capacity(samples.len());
+        for (i, s) in samples.iter().enumerate() {
+            if i > 0 {
+                length += samples[i - 1].pos.distance(s.pos);
+            }
+            raw.push((length, f64::from(s.pressure.clamp(0.0, 1.0))));
+        }
+        let smoothed = (0..raw.len()).map(|i| {
+            let window = &raw[i.saturating_sub(PRESSURE_SMOOTHING)..(i + PRESSURE_SMOOTHING + 1).min(raw.len())];
+            // Окно не длиннее 5 отсчётов: перевод в f64 точен.
+            #[allow(clippy::cast_precision_loss)]
+            let n = window.len() as f64;
+            window.iter().map(|&(_, p)| p).sum::<f64>() / n
+        });
+        let points =
+            raw.iter().zip(smoothed).map(|(&(len, _), p)| (if length > 0.0 { len / length } else { 0.0 }, p)).collect();
+        Some(Self { points })
+    }
+
+    /// Множитель ширины в доле длины `t`.
+    #[must_use]
+    pub fn factor(&self, t: f64) -> f64 {
+        let i = self.points.partition_point(|&(pt, _)| pt < t);
+        let p = match (i.checked_sub(1).and_then(|j| self.points.get(j)), self.points.get(i)) {
+            (Some(&(t0, p0)), Some(&(t1, p1))) if t1 > t0 => p0 + (p1 - p0) * (t - t0) / (t1 - t0),
+            (_, Some(&(_, p))) | (Some(&(_, p)), None) => p,
+            (None, None) => 1.0,
+        };
+        p.clamp(MIN_PRESSURE_FACTOR, 1.0)
+    }
+}
+
 /// Штамп текстурной кисти: центр и угол направления пути (радианы).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stamp {
@@ -212,6 +264,19 @@ pub fn stamp_step(spacing: f32, width: f64) -> f64 {
 /// Контур мазка кистью вдоль `path` шириной `width`.
 #[must_use]
 pub fn outline(path: &BezPath, width: f64, kind: &BrushKind, tolerance: f64) -> BezPath {
+    outline_with_pressure(path, width, kind, None, tolerance)
+}
+
+/// Контур мазка с нажимом пера: ширина умножается на `pressure` вдоль пути.
+/// Простая обводка с нажимом — это профильная кисть без сужений.
+#[must_use]
+pub fn outline_with_pressure(
+    path: &BezPath,
+    width: f64,
+    kind: &BrushKind,
+    pressure: Option<&PressureProfile>,
+    tolerance: f64,
+) -> BezPath {
     let mut out = BezPath::new();
     let half = width * 0.5;
     if half <= MIN_HALF_WIDTH {
@@ -225,7 +290,8 @@ pub fn outline(path: &BezPath, width: f64, kind: &BrushKind, tolerance: f64) -> 
         }
         return out;
     }
-    let tapered = matches!(kind, BrushKind::Profile { .. });
+    // Ширина меняется вдоль пути: ломаной нужны частые вершины.
+    let tapered = matches!(kind, BrushKind::Profile { .. }) || pressure.is_some();
     for mut line in flatten(path, tolerance) {
         if tapered {
             // Замкнутый контур сужается в первом узле, как в Illustrator: обходим его
@@ -236,12 +302,19 @@ pub fn outline(path: &BezPath, width: f64, kind: &BrushKind, tolerance: f64) -> 
             }
             line.resample(tolerance);
         }
-        stamp_polyline(&line, half, kind, tolerance, &mut out);
+        stamp_polyline(&line, half, kind, pressure, tolerance, &mut out);
     }
     out
 }
 
-fn stamp_polyline(line: &Polyline, half: f64, kind: &BrushKind, tolerance: f64, out: &mut BezPath) {
+fn stamp_polyline(
+    line: &Polyline,
+    half: f64,
+    kind: &BrushKind,
+    pressure: Option<&PressureProfile>,
+    tolerance: f64,
+    out: &mut BezPath,
+) {
     let pts = &line.points;
     let mut lengths = Vec::with_capacity(pts.len() + 1);
     lengths.push(0.0);
@@ -254,8 +327,13 @@ fn stamp_polyline(line: &Polyline, half: f64, kind: &BrushKind, tolerance: f64, 
     } else {
         lengths.last().copied().unwrap_or(0.0)
     };
-    let tips: Vec<Tip> =
-        lengths[..pts.len()].iter().map(|&s| tip_at(kind, half, if total > 0.0 { s / total } else { 0.0 })).collect();
+    let tips: Vec<Tip> = lengths[..pts.len()]
+        .iter()
+        .map(|&s| {
+            let t = if total > 0.0 { s / total } else { 0.0 };
+            tip_at(kind, half * pressure.map_or(1.0, |p| p.factor(t)), t)
+        })
+        .collect();
 
     for (p, tip) in pts.iter().zip(&tips) {
         if tip.is_visible() {
@@ -377,6 +455,28 @@ mod tests {
         let out = outline(&p, 10.0, &kind, 0.05);
         assert!(out.contains(Point::new(48.0, 2.0)));
         assert!(out.contains(Point::new(25.0, 2.0)));
+    }
+
+    fn sample(x: f64, pressure: f32) -> StrokeSample {
+        StrokeSample { pos: Point::new(x, 0.0), pressure, t: 0.0 }
+    }
+
+    #[test]
+    fn mouse_stroke_has_no_pressure_profile() {
+        assert!(PressureProfile::from_samples(&[sample(0.0, 1.0), sample(10.0, 1.0)]).is_none());
+    }
+
+    #[test]
+    fn pressure_scales_width_along_path() {
+        let samples: Vec<_> = (0..=10).map(|i| sample(f64::from(i) * 10.0, if i < 5 { 0.2 } else { 1.0 })).collect();
+        let profile = PressureProfile::from_samples(&samples).expect("есть нажим");
+        assert!(profile.factor(0.0) < 0.3);
+        assert!((profile.factor(1.0) - 1.0).abs() < 1e-9);
+        let kind = BrushKind::Profile { taper_start: 0.0, taper_end: 0.0, taper_min: 1.0 };
+        let out = outline_with_pressure(&line(100.0), 20.0, &kind, Some(&profile), 0.05);
+        // Слабый нажим в начале — тонко, полный в конце — во всю ширину.
+        assert!(!out.contains(Point::new(10.0, 5.0)), "у начала тонко");
+        assert!(out.contains(Point::new(90.0, 9.0)), "в конце полная ширина");
     }
 
     #[test]

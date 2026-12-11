@@ -180,7 +180,11 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
             let brush = style.stroke.as_ref().and_then(|s| s.brush).and_then(|id| doc.brush(id)).map(|b| &b.kind);
             let dimmed = opts.focus.is_some_and(|focus| !doc.is_inside(id, focus));
             let opacity = if dimmed { opacity * UNFOCUSED_OPACITY } else { opacity };
-            push_shape(&path, style, brush, opacity, doc, ops);
+            let pressure = match geometry {
+                ud_model::Geometry::Freehand { samples, .. } => ud_brush::PressureProfile::from_samples(samples),
+                _ => None,
+            };
+            push_shape_with_pressure(&path, style, brush, pressure.as_ref(), opacity, doc, ops);
         }
     }
 }
@@ -190,6 +194,20 @@ pub fn push_shape(
     path: &BezPath,
     style: &Style,
     brush: Option<&BrushKind>,
+    opacity: f32,
+    images: &impl ImageSource,
+    ops: &mut Vec<DrawOp>,
+) {
+    push_shape_with_pressure(path, style, brush, None, opacity, images, ops);
+}
+
+/// То же с нажимом пера: штрих карандаша меняет ширину вдоль пути.
+/// Текстурная кисть нажим пока не учитывает.
+pub fn push_shape_with_pressure(
+    path: &BezPath,
+    style: &Style,
+    brush: Option<&BrushKind>,
+    pressure: Option<&ud_brush::PressureProfile>,
     opacity: f32,
     images: &impl ImageSource,
     ops: &mut Vec<DrawOp>,
@@ -205,10 +223,13 @@ pub fn push_shape(
         return;
     }
     let Some(paint) = op_paint(&stroke.paint, opacity, images) else { return };
-    let outline = brush.map_or_else(
-        || stroke_outline(path, stroke),
-        |kind| ud_brush::outline(path, stroke.width, kind, STROKE_TOLERANCE),
-    );
+    let outline = match (brush, pressure) {
+        (Some(kind), _) => ud_brush::outline_with_pressure(path, stroke.width, kind, pressure, STROKE_TOLERANCE),
+        (None, Some(_)) => {
+            ud_brush::outline_with_pressure(path, stroke.width, &PLAIN_PRESSURE_STROKE, pressure, STROKE_TOLERANCE)
+        }
+        (None, None) => stroke_outline(path, stroke),
+    };
     ops.push(DrawOp::Fill { path: outline, rule: FillRule::NonZero, paint });
 }
 
@@ -296,6 +317,9 @@ fn tinted(pixels: &Pixels, color: Rgba) -> Pixels {
     cache.push((pixels.key(), rgba, out.clone()));
     out
 }
+
+/// Простая обводка с нажимом: круглый кончик без сужений.
+const PLAIN_PRESSURE_STROKE: BrushKind = BrushKind::Profile { taper_start: 0.0, taper_end: 0.0, taper_min: 1.0 };
 
 fn stroke_outline(path: &BezPath, stroke: &StrokeStyle) -> BezPath {
     kurbo::stroke(

@@ -9,7 +9,10 @@ command: udrawthis
 finish-args:
   - --share=ipc
   - --socket=wayland
-  - --socket=fallback-x11
+  # Под Wayland окно открывается через XWayland: winit 0.30 не понимает протокол
+  # планшетов Wayland, а через XWayland перо работает и отдаёт нажим (XInput2).
+  # Поэтому X11 нужен и в сессии Wayland, не только как запасной.
+  - --socket=x11
   - --device=dri
   # Только для проверки обновлений в «О программе» (version.json на GitHub Pages).
   - --share=network

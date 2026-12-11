@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.11.2"
+version = "0.12.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -39,6 +39,11 @@ vello = "0.12"
 wgpu = "30"
 peniko = "0.6"
 rfd = "0.18"
+# Под Wayland окно открывается через XWayland: winit 0.30 не понимает протокол планшетов.
+winit = { version = "0.30", default-features = false }
+# Нажим пера: события XInput2 своего окна (чистый Rust, без libxcb).
+x11rb = { version = "0.13", default-features = false, features = ["xinput"] }
+raw-window-handle = "0.6"
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
 log = "0.4"
