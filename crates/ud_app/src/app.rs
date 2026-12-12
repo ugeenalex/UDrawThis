@@ -525,6 +525,7 @@ impl UDrawApp {
         let grab_guides = kind == ToolKind::Select;
         let mut guides = self.doc.doc.guides.clone();
         self.canvas.pressure = self.settings.pressure;
+        self.canvas.pen_cursor = self.config.pen_cursor;
         let (response, events) = self.canvas.handle_input(
             ui,
             &self.doc.doc,

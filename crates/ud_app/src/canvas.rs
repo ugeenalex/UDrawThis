@@ -118,6 +118,8 @@ pub struct CanvasView {
     /// Нажим пера планшета; `pressure` — учитывать ли его в новых штрихах.
     pub tablet: crate::tablet::Tablet,
     pub pressure: bool,
+    /// Своё перекрестие под пером вместо системного курсора.
+    pub pen_cursor: bool,
     /// Физических пикселей на точку egui в этом кадре: перо отдаёт пиксели окна.
     pixels_per_point: f32,
 }
@@ -141,6 +143,7 @@ impl Default for CanvasView {
             area: Vec2::ZERO,
             tablet: crate::tablet::Tablet::default(),
             pressure: true,
+            pen_cursor: true,
             pixels_per_point: 1.0,
         }
     }
@@ -303,12 +306,13 @@ impl CanvasView {
         if ui.ctx().layer_id_at(pos) != Some(ui.layer_id()) {
             return;
         }
-        if self.tablet.pen_active() {
+        if self.pen_cursor && self.tablet.pen_active() {
             // Курсор пера под XWayland композитор рисует со сдвигом (горячая точка
             // учитывается неверно), и он не совпадает с линией. Под пером системный
             // курсор прячется, а перекрестие рисует сама программа — ровно в точке ввода.
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             paint_pen_cursor(&ui.painter_at(rect), pos, cursor);
+            ui.ctx().request_repaint_after(crate::tablet::Tablet::idle_check());
         } else {
             ui.ctx().set_cursor_icon(cursor);
         }
