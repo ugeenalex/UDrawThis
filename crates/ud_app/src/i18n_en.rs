@@ -43,6 +43,11 @@ const PAIRS: &[(&str, &str)] = &[
     ("Нажим пера", "Pen pressure"),
     ("Сила нажима пера планшета меняет толщину штриха", "Tablet pen pressure changes the stroke width"),
     ("Графический планшет (XWayland)", "Graphics tablet (XWayland)"),
+    ("Своё перекрестие под пером", "Own crosshair under the pen"),
+    (
+        "Прятать курсор пера над холстом и рисовать перекрестие ровно в точке ввода",
+        "Hide the pen cursor over the canvas and draw a crosshair exactly at the input point",
+    ),
     (
         "Под Wayland перо работает только через XWayland. Изменение вступит в силу после перезапуска",
         "On Wayland the pen works only through XWayland. Takes effect after a restart",

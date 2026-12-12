@@ -20,6 +20,8 @@ pub struct AppConfig {
     /// Под Wayland открывать окно через XWayland, чтобы работало перо планшета
     /// (меняется после перезапуска).
     pub tablet_x11: bool,
+    /// Под пером прятать системный курсор и рисовать своё перекрестие.
+    pub pen_cursor: bool,
 }
 
 impl Default for AppConfig {
@@ -30,6 +32,7 @@ impl Default for AppConfig {
             language: Language::from_system(),
             view: crate::guides::ViewSettings::default(),
             tablet_x11: true,
+            pen_cursor: true,
         }
     }
 }

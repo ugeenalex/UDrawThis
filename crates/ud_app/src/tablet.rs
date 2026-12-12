@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xinput::{self, ConnectionExt as _, DeviceClassData, Fp3232};
@@ -30,7 +31,13 @@ struct Sample {
     y: f32,
     /// Давление 0..=1; `None` — устройство без оси давления (мышь, тачпад).
     pressure: Option<f32>,
+    /// Когда пришло событие: перо, поднятое от планшета, событий больше не шлёт.
+    at: Instant,
 }
+
+/// Перо считается у планшета, пока от него идут события: даже неподвижное
+/// перо в воздухе дрожит и шлёт их. Дольше тишины — перо убрали.
+const PEN_IDLE: Duration = Duration::from_millis(700);
 
 /// Ось давления устройства: номер валюатора и диапазон значений.
 #[derive(Clone, Copy, Debug)]
@@ -87,11 +94,20 @@ impl Tablet {
         }
     }
 
-    /// Последней точкой ввода было перо (у устройства есть ось давления).
+    /// Последней точкой ввода было перо (у устройства есть ось давления),
+    /// и оно ещё у планшета: события от него шли недавно.
     #[must_use]
     pub fn pen_active(&self) -> bool {
         let Some(samples) = &self.samples else { return false };
-        samples.lock().unwrap_or_else(PoisonError::into_inner).back().is_some_and(|s| s.pressure.is_some())
+        let samples = samples.lock().unwrap_or_else(PoisonError::into_inner);
+        samples.back().is_some_and(|s| s.pressure.is_some() && s.at.elapsed() < PEN_IDLE)
+    }
+
+    /// Через сколько перерисовать кадр, чтобы своё перекрестие пера исчезло,
+    /// когда перо уберут: иначе egui не перерисует холст и оно останется на экране.
+    #[must_use]
+    pub const fn idle_check() -> Duration {
+        PEN_IDLE
     }
 
     /// Давление в точке `pos_px` (физические пиксели окна): последняя точка
@@ -154,6 +170,7 @@ fn listen(window: xproto::Window, samples: &Mutex<VecDeque<Sample>>) -> Result<(
                         Some(Some(p)) => Some(p),
                         Some(None) => Some(last_pressure(samples).unwrap_or(1.0)),
                     },
+                    at: Instant::now(),
                 };
                 let mut samples = samples.lock().unwrap_or_else(PoisonError::into_inner);
                 if samples.len() == HISTORY {

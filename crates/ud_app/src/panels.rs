@@ -167,6 +167,14 @@ fn settings_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
     {
         app.update_config(&ctx, |c| c.tablet_x11 = tablet_x11);
     }
+    let mut pen_cursor = config.pen_cursor;
+    if ui
+        .checkbox(&mut pen_cursor, tr("Своё перекрестие под пером"))
+        .on_hover_text(tr("Прятать курсор пера над холстом и рисовать перекрестие ровно в точке ввода"))
+        .changed()
+    {
+        app.update_config(&ctx, |c| c.pen_cursor = pen_cursor);
+    }
     ui.separator();
     if menu_item(ui, "О программе…", "") {
         app.about.show_window(&ctx);
