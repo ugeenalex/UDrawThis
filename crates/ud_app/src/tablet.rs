@@ -94,13 +94,16 @@ impl Tablet {
         }
     }
 
-    /// Последней точкой ввода было перо (у устройства есть ось давления),
-    /// и оно ещё у планшета: события от него шли недавно.
+    /// Указатель сейчас ведёт перо: от него недавно шли события, и последняя
+    /// точка ввода совпадает с последней точкой пера. XWayland дублирует движение
+    /// пера событием обычного указателя без оси давления, поэтому одной последней
+    /// точки мало: перо «мигало» бы с мышью, а вместе с ним и курсор.
     #[must_use]
     pub fn pen_active(&self) -> bool {
         let Some(samples) = &self.samples else { return false };
         let samples = samples.lock().unwrap_or_else(PoisonError::into_inner);
-        samples.back().is_some_and(|s| s.pressure.is_some() && s.at.elapsed() < PEN_IDLE)
+        let Some(last) = samples.back() else { return false };
+        recent_pen(&samples).is_some_and(|pen| pen.distance(last) <= MATCH_DISTANCE)
     }
 
     /// Через сколько перерисовать кадр, чтобы своё перекрестие пера исчезло,
@@ -116,12 +119,28 @@ impl Tablet {
     pub fn pressure_at(&self, pos_px: [f32; 2]) -> f32 {
         let Some(samples) = &self.samples else { return 1.0 };
         let samples = samples.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = |s: &&Sample| (s.x - pos_px[0]).hypot(s.y - pos_px[1]) <= MATCH_DISTANCE;
+        // Сначала свежая точка пера рядом (дубль-событие указателя без давления
+        // не должно сбить нажим), иначе любая точка рядом, иначе последняя.
         let near = samples
             .iter()
             .rev()
-            .find(|s| (s.x - pos_px[0]).hypot(s.y - pos_px[1]) <= MATCH_DISTANCE)
+            .filter(|s| s.pressure.is_some() && s.at.elapsed() < PEN_IDLE)
+            .find(at)
+            .or_else(|| samples.iter().rev().find(at))
             .or_else(|| samples.back());
         near.and_then(|s| s.pressure).unwrap_or(1.0)
+    }
+}
+
+/// Последняя точка пера, если перо ещё у планшета.
+fn recent_pen(samples: &VecDeque<Sample>) -> Option<&Sample> {
+    samples.iter().rev().find(|s| s.pressure.is_some()).filter(|s| s.at.elapsed() < PEN_IDLE)
+}
+
+impl Sample {
+    fn distance(&self, other: &Self) -> f32 {
+        (self.x - other.x).hypot(self.y - other.y)
     }
 }
 
@@ -148,9 +167,13 @@ fn listen(window: xproto::Window, samples: &Mutex<VecDeque<Sample>>) -> Result<(
 
     // Оси давления ведомых устройств; `None` — у устройства его нет.
     let mut axes: HashMap<xinput::DeviceId, Option<PressureAxis>> = HashMap::new();
+    let mut last_source = None;
     loop {
         match conn.wait_for_event()? {
             Event::XinputMotion(ev) => {
+                if last_source.replace(ev.sourceid) != Some(ev.sourceid) {
+                    log::debug!("ввод от устройства {} (мастер {})", ev.sourceid, ev.deviceid);
+                }
                 let axis = match axes.get(&ev.sourceid) {
                     Some(&axis) => axis,
                     None => {
@@ -248,6 +271,27 @@ mod tests {
         let axis = PressureAxis { number: 2, min: 0.0, max: 65535.0 };
         assert!((axis.normalize(65535.0) - 1.0).abs() < 1e-6);
         assert!(axis.normalize(-5.0).abs() < 1e-6);
+    }
+
+    fn tablet(points: &[(f32, f32, Option<f32>)]) -> Tablet {
+        let at = Instant::now();
+        let samples = points.iter().map(|&(x, y, pressure)| Sample { x, y, pressure, at }).collect();
+        Tablet { samples: Some(Arc::new(Mutex::new(samples))) }
+    }
+
+    #[test]
+    fn pointer_echo_of_pen_keeps_pen_active() {
+        // XWayland: точка пера и тут же дубль обычного указателя в том же месте.
+        let t = tablet(&[(10.0, 10.0, Some(0.4)), (10.0, 10.0, None)]);
+        assert!(t.pen_active());
+        assert!((t.pressure_at([10.0, 10.0]) - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mouse_moved_away_from_pen_is_mouse() {
+        let t = tablet(&[(10.0, 10.0, Some(0.4)), (200.0, 50.0, None)]);
+        assert!(!t.pen_active());
+        assert!((t.pressure_at([200.0, 50.0]) - 1.0).abs() < 1e-6);
     }
 
     #[test]
