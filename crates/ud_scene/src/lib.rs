@@ -96,11 +96,13 @@ pub struct SceneOptions {
     pub layer_effects: bool,
     /// Группа, в которую вошли двойным щелчком: всё вне её рисуется бледнее.
     pub focus: Option<NodeId>,
+    /// Рисовать ли слои-референсы (на холсте видны, в экспорт рабочей области не попадают).
+    pub references: bool,
 }
 
 impl Default for SceneOptions {
     fn default() -> Self {
-        Self { background: true, hidden_layers: false, layer_effects: true, focus: None }
+        Self { background: true, hidden_layers: false, layer_effects: true, focus: None, references: true }
     }
 }
 
@@ -155,7 +157,7 @@ pub fn build_layer_with_folders(doc: &Document, layer: NodeId, opts: SceneOption
 
 fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<DrawOp>) {
     let Some(node) = doc.node(id) else { return };
-    if !node.visible && !opts.hidden_layers {
+    if (!node.visible && !opts.hidden_layers) || (node.is_reference() && !opts.references) {
         return;
     }
     let (opacity, blend) = if opts.layer_effects { (node.opacity, node.blend) } else { (1.0, BlendMode::Normal) };

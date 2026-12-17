@@ -6,7 +6,7 @@ use ud_render_cpu::tiny_skia::{IntRect, Pixmap};
 use ud_scene::{SceneOptions, build_layer_with_folders};
 
 /// Самая большая сторона холста при экспорте.
-const MAX_SIDE: u32 = 16_384;
+pub(crate) const MAX_SIDE: u32 = 16_384;
 
 /// Растр слоя размером с холст и габариты непрозрачных пикселей.
 #[derive(Debug)]
@@ -54,14 +54,14 @@ pub fn rasterize_layer(doc: &Document, layer: NodeId) -> Result<LayerRaster, Exp
     let ops = build_layer_with_folders(
         doc,
         layer,
-        SceneOptions { background: false, hidden_layers: true, layer_effects: false, focus: None },
+        SceneOptions { background: false, hidden_layers: true, layer_effects: false, focus: None, references: true },
     );
     let pixmap = render_to_pixmap(&ops, w, h, Affine::IDENTITY).ok_or(ExportError::Canvas(w, h))?;
     let content = alpha_bounds(&pixmap);
     Ok(LayerRaster { pixmap, content })
 }
 
-fn alpha_bounds(pixmap: &Pixmap) -> Option<[u32; 4]> {
+pub(crate) fn alpha_bounds(pixmap: &Pixmap) -> Option<[u32; 4]> {
     let w = pixmap.width();
     let mut bounds: Option<[u32; 4]> = None;
     for (i, px) in pixmap.pixels().iter().enumerate() {

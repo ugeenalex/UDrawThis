@@ -530,6 +530,15 @@ pub fn context_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
     history_items(app, ui);
     ui.separator();
     selection_items(app, ui);
+    ui.separator();
+    let selection = app.selection.clone();
+    crate::export_dialog::menu_item(
+        app,
+        ui,
+        "Экспортировать выделенное…",
+        crate::export_dialog::ExportKind::Selection,
+        selection,
+    );
 }
 
 #[cfg(test)]

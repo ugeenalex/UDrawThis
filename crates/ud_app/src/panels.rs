@@ -4,6 +4,7 @@
 use crate::app::UDrawApp;
 use crate::appearance::{self, ColorTarget, EditKind};
 use crate::color;
+use crate::export_dialog::{self, ExportKind};
 use crate::i18n::{Language, tf, tr, tr_msg};
 use crate::icons;
 use crate::theme::{self, Theme};
@@ -55,9 +56,12 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if ui.add(egui::Button::new(update).shortcut_text("Ctrl+E")).clicked() {
                 app.update_ukey_export();
             }
-            if menu_item(ui, "Экспорт PNG по слоям…", "") {
-                app.export_png_layers();
-            }
+            ui.menu_button(tr("Экспорт PNG"), |ui| {
+                let selection = app.selection.clone();
+                export_dialog::menu_item(app, ui, "Рабочая область…", ExportKind::Artboard, selection.clone());
+                export_dialog::menu_item(app, ui, "Слои по отдельности…", ExportKind::Layers, selection.clone());
+                export_dialog::menu_item(app, ui, "Выделенное…", ExportKind::Selection, selection);
+            });
             ui.separator();
             if menu_item(ui, "Выход", "") {
                 app.request_quit(&ui.ctx().clone());
@@ -374,7 +378,7 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
             app.canvas.fit_requested = true;
         }
     });
-    widgets::hint(ui, tr("Размер холста = размер PNG каждого слоя при экспорте"));
+    widgets::hint(ui, tr("Размер холста = размер рабочей области при экспорте PNG"));
 }
 
 pub fn status_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
