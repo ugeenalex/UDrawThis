@@ -249,7 +249,7 @@ fn reads_spec_example_and_adds_parts() {
 fn png_layers_with_manifest() {
     let (doc, _) = sample_doc();
     let dir = tempfile::tempdir().unwrap();
-    let report = PngLayersExporter.export(&doc, dir.path()).unwrap();
+    let report = PngLayersExporter::default().export(&doc, dir.path()).unwrap();
     assert_eq!(report.files.len(), 3);
     let manifest: Value = serde_json::from_slice(&fs::read(dir.path().join("layers.json")).unwrap()).unwrap();
     assert_eq!(manifest["layers"][1]["name"], "Голова");

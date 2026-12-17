@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.13.0" date="2026-12-17">
+      <description>
+        <p>One Export PNG window with three targets. Artboard: a single image the size of the canvas, with or without the background. Layers separately: one PNG per layer in a folder, each cropped to its objects without regard to the artboard, with offsets in layers.json. Selection: from the canvas context menu or a layer's context menu in the Layers panel, objects, groups, layers or folders are exported cropped to their drawing, including parts outside the canvas, as one image or one file each. Scale and transparent padding apply to all of them. The .ukey export is unchanged.</p>
+      </description>
+    </release>
     <release version="0.12.0" date="2026-12-11">
       <description>
         <p>Graphics tablet support. On Wayland the window now opens through XWayland, so the pen draws, moves the window and works in menus. The Pencil reads pen pressure: the stroke gets thinner and thicker with it, for plain strokes, profile and calligraphic brushes, and the stamp size of texture brushes; the live preview shows it too. Over the canvas the app draws its own crosshair under the pen, exactly at the input point, and frames are queued with less latency. Pressure can be turned off in the Pencil properties, and XWayland in Settings.</p>

@@ -340,6 +340,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut drop_target = None;
     let mut flags: Vec<(NodeId, Flag)> = Vec::new();
     let mut effect_actions: Vec<EffectAction> = Vec::new();
+    let mut export: Option<Vec<NodeId>> = None;
     let pointer = ui.input(|i| i.pointer.latest_pos());
 
     // Пустое место под строками: щелчок снимает выделение слоёв. Это фон под списком,
@@ -481,7 +482,16 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if response.double_clicked() {
                 panel.renaming = Some(Rename { id, text: props.name.clone(), focused: false });
             }
-            response.context_menu(|ui| effects_ui::layer_menu(ui, doc, id, &mut effect_actions));
+            response.context_menu(|ui| {
+                effects_ui::layer_menu(ui, doc, id, &mut effect_actions);
+                ui.separator();
+                if ui.button(tr("Экспортировать в PNG…")).clicked() {
+                    // Правая кнопка уже выбрала слой, если он не был среди выделенных.
+                    let chosen = if panel.selected.contains(&id) { panel.selected.clone() } else { vec![id] };
+                    export = Some(outermost(doc, &order, &chosen));
+                    ui.close();
+                }
+            });
             #[allow(clippy::cast_precision_loss)]
             let indent = row.depth as f32 * INDENT;
             effects_ui::effect_rows(ui, doc, id, indent, EYE_COLUMN, panel.effect_editor, &mut effect_actions);
@@ -565,6 +575,9 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     if new_folder {
         group_into_folder(app);
+    }
+    if let Some(nodes) = export {
+        app.export_dialog.open(crate::export_dialog::ExportKind::Selection, nodes);
     }
 }
 
@@ -793,7 +806,8 @@ fn paint_checker(painter: &egui::Painter, rect: Rect) {
 
 /// Слой без собственных эффектов на прозрачном фоне, в двойном разрешении миниатюры.
 fn render_thumb(ctx: &egui::Context, doc: &Document, id: NodeId) -> TextureHandle {
-    let opts = SceneOptions { background: false, hidden_layers: true, layer_effects: false, focus: None };
+    let opts =
+        SceneOptions { background: false, hidden_layers: true, layer_effects: false, focus: None, references: true };
     let ops = build_layer(doc, id, opts);
     let scale = 2.0 * ctx.pixels_per_point();
     let size = fit_rect(Rect::from_min_size(Pos2::ZERO, THUMB), doc).size() * scale;

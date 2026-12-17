@@ -24,6 +24,9 @@ impl Default for Canvas {
 pub struct ExportLinks {
     pub ukey: Option<PathBuf>,
     pub png_dir: Option<PathBuf>,
+    /// Папка последнего экспорта картинок (рабочая область, объекты).
+    #[serde(default)]
+    pub image_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

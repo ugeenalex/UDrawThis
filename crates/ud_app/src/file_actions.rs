@@ -6,7 +6,7 @@ use crate::doc_state::DocState;
 use crate::i18n::{tf, tr};
 use eframe::egui;
 use std::path::{Path, PathBuf};
-use ud_export::{Exporter, PngLayersExporter, UkeyExporter};
+use ud_export::{Exporter, UkeyExporter};
 
 /// Действие, которое ждёт решения о несохранённых изменениях активной вкладки.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,25 +162,6 @@ impl UDrawApp {
                 self.info(format!("Экспорт в {}: {}", path.display(), report.summary()));
             }
             Err(err) => self.error(format!("Экспорт в .ukey не удался: {err}")),
-        }
-    }
-
-    pub(crate) fn export_png_layers(&mut self) {
-        self.finish_tool();
-        let mut dialog = rfd::FileDialog::new();
-        if let Some(dir) = &self.doc.doc.export.png_dir {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(dir) = dialog.pick_folder() else { return };
-        match PngLayersExporter.export(&self.doc.doc, &dir) {
-            Ok(report) => {
-                if self.doc.doc.export.png_dir.as_deref() != Some(dir.as_path()) {
-                    self.doc.doc.export.png_dir = Some(dir.clone());
-                    self.doc.mark_meta_dirty();
-                }
-                self.info(format!("PNG по слоям в {}: {}", dir.display(), report.summary()));
-            }
-            Err(err) => self.error(format!("Экспорт PNG не удался: {err}")),
         }
     }
 

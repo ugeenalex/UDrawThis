@@ -93,6 +93,8 @@ impl UDrawApp {
 
     /// Делает документ сессии активным.
     fn unpark(&mut self, session: DocSession) {
+        // Выделенное в окне экспорта — из прежнего документа.
+        self.export_dialog.close();
         self.doc = session.doc;
         self.canvas.view = session.view;
         self.canvas.fit_requested = session.fit;

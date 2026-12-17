@@ -1,12 +1,14 @@
-//! Экспорт документа по слоям: каждый слой верхнего уровня растеризуется
-//! в отдельный PNG (в папку — размером с холст, в `.ukey` — по границам
-//! рисунка). Форматы — адаптеры за [`Exporter`].
+//! Экспорт документа: в `.ukey` для UKeyAnimate (слой — часть со спрайтом
+//! по границам рисунка) и картинками PNG ([`image`]): вся рабочая область,
+//! слои по отдельности или выбранные объекты. Форматы — адаптеры за [`Exporter`].
 
+pub mod image;
 mod png_layers;
 mod raster;
 mod slug;
 pub mod ukey;
 
+pub use image::{ImageOptions, ImageTarget, RasterImage, export_images, render_artboard, render_nodes};
 pub use png_layers::PngLayersExporter;
 pub use raster::{CroppedSprite, LayerRaster, rasterize_layer};
 pub use ukey::UkeyExporter;
@@ -24,6 +26,10 @@ pub enum ExportError {
     Png(String),
     #[error("холст пустой или слишком большой: {0}×{1}")]
     Canvas(u32, u32),
+    #[error("картинка слишком большая: {0}×{1} (сторона не больше 16384)")]
+    TooLarge(u32, u32),
+    #[error("нечего экспортировать: рисунок пуст")]
+    Empty,
     #[error("ошибка JSON: {0}")]
     Json(#[from] serde_json::Error),
     #[error("файл .ukey версии {0} не поддерживается (известна версия {max})", max = ukey::FORMAT_VERSION)]

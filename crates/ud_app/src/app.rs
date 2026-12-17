@@ -57,6 +57,8 @@ pub struct UDrawApp {
     pub(crate) brushes_panel: BrushesPanel,
     pub(crate) color: ColorUi,
     pub(crate) about: AboutWindow,
+    /// Окно «Экспорт PNG»: рабочая область, слои, выделенное.
+    pub(crate) export_dialog: crate::export_dialog::ExportDialog,
     /// Скопированные объекты (Ctrl+C).
     pub(crate) clipboard: Option<crate::transfer::NodeClip>,
     /// Текст для системного буфера после копирования: без него egui не присылает
@@ -103,6 +105,7 @@ impl UDrawApp {
             brushes_panel: BrushesPanel::default(),
             color: ColorUi::default(),
             about: AboutWindow::default(),
+            export_dialog: crate::export_dialog::ExportDialog::default(),
             clipboard: None,
             clipboard_note: None,
             corner: None,
@@ -677,6 +680,7 @@ impl eframe::App for UDrawApp {
         crate::picker::window(self, &ctx);
         crate::effects_ui::window(self, &ctx);
         self.about.ui(&ctx);
+        crate::export_dialog::window(self, &ctx);
         self.show_pending_dialog(&ctx);
         self.seal_ui_edit(&ctx);
     }
