@@ -124,9 +124,8 @@ impl ExportDialog {
 /// Пункт меню, открывающий окно на цели.
 pub fn menu_item(app: &mut UDrawApp, ui: &mut egui::Ui, text: &str, kind: ExportKind, nodes: Vec<NodeId>) {
     let enabled = kind != ExportKind::Selection || !nodes.is_empty();
-    if ui.add_enabled(enabled, egui::Button::new(tr(text))).clicked() {
+    if uare_ui::menu::item_if(ui, enabled, tr(text), "").clicked() {
         app.export_dialog.open(kind, nodes);
-        ui.close();
     }
 }
 

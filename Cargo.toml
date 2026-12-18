@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.14.1"
+version = "0.14.2"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -44,6 +44,7 @@ winit = { version = "0.30", default-features = false }
 # Нажим пера: события XInput2 своего окна (чистый Rust, без libxcb).
 x11rb = { version = "0.13", default-features = false, features = ["xinput"] }
 raw-window-handle = "0.6"
+uare-ui = { git = "https://github.com/ugeenalex/uare-ui", rev = "8de4ba281f50360654d7cebb8b73d23867f9641e" }
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
 log = "0.4"

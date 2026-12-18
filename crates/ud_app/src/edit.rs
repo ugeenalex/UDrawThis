@@ -405,12 +405,9 @@ impl UDrawApp {
 }
 
 /// Пункт меню с сочетанием клавиш справа.
+/// Пункт меню в общем стиле `uare-ui`: название слева, сочетание справа; по клику меню закрывается.
 fn item(ui: &mut egui::Ui, enabled: bool, text: &str, shortcut: &str) -> bool {
-    let clicked = ui.add_enabled(enabled, egui::Button::new(tr(text)).shortcut_text(shortcut)).clicked();
-    if clicked {
-        ui.close();
-    }
-    clicked
+    uare_ui::menu::item_if(ui, enabled, tr(text), shortcut).clicked()
 }
 
 /// Отменить/Повторить с подписью последнего действия.
@@ -447,7 +444,7 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
     if item(ui, has, "Дублировать", "Ctrl+D") {
         app.duplicate();
     }
-    if item(ui, has, "Удалить", "Delete") {
+    if item(ui, has, "Удалить", "Del") {
         app.delete_selection();
     }
     ui.separator();
@@ -513,7 +510,7 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
         if item(ui, app.active_layer.is_some(), "Все в активном слое", "") {
             app.select_all_in_layer();
         }
-        if item(ui, has, "Снять выделение", "Ctrl+Shift+A") {
+        if item(ui, has, "Снять выделение", "Esc") {
             app.selection.clear();
         }
     });

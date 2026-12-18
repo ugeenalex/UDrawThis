@@ -12,6 +12,8 @@ use crate::toolbox::ToolKind;
 use crate::widgets;
 use eframe::egui::{self, RichText, Vec2};
 use std::f64::consts::FRAC_PI_2;
+use uare_ui::menu::{self, MENU_W, Mark};
+use uare_ui::shortcuts as sc;
 use ud_model::command::SetCanvas;
 use ud_model::kurbo::Affine;
 use ud_model::{Canvas, Command, NodeId, Rgba};
@@ -21,29 +23,30 @@ use ud_tools::transform::{about, fit_rect, selection_bounds, snapshot, transform
 /// Шаги масштаба интерфейса в меню «Настройки».
 const UI_SCALES: [f32; 7] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75];
 
-/// Пункт меню с сочетанием клавиш справа.
+/// Пункт меню в общем стиле `uare-ui`: название слева, сочетание справа.
 fn menu_item(ui: &mut egui::Ui, text: &str, shortcut: &str) -> bool {
-    ui.add(egui::Button::new(tr(text)).shortcut_text(shortcut)).clicked()
+    menu::item(ui, tr(text), shortcut).clicked()
 }
 
 pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button(tr("Файл"), |ui| {
-            if menu_item(ui, "Новый", "Ctrl+N") {
+            ui.set_min_width(MENU_W);
+            if menu_item(ui, "Новый", &sc::NEW.label()) {
                 app.new_tab();
             }
-            if menu_item(ui, "Открыть…", "Ctrl+O") {
+            if menu_item(ui, "Открыть…", &sc::OPEN.label()) {
                 app.open_dialog();
             }
             recent_menu(app, ui);
-            if menu_item(ui, "Закрыть вкладку", "Ctrl+W") {
+            if menu_item(ui, "Закрыть вкладку", &sc::CLOSE_TAB.label()) {
                 app.request_close_tab(app.tabs.active());
             }
             ui.separator();
-            if menu_item(ui, "Сохранить", "Ctrl+S") {
+            if menu_item(ui, "Сохранить", &sc::SAVE.label()) {
                 app.save();
             }
-            if menu_item(ui, "Сохранить как…", "Ctrl+Shift+S") {
+            if menu_item(ui, "Сохранить как…", &sc::SAVE_AS.label()) {
                 app.save_as();
             }
             ui.separator();
@@ -54,42 +57,51 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 || tr("Обновить в UKeyAnimate").to_owned(),
                 |p| tf("Обновить {}", &[&p.file_name().unwrap_or_default().to_string_lossy()]),
             );
-            if ui.add(egui::Button::new(update).shortcut_text("Ctrl+E")).clicked() {
+            if menu::item(ui, &update, &sc::EXPORT.label()).clicked() {
                 app.update_ukey_export();
             }
             ui.menu_button(tr("Экспорт PNG"), |ui| {
+                ui.set_min_width(MENU_W);
                 let selection = app.selection.clone();
                 export_dialog::menu_item(app, ui, "Рабочая область…", ExportKind::Artboard, selection.clone());
                 export_dialog::menu_item(app, ui, "Слои по отдельности…", ExportKind::Layers, selection.clone());
                 export_dialog::menu_item(app, ui, "Выделенное…", ExportKind::Selection, selection);
             });
             ui.separator();
-            if menu_item(ui, "Выход", "") {
+            if menu_item(ui, "Выход", &sc::QUIT.label()) {
                 app.request_quit(&ui.ctx().clone());
             }
         });
         ui.menu_button(tr("Правка"), |ui| {
+            ui.set_min_width(MENU_W);
             crate::edit::history_items(app, ui);
             ui.separator();
             crate::edit::selection_items(app, ui);
         });
         ui.menu_button(tr("Вид"), |ui| {
-            if menu_item(ui, "Приблизить", "Ctrl++") {
+            ui.set_min_width(MENU_W);
+            if menu::row(ui, true, Mark::Space, tr("Приблизить"), &sc::ZOOM_IN.label()).clicked() {
                 app.zoom_canvas(1.25);
             }
-            if menu_item(ui, "Отдалить", "Ctrl+−") {
+            if menu::row(ui, true, Mark::Space, tr("Отдалить"), &sc::ZOOM_OUT.label()).clicked() {
                 app.zoom_canvas(0.8);
             }
-            if menu_item(ui, "Масштаб 100 %", "Ctrl+1") {
+            if menu::row(ui, true, Mark::Space, "100 %", &sc::ZOOM_100.label()).clicked() {
                 app.zoom_canvas(1.0 / app.canvas.view.zoom);
             }
-            if menu_item(ui, "Вписать холст", "Ctrl+0") {
+            if menu::row(ui, true, Mark::Space, tr("Вписать холст"), &sc::ZOOM_FIT.label()).clicked() {
                 app.canvas.fit_requested = true;
             }
             ui.separator();
             view_toggles(app, ui);
         });
         ui.menu_button(tr("Настройки"), |ui| settings_menu(app, ui));
+        ui.menu_button(tr("Справка"), |ui| {
+            ui.set_min_width(MENU_W);
+            if menu_item(ui, "О программе…", "") {
+                app.about.show_window(ui.ctx());
+            }
+        });
     });
 }
 
@@ -99,11 +111,16 @@ fn recent_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut clear = false;
     ui.add_enabled_ui(!app.recent.is_empty(), |ui| {
         ui.menu_button(tr("Недавние файлы"), |ui| {
+            ui.set_min_width(MENU_W * 1.4);
             for path in app.recent.paths() {
                 let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-                let folder = path.parent().and_then(|p| p.file_name()).map(|f| f.to_string_lossy()).unwrap_or_default();
-                let button = egui::Button::new(name).shortcut_text(folder);
-                if ui.add(button).on_hover_text(path.display().to_string()).clicked() {
+                let dir = path.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                // длинную папку сокращаем с начала: важнее её конец
+                let dir = match dir.char_indices().rev().nth(39) {
+                    Some((i, _)) => format!("…{}", &dir[i..]),
+                    None => dir,
+                };
+                if menu::item(ui, &name, &dir).on_hover_text(path.display().to_string()).clicked() {
                     open = Some(path.clone());
                 }
             }
@@ -122,63 +139,68 @@ fn recent_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
 fn view_toggles(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let mut view = app.config.view;
-    ui.checkbox(&mut view.rulers, format!("{}   Ctrl+R", tr("Линейки")));
-    ui.checkbox(&mut view.guides, format!("{}   Ctrl+;", tr("Направляющие")));
-    ui.checkbox(&mut view.lock_guides, tr("Закрепить направляющие"));
-    ui.checkbox(&mut view.snap, format!("{}   Ctrl+Shift+;", tr("Привязка")))
+    menu::check(ui, &mut view.rulers, tr("Линейки"), &sc::RULERS.label());
+    menu::check(ui, &mut view.guides, tr("Направляющие"), &sc::GUIDES.label());
+    menu::check(ui, &mut view.lock_guides, tr("Закрепить направляющие"), "");
+    menu::check(ui, &mut view.snap, tr("Привязка"), &sc::SNAP.label())
         .on_hover_text(tr("К направляющим, краям и центру холста. Карандаш не привязывается"));
-    ui.add_enabled_ui(view.snap, |ui| {
-        ui.checkbox(&mut view.snap_objects, tr("Привязка к объектам"))
+    if view.snap {
+        menu::check(ui, &mut view.snap_objects, tr("Привязка к объектам"), "")
             .on_hover_text(tr("К краям, центрам и узлам других объектов. Ctrl при перетаскивании — без привязки"));
-    });
+    } else {
+        menu::row(ui, false, Mark::Check(view.snap_objects), tr("Привязка к объектам"), "");
+    }
     app.update_config(&ctx, |c| c.view = view);
+    ui.separator();
     let any = !app.doc.doc.guides.is_empty();
-    if ui.add_enabled(any, egui::Button::new(tr("Удалить все направляющие"))).clicked() {
+    if menu::row(ui, any, Mark::Space, tr("Удалить все направляющие"), "")
+        .on_hover_text(tr("Направляющая тянется из линейки, обратно в линейку — удалить"))
+        .clicked()
+    {
         app.doc.doc.guides = ud_model::Guides::default();
         app.doc.mark_meta_dirty();
-        ui.close();
     }
-    widgets::hint(ui, tr("Направляющая тянется из линейки, обратно в линейку — удалить"));
 }
 
 fn settings_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    ui.set_min_width(MENU_W);
     let ctx = ui.ctx().clone();
     let config = app.config;
     ui.menu_button(tr("Масштаб интерфейса"), |ui| {
+        ui.set_min_width(MENU_W * 0.7);
         for scale in UI_SCALES {
             let label = format!("{:.0} %", scale * 100.0);
-            if ui.add(egui::Button::selectable((config.ui_scale - scale).abs() < 0.01, label)).clicked() {
+            if menu::row(ui, true, Mark::Radio((config.ui_scale - scale).abs() < 0.01), &label, "").clicked() {
                 app.update_config(&ctx, |c| c.ui_scale = scale);
             }
         }
     });
     ui.menu_button(tr("Тема"), |ui| {
+        ui.set_min_width(MENU_W * 0.7);
         for (theme, name) in [(Theme::Dark, "Тёмная"), (Theme::Light, "Светлая")] {
-            if ui.add(egui::Button::selectable(config.theme == theme, tr(name))).clicked() {
+            if menu::row(ui, true, Mark::Radio(config.theme == theme), tr(name), "").clicked() {
                 app.update_config(&ctx, |c| c.theme = theme);
             }
         }
     });
-    ui.menu_button(tr("Язык"), |ui| {
+    // названия языков не переводятся: каждый ищет свой
+    ui.menu_button("Язык / Language", |ui| {
+        ui.set_min_width(MENU_W * 0.7);
         for lang in [Language::Ru, Language::En] {
-            if ui.add(egui::Button::selectable(config.language == lang, lang.native_name())).clicked() {
+            if menu::row(ui, true, Mark::Radio(config.language == lang), lang.native_name(), "").clicked() {
                 app.update_config(&ctx, |c| c.language = lang);
             }
         }
     });
+    ui.separator();
     let mut tablet_x11 = config.tablet_x11;
-    if ui
-        .checkbox(&mut tablet_x11, tr("Графический планшет (XWayland)"))
+    if menu::check(ui, &mut tablet_x11, tr("Графический планшет (XWayland)"), "")
         .on_hover_text(tr(
             "Под Wayland перо работает только через XWayland. Изменение вступит в силу после перезапуска",
         ))
         .changed()
     {
         app.update_config(&ctx, |c| c.tablet_x11 = tablet_x11);
-    }
-    ui.separator();
-    if menu_item(ui, "О программе…", "") {
-        app.about.show_window(&ctx);
     }
 }
 

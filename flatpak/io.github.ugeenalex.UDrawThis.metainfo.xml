@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.2" date="2026-12-19">
+      <description>
+        <p>Shared interface with UKeyAnimate (uare-ui): the same theme, menu items with shortcuts aligned on the right, check marks and radio buttons in menus, a Help menu with About, Ctrl+Q to quit, and Esc to deselect (instead of Ctrl+Shift+A).</p>
+      </description>
+    </release>
     <release version="0.14.1" date="2026-12-18">
       <description>
         <p>Direct selection on rectangles and polygons: several corners can now be selected with Shift+click or a marquee, and they move and nudge together, as on paths.</p>
