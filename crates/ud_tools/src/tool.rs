@@ -1,5 +1,5 @@
 use crate::InputEvent;
-use kurbo::{BezPath, Point, Rect};
+use kurbo::{BezPath, Point, Rect, Vec2};
 use std::sync::atomic::{AtomicU64, Ordering};
 use ud_model::{Command, Document, GroupKey, NodeId, Style};
 
@@ -26,6 +26,8 @@ pub struct ToolCtx<'a> {
     pub shape: ShapeParams,
     /// Вершина фигуры-примитива, выбранная «Редактором точек» для скругления.
     pub corner: Option<(NodeId, usize)>,
+    /// Привязка к направляющим, холсту и объектам (`None` — выключена).
+    pub snap: Option<&'a crate::Snapper>,
 }
 
 /// Параметры новых прямоугольников и многоугольников из панели свойств.
@@ -62,6 +64,12 @@ impl ToolCtx<'_> {
     #[must_use]
     pub fn screen_px(&self, px: f64) -> f64 {
         px / self.zoom.max(1e-6)
+    }
+
+    /// Привязка, если она включена и не отключена клавишей Ctrl на время жеста.
+    #[must_use]
+    pub fn snapper(&self, mods: crate::Modifiers) -> Option<&crate::Snapper> {
+        self.snap.filter(|_| !mods.ctrl)
     }
 }
 
@@ -181,6 +189,8 @@ pub struct Overlay {
     pub marquee: Option<Rect>,
     /// Ось градиента с опорными точками (инструмент «Градиент»).
     pub gradient: Option<crate::gradient::GradientOverlay>,
+    /// Линии и точки, к которым сейчас привязались.
+    pub snaps: Vec<crate::SnapLine>,
 }
 
 pub trait Tool {
@@ -207,5 +217,10 @@ pub trait Tool {
     /// нет у выбора и правки (попадание по настоящему положению) и у карандаша.
     fn snaps(&self) -> bool {
         false
+    }
+    /// Сдвиг стрелками на `delta`: инструмент двигает своё (выбранные узлы);
+    /// `None` — приложение двигает выделенные объекты.
+    fn nudge(&mut self, _delta: Vec2, _ctx: &ToolCtx<'_>) -> Option<ToolOutput> {
+        None
     }
 }

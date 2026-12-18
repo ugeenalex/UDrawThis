@@ -29,9 +29,10 @@ impl Stroke {
 }
 
 impl PencilTool {
-    /// Допуск фиттинга растёт со сглаживанием: 0.4…2.5 экранных пикселя.
+    /// Допуск фиттинга растёт со сглаживанием: 0.4…4 экранных пикселя
+    /// (больше допуск — меньше узлов и плавнее кривая).
     fn tolerance(ctx: &ToolCtx<'_>) -> f64 {
-        ctx.screen_px(0.4 + 2.1 * ctx.smoothing.clamp(0.0, 1.0))
+        ctx.screen_px(0.4 + 3.6 * ctx.smoothing.clamp(0.0, 1.0))
     }
 
     fn commit(&mut self, last: Point, ctx: &ToolCtx<'_>) -> ToolOutput {

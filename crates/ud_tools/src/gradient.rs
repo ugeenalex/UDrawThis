@@ -400,6 +400,7 @@ mod tests {
             merged: false,
             shape: ShapeParams::default(),
             corner: None,
+            snap: None,
         }
     }
 

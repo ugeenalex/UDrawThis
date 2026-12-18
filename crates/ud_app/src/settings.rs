@@ -18,6 +18,8 @@ pub struct ToolSettings {
     pub polygon: ShapeParams,
     /// Скругление углов новых прямоугольников.
     pub rect_corner: f64,
+    /// Относительно чего выравнивать выделение.
+    pub align_to: ud_tools::align::AlignTo,
 }
 
 impl Default for ToolSettings {
@@ -33,6 +35,7 @@ impl Default for ToolSettings {
             brush: None,
             polygon: ShapeParams::default(),
             rect_corner: 0.0,
+            align_to: ud_tools::align::AlignTo::default(),
         }
     }
 }

@@ -4,6 +4,7 @@
 //! возвращает команды и оверлей. Документ он не меняет, поэтому его можно
 //! тестировать, подавая последовательность событий.
 
+pub mod align;
 mod bspline;
 mod corners;
 mod fill;
@@ -18,6 +19,7 @@ mod pencil;
 mod quick_nodes;
 mod select;
 mod shape;
+pub mod snap;
 mod tool;
 pub mod transform;
 
@@ -33,6 +35,7 @@ pub use pencil::PencilTool;
 pub use quick_nodes::QuickNodes;
 pub use select::SelectTool;
 pub use shape::{ShapeKind, ShapeTool};
+pub use snap::{SnapLine, Snapper};
 pub use tool::{Overlay, OverlayHandle, ShapeParams, Tool, ToolCtx, ToolCursor, ToolOutput, next_group};
 pub use ud_geom::BoolOp;
 

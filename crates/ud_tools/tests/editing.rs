@@ -7,7 +7,7 @@ use ud_model::{
 };
 use ud_tools::{
     BSplineTool, FillTool, InputEvent, Modifiers, NodeTool, PencilTool, PointerEvent, QuickNodes, SelectTool,
-    ShapeParams, Tool, ToolCtx, ToolCursor, ToolKey,
+    ShapeParams, Snapper, Tool, ToolCtx, ToolCursor, ToolKey,
 };
 
 /// Документ, история и выделение — как их держит приложение.
@@ -22,6 +22,8 @@ struct Harness {
     duplicated: usize,
     /// Выделенный угол для скругления.
     corner: Option<(NodeId, usize)>,
+    /// Привязка, как её собирает приложение.
+    snap: Option<Snapper>,
 }
 
 impl Harness {
@@ -34,7 +36,16 @@ impl Harness {
             isolation: None,
             duplicated: 0,
             corner: None,
+            snap: None,
         }
+    }
+
+    /// Привязка к холсту и объектам вне выделения.
+    fn enable_snap(&mut self) {
+        let mut snapper = Snapper::new(1.0);
+        snapper.add_canvas(&self.doc.canvas);
+        snapper.add_objects(&self.doc, None, &self.selection);
+        self.snap = Some(snapper);
     }
 
     /// Группа из фигур, как делает Ctrl+G.
@@ -68,8 +79,12 @@ impl Harness {
             merged: false,
             shape: ShapeParams::default(),
             corner: self.corner,
+            snap: self.snap.as_ref(),
         };
-        let out = tool.on_event(&ev, &ctx);
+        let out = match ev {
+            NUDGE => tool.nudge(Vec2::new(1.0, 0.0), &ctx).unwrap_or_default(),
+            _ => tool.on_event(&ev, &ctx),
+        };
         if out.duplicate.is_some() {
             self.duplicated += 1;
         }
@@ -107,6 +122,9 @@ impl Harness {
 fn at(pos: Point, mods: Modifiers) -> PointerEvent {
     PointerEvent { pos, pressure: 1.0, time: 0.0, mods }
 }
+
+/// Условное событие «стрелка вправо» для `Harness::send`.
+const NUDGE: InputEvent = InputEvent::Key(ToolKey::Join);
 
 const NONE: Modifiers = Modifiers { shift: false, alt: false, ctrl: false };
 
@@ -168,6 +186,7 @@ fn group_is_selected_and_moved_as_one() {
         merged: false,
         shape: ShapeParams::default(),
         corner: None,
+        snap: None,
     };
     let overlay = tool.overlay(&ctx);
     assert_eq!(overlay.outlines.len(), 2);
@@ -475,7 +494,56 @@ fn small_shapes_have_no_corner_widgets() {
         merged: false,
         shape: ShapeParams::default(),
         corner: None,
+        snap: None,
     };
     let overlay = SelectTool::default().overlay(&ctx);
     assert!(!overlay.handles.iter().any(|h| matches!(h, ud_tools::OverlayHandle::Corner { .. })));
+}
+
+#[test]
+fn node_marquee_selects_nodes_that_move_together() {
+    let mut h = Harness::new();
+    let path = BezierPath {
+        nodes: [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]
+            .into_iter()
+            .map(|(x, y)| BezierNode::corner(Point::new(x, y)))
+            .collect(),
+        closed: false,
+    };
+    let a = h.add(Geometry::Bezier(path), Style::default());
+    h.selection = vec![a];
+    let mut tool = NodeTool::default();
+    // Рамка по пустому месту вокруг двух правых узлов.
+    h.drag(&mut tool, Point::new(90.0, -10.0), Point::new(110.0, 110.0), NONE);
+    assert_eq!(h.selection, vec![a]);
+    // Протяжка одного из выбранных узлов двигает оба.
+    h.drag(&mut tool, Point::new(100.0, 0.0), Point::new(110.0, 0.0), NONE);
+    let Geometry::Bezier(path) = h.geometry(a) else { panic!("ожидался контур") };
+    let xs: Vec<f64> = path.nodes.iter().map(|n| n.pos.x).collect();
+    assert_eq!(xs, vec![0.0, 110.0, 110.0, 0.0]);
+    // Стрелка сдвигает выбранные узлы на пиксель.
+    h.send(&mut tool, NUDGE);
+    let Geometry::Bezier(path) = h.geometry(a) else { panic!("ожидался контур") };
+    assert_eq!(path.nodes[2].pos, Point::new(111.0, 100.0));
+    assert_eq!(path.nodes[0].pos, Point::ZERO);
+}
+
+#[test]
+fn moving_selection_snaps_to_other_object_edge() {
+    let mut h = Harness::new();
+    let a = h.add(rect(200.0, 200.0), filled());
+    let _b = h.add(rect(250.0, 300.0), filled());
+    h.selection = vec![a];
+    h.enable_snap();
+    let mut tool = SelectTool::default();
+    // Правый край a (220) уезжает к 247 — в 3 px от левого края b (250).
+    h.drag(&mut tool, Point::new(210.0, 210.0), Point::new(237.0, 213.0), NONE);
+    let bounds = h.geometry(a).to_bezpath().bounding_box();
+    assert!((bounds.x1 - 250.0).abs() < 1e-9, "{bounds:?}");
+    assert!((bounds.y0 - 203.0).abs() < 1e-9, "{bounds:?}");
+    // С Ctrl привязки нет.
+    let ctrl = Modifiers { ctrl: true, ..NONE };
+    h.drag(&mut tool, Point::new(240.0, 213.0), Point::new(243.0, 213.0), ctrl);
+    let bounds = h.geometry(a).to_bezpath().bounding_box();
+    assert!((bounds.x1 - 253.0).abs() < 1e-9, "{bounds:?}");
 }
