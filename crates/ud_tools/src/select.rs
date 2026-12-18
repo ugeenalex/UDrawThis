@@ -2,9 +2,10 @@ use crate::corners::{self, CornerGrab, Corners};
 use crate::hit::{object_bounds, shape_at, shapes_in_rect};
 use crate::transform::{HandleDir, ShapeSnapshot, about, selection_bounds, snapshot, transform_snapshot};
 use crate::{
-    InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolCursor, ToolKey, ToolOutput, next_group,
+    InputEvent, Overlay, OverlayHandle, PointerEvent, SnapLine, Tool, ToolCtx, ToolCursor, ToolKey, ToolOutput,
+    next_group,
 };
-use kurbo::{Affine, Point, Rect};
+use kurbo::{Affine, Point, Rect, Vec2};
 use ud_model::command::{RemoveNode, TranslateNodes};
 use ud_model::{Command, GroupKey, NodeId};
 
@@ -28,9 +29,10 @@ enum Grip {
 
 #[derive(Debug)]
 enum Gesture {
-    /// Перетаскивание выделения; `last` — позиция предыдущего шага.
+    /// Перетаскивание выделения от точки `start`; `applied` — сдвиг, уже отданный командами,
+    /// `bounds` — рамка выделения при нажатии (для привязки краёв и центра).
     /// `duplicate` — с Alt: на первом движении выделение дублируется и тянутся копии.
-    Move { last: Point, group: GroupKey, duplicate: bool },
+    Move { start: Point, applied: Vec2, bounds: Option<Rect>, group: GroupKey, duplicate: bool },
     /// Рамка; `additive` — добавить к текущему выделению (Shift).
     Marquee { start: Point, end: Point, additive: bool },
     /// Масштаб за ручку; геометрия считается от исходной, чтобы не копить ошибку.
@@ -50,6 +52,8 @@ pub struct SelectTool {
     gesture: Option<Gesture>,
     /// Что под указателем без нажатия: для курсора.
     hover: Option<ToolCursor>,
+    /// Линии привязки текущего жеста.
+    snaps: Vec<SnapLine>,
 }
 
 impl SelectTool {
@@ -107,25 +111,50 @@ impl SelectTool {
         } else if !selection.contains(&hit) {
             selection = vec![hit];
         }
-        self.gesture = Some(Gesture::Move { last: p.pos, group: next_group(), duplicate: p.mods.alt });
+        let bounds = selection_bounds(ctx.doc, &selection);
+        self.gesture = Some(Gesture::Move {
+            start: p.pos,
+            applied: Vec2::ZERO,
+            bounds,
+            group: next_group(),
+            duplicate: p.mods.alt,
+        });
         ToolOutput::select(selection)
     }
 
     fn on_drag(&mut self, p: &PointerEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
         match &mut self.gesture {
-            Some(Gesture::Move { last, group, duplicate }) => {
+            Some(Gesture::Move { start, applied, bounds, group, duplicate }) => {
                 // Выделение берётся на каждом шаге: после Alt-дублирования в нём уже копии.
                 let ids: Vec<NodeId> = ctx.selection.iter().copied().filter(|&id| ctx.doc.is_editable(id)).collect();
-                let delta = p.pos - *last;
+                let mut total = p.pos - *start;
+                if p.mods.shift {
+                    // Shift — только по горизонтали или вертикали.
+                    total =
+                        if total.x.abs() >= total.y.abs() { Vec2::new(total.x, 0.0) } else { Vec2::new(0.0, total.y) };
+                }
+                self.snaps.clear();
+                if let (Some(snapper), Some(b)) = (ctx.snapper(p.mods), *bounds) {
+                    let (offset, lines) = snapper.snap_rect(b + total);
+                    // При Shift привязка не уводит с выбранной оси.
+                    let offset = if p.mods.shift {
+                        if total.y == 0.0 { Vec2::new(offset.x, 0.0) } else { Vec2::new(0.0, offset.y) }
+                    } else {
+                        offset
+                    };
+                    total += offset;
+                    self.snaps = lines;
+                }
+                let delta = total - *applied;
                 if ids.is_empty() || delta.hypot2() == 0.0 {
                     return ToolOutput::default();
                 }
                 if *duplicate {
-                    // Сдвиг этого шага не теряется: `last` остаётся прежним до следующего движения.
+                    // Сдвиг этого шага не теряется: `applied` остаётся прежним до следующего движения.
                     *duplicate = false;
                     return ToolOutput { duplicate: Some(*group), ..ToolOutput::default() };
                 }
-                *last = p.pos;
+                *applied = total;
                 ToolOutput::command(TranslateNodes::new(ids, delta)).grouped(*group)
             }
             Some(Gesture::Marquee { end, .. }) => {
@@ -133,7 +162,15 @@ impl SelectTool {
                 ToolOutput::default()
             }
             Some(Gesture::Scale { handle, bounds, original, group }) => {
-                let a = scale_affine(*handle, *bounds, p.pos, p.mods.shift, p.mods.alt);
+                let pos = match ctx.snapper(p.mods) {
+                    Some(snapper) => {
+                        let (pos, lines) = snapper.snap_point(p.pos);
+                        self.snaps = lines;
+                        pos
+                    }
+                    None => p.pos,
+                };
+                let a = scale_affine(*handle, *bounds, pos, p.mods.shift, p.mods.alt);
                 transform_snapshot("масштаб", original, a)
                     .map_or_else(ToolOutput::default, |cmd| ToolOutput::command(cmd).grouped(*group))
             }
@@ -154,6 +191,7 @@ impl SelectTool {
     }
 
     fn on_up(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput {
+        self.snaps.clear();
         let Some(Gesture::Marquee { start, end, additive }) = self.gesture.take() else { return ToolOutput::default() };
         let mut found: Vec<NodeId> = Vec::new();
         for id in shapes_in_rect(ctx.doc, ctx.isolation, Rect::from_points(start, end)) {
@@ -235,7 +273,7 @@ impl Tool for SelectTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести (Alt — копию) или выбрать рамкой. Двойной клик — войти в группу. Ручки рамки — размер (Shift — пропорционально, Alt — от центра), за углом — поворот (Shift — шаг 15°). Кружки в углах — скругление всех углов (один угол — в «Редакторе точек»). Delete — удалить."
+        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести (Alt — копию, Shift — по оси, Ctrl — без привязки) или выбрать рамкой. Стрелки — сдвиг на 1 px (Shift — на 10). Двойной клик — войти в группу. Ручки рамки — размер (Shift — пропорционально, Alt — от центра), за углом — поворот (Shift — шаг 15°). Кружки в углах — скругление всех углов (один угол — в «Редакторе точек»). Delete — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
@@ -277,6 +315,9 @@ impl Tool for SelectTool {
         if let Some(Gesture::Marquee { start, end, .. }) = self.gesture {
             overlay.marquee = Some(Rect::from_points(start, end));
         }
+        if self.gesture.is_some() {
+            overlay.snaps.clone_from(&self.snaps);
+        }
         overlay
     }
 
@@ -287,6 +328,7 @@ impl Tool for SelectTool {
 
     fn cancel(&mut self) {
         self.gesture = None;
+        self.snaps.clear();
     }
 
     fn is_active(&self) -> bool {

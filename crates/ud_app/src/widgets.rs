@@ -70,6 +70,23 @@ pub fn paint_icon_button(
     egui::Image::new(source).tint(tint).paint_at(ui, icon);
 }
 
+/// Кнопка-иконка в рамке для ряда действий (выравнивание): 36×26, фон `button`.
+pub fn framed_icon_button(
+    ui: &mut egui::Ui,
+    source: ImageSource<'static>,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let p = theme::palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(36.0, 26.0), Sense::click());
+    let fill = if enabled && response.hovered() { p.button_hover } else { p.button };
+    ui.painter().rect(rect, CornerRadius::same(4), fill, Stroke::new(1.0, p.button_stroke), egui::StrokeKind::Inside);
+    let tint = if enabled { p.text } else { p.text_weak.gamma_multiply(0.5) };
+    egui::Image::new(source).tint(tint).paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(ICON_SIZE)));
+    let response = response.on_hover_text(tooltip);
+    if enabled { response } else { response.on_hover_cursor(egui::CursorIcon::NotAllowed) }
+}
+
 /// Кнопка-иконка панели инструментов в рамке; выбранная — фон `selection`.
 pub fn tool_button(ui: &mut egui::Ui, source: ImageSource<'static>, selected: bool, tooltip: &str) -> egui::Response {
     let p = theme::palette(ui.ctx());

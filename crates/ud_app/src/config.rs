@@ -20,6 +20,8 @@ pub struct AppConfig {
     /// Под Wayland открывать окно через XWayland, чтобы работало перо планшета
     /// (меняется после перезапуска).
     pub tablet_x11: bool,
+    /// Сглаживание карандаша 0..=1: помнится между запусками.
+    pub pencil_smoothing: f64,
 }
 
 impl Default for AppConfig {
@@ -30,6 +32,7 @@ impl Default for AppConfig {
             language: Language::from_system(),
             view: crate::guides::ViewSettings::default(),
             tablet_x11: true,
+            pencil_smoothing: 0.5,
         }
     }
 }

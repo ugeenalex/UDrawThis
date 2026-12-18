@@ -4,7 +4,8 @@ use crate::path_edit::{self, PathEditError};
 use crate::quick_nodes::{self, QuickAction, QuickHit};
 use crate::select::HIT_TOLERANCE_PX;
 use crate::{
-    InputEvent, Overlay, OverlayHandle, PointerEvent, Tool, ToolCtx, ToolCursor, ToolKey, ToolOutput, next_group,
+    InputEvent, Overlay, OverlayHandle, PointerEvent, SnapLine, Tool, ToolCtx, ToolCursor, ToolKey, ToolOutput,
+    next_group,
 };
 use kurbo::{BezPath, Point, Vec2};
 use ud_model::command::SetGeometry;
@@ -46,6 +47,21 @@ pub struct NodeTool {
     hover: Option<QuickAction>,
     /// Протяжка точки скругления выбранной вершины живого примитива.
     corner_drag: Option<(CornerGrab, GroupKey)>,
+    /// Рамка выбора узлов.
+    marquee: Option<Marquee>,
+    /// Линии привязки перетаскиваемого узла.
+    snaps: Vec<SnapLine>,
+}
+
+/// Рамка выбора узлов протяжкой.
+#[derive(Clone, Copy, Debug)]
+struct Marquee {
+    start: Point,
+    end: Point,
+    /// Shift: добавить к выбранным узлам.
+    additive: bool,
+    /// Нажали мимо фигур: щелчок без протяжки снимает выделение.
+    on_empty: bool,
 }
 
 impl NodeTool {
@@ -164,8 +180,9 @@ impl NodeTool {
         }
         if let (Some((id, geometry)), Some(grab)) = (target, grab) {
             if let Grab::Node(i) = grab {
-                // Shift добавляет узел к выбранным (для соединения двух узлов).
-                if !p.mods.shift {
+                // Shift добавляет узел к выбранным (для соединения двух узлов);
+                // выбранный узел тянется вместе с остальными выбранными.
+                if !p.mods.shift && !self.selected.contains(&i) {
                     self.selected.clear();
                 }
                 self.selected.retain(|&k| k != i);
@@ -182,21 +199,84 @@ impl NodeTool {
             });
             return ToolOutput::default();
         }
-        self.selected.clear();
-        let mut out = match shape_at(ctx.doc, ctx.isolation, p.pos, ctx.screen_px(HIT_TOLERANCE_PX)) {
+        let hit = shape_at(ctx.doc, ctx.isolation, p.pos, ctx.screen_px(HIT_TOLERANCE_PX));
+        let current = self.target_id(ctx);
+        match hit {
+            // Мимо фигур или по самой правленой фигуре — рамка выбора узлов.
+            None => {}
+            Some(hit) if Some(hit) == current => {}
             Some(hit) => {
+                self.selected.clear();
                 self.target = Some(hit);
-                ToolOutput::select(vec![hit])
+                let mut out = ToolOutput::select(vec![hit]);
+                if ctx.corner.is_some() {
+                    out.corner = Some(None);
+                }
+                return out;
             }
-            None => {
+        }
+        if !p.mods.shift {
+            self.selected.clear();
+        }
+        self.marquee = Some(Marquee { start: p.pos, end: p.pos, additive: p.mods.shift, on_empty: hit.is_none() });
+        ToolOutput::default()
+    }
+
+    /// Отпускание рамки: узлы внутри неё выбраны; щелчок мимо фигур снимает выделение.
+    fn finish_marquee(&mut self, m: Marquee, ctx: &ToolCtx<'_>) -> ToolOutput {
+        let rect = kurbo::Rect::from_points(m.start, m.end);
+        let tiny = m.start.distance(m.end) < ctx.screen_px(DRAG_THRESHOLD_PX);
+        if tiny {
+            if m.additive {
+                return ToolOutput::default();
+            }
+            // Щелчок по самой фигуре мимо узлов снимает выбор узлов и угла, мимо фигур — и выделение.
+            let mut out = ToolOutput::default();
+            if m.on_empty {
                 self.target = None;
-                ToolOutput::select(Vec::new())
+                out.select = Some(Vec::new());
+            }
+            self.selected.clear();
+            if ctx.corner.is_some() {
+                out.corner = Some(None);
+            }
+            return out;
+        }
+        let mut out = ToolOutput::default();
+        // Без правленой фигуры рамка берёт верхнюю фигуру, задетую ею.
+        let id = match self.target_id(ctx) {
+            Some(id) => id,
+            None => {
+                let Some(&id) = crate::hit::shapes_in_rect(ctx.doc, ctx.isolation, rect).last() else { return out };
+                self.target = Some(id);
+                out.select = Some(vec![id]);
+                id
             }
         };
-        if ctx.corner.is_some() {
-            out.corner = Some(None);
+        if corners::live_primitive(ctx, id).is_some() {
+            return out;
+        }
+        let Some((geometry, _)) = ctx.doc.shape(id) else { return out };
+        let points: Vec<Point> = match geometry.to_editable() {
+            Geometry::Bezier(path) => path.nodes.iter().map(|n| n.pos).collect(),
+            Geometry::BSpline(spline) => spline.ctrl,
+            _ => Vec::new(),
+        };
+        for (i, p) in points.into_iter().enumerate() {
+            if rect.contains(p) && !self.selected.contains(&i) {
+                self.selected.push(i);
+            }
         }
         out
+    }
+
+    /// Узлы для сдвига: все выбранные, если среди них захваченный.
+    fn moving_nodes(&self, grab: Grab) -> Vec<usize> {
+        match grab {
+            Grab::Node(i) if self.selected.contains(&i) => self.selected.clone(),
+            Grab::Node(i) => vec![i],
+            Grab::HandleIn(_) | Grab::HandleOut(_) => Vec::new(),
+        }
     }
 
     /// Точка добавлена или удалена щелчком с Alt; правленая фигура становится редактируемой.
@@ -228,17 +308,33 @@ impl NodeTool {
                 .drag(p.pos, ctx)
                 .map_or_else(ToolOutput::default, |cmd| ToolOutput::command(cmd).grouped(*group));
         }
+        if let Some(m) = &mut self.marquee {
+            m.end = p.pos;
+            return ToolOutput::default();
+        }
+        let nodes = self.drag.as_ref().map(|d| self.moving_nodes(d.grab)).unwrap_or_default();
         let (Some(drag), Some(id)) = (&mut self.drag, self.target) else { return ToolOutput::default() };
-        let delta = p.pos - drag.start;
+        let mut delta = p.pos - drag.start;
         if !drag.moved && delta.hypot() < ctx.screen_px(DRAG_THRESHOLD_PX) {
             return ToolOutput::default();
         }
         drag.moved = true;
-        let geometry = moved(drag.origin.clone(), drag.grab, delta, p.mods.alt);
+        // Захваченная точка притягивается к узлам и краям других объектов, к направляющим.
+        self.snaps.clear();
+        if let (Some(snapper), Some(from)) = (ctx.snapper(p.mods), grab_point(&drag.origin, drag.grab)) {
+            let (to, lines) = snapper.snap_point(from + delta);
+            delta = to - from;
+            self.snaps = lines;
+        }
+        let geometry = moved(drag.origin.clone(), drag.grab, &nodes, delta, p.mods.alt);
         ToolOutput::command(SetGeometry::new(id, geometry)).grouped(drag.group)
     }
 
-    fn on_up(&mut self) -> ToolOutput {
+    fn on_up(&mut self, ctx: &ToolCtx<'_>) -> ToolOutput {
+        self.snaps.clear();
+        if let Some(m) = self.marquee.take() {
+            return self.finish_marquee(m, ctx);
+        }
         if self.corner_drag.take().is_some() {
             return ToolOutput::default();
         }
@@ -303,24 +399,53 @@ impl NodeTool {
     }
 }
 
-/// Новая геометрия после сдвига захваченного элемента на `delta`.
-fn moved(geometry: Geometry, grab: Grab, delta: Vec2, alt: bool) -> Geometry {
+/// Положение захваченного узла или ручки.
+fn grab_point(geometry: &Geometry, grab: Grab) -> Option<Point> {
+    match (geometry, grab) {
+        (Geometry::Bezier(path), Grab::Node(i)) => path.nodes.get(i).map(|n| n.pos),
+        (Geometry::Bezier(path), Grab::HandleOut(i)) => path.nodes.get(i).map(BezierNode::out_point),
+        (Geometry::Bezier(path), Grab::HandleIn(i)) => path.nodes.get(i).map(BezierNode::in_point),
+        (Geometry::BSpline(spline), Grab::Node(i)) => spline.ctrl.get(i).copied(),
+        _ => None,
+    }
+}
+
+/// Сдвигает узлы `nodes` на `delta` (ручки едут вместе с узлами).
+fn move_nodes(geometry: Geometry, nodes: &[usize], delta: Vec2) -> Geometry {
     match geometry {
         Geometry::Bezier(mut path) => {
-            match grab {
-                Grab::Node(i) => path.nodes[i].pos += delta,
-                Grab::HandleOut(i) => move_handle(&mut path.nodes[i], true, delta, alt),
-                Grab::HandleIn(i) => move_handle(&mut path.nodes[i], false, delta, alt),
+            for &i in nodes {
+                if let Some(n) = path.nodes.get_mut(i) {
+                    n.pos += delta;
+                }
             }
             Geometry::Bezier(path)
         }
         Geometry::BSpline(mut spline) => {
-            if let Grab::Node(i) = grab {
-                spline.ctrl[i] += delta;
+            for &i in nodes {
+                if let Some(p) = spline.ctrl.get_mut(i) {
+                    *p += delta;
+                }
             }
             Geometry::BSpline(spline)
         }
         other => other,
+    }
+}
+
+/// Новая геометрия после сдвига захваченного элемента на `delta`: узел тянет
+/// за собой все `nodes`, ручка двигается одна.
+fn moved(geometry: Geometry, grab: Grab, nodes: &[usize], delta: Vec2, alt: bool) -> Geometry {
+    match (geometry, grab) {
+        (Geometry::Bezier(mut path), Grab::HandleOut(i)) => {
+            move_handle(&mut path.nodes[i], true, delta, alt);
+            Geometry::Bezier(path)
+        }
+        (Geometry::Bezier(mut path), Grab::HandleIn(i)) => {
+            move_handle(&mut path.nodes[i], false, delta, alt);
+            Geometry::Bezier(path)
+        }
+        (geometry, _) => move_nodes(geometry, nodes, delta),
     }
 }
 
@@ -371,7 +496,7 @@ impl Tool for NodeTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Тяните узлы и ручки (Alt — излом). Alt+клик по контуру — новый узел, Alt+клик по узлу — удалить его, Ctrl+клик — угол/гладкий, Shift+клик — ещё узел, Delete — удалить выбранные, C — разрезать в узле, Ctrl+J — соединить два узла. У прямоугольника и многоугольника щелчок по вершине показывает кружок скругления этого угла."
+        "Тяните узлы и ручки (Alt — излом, Ctrl — без привязки). Рамкой по пустому месту — выбрать несколько узлов, они тянутся вместе; стрелки — сдвиг на 1 px (Shift — на 10). Alt+клик по контуру — новый узел, Alt+клик по узлу — удалить его, Ctrl+клик — угол/гладкий, Shift+клик — ещё узел, Delete — удалить выбранные, C — разрезать в узле, Ctrl+J — соединить два узла. У прямоугольника и многоугольника щелчок по вершине показывает кружок скругления этого угла."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
@@ -384,7 +509,7 @@ impl Tool for NodeTool {
             }
             InputEvent::Up(p) => {
                 self.update_hover(p, ctx);
-                self.on_up()
+                self.on_up(ctx)
             }
             InputEvent::Key(ToolKey::Delete | ToolKey::Backspace) => self.delete_selected(ctx),
             InputEvent::Key(ToolKey::Split) => self.split_selected(ctx),
@@ -415,8 +540,10 @@ impl Tool for NodeTool {
             }
             return overlay;
         }
-        let Some((_, geometry)) = self.target(ctx) else { return Overlay::default() };
-        let mut overlay = Overlay { outlines: vec![geometry.to_bezpath()], ..Overlay::default() };
+        let marquee = self.marquee.map(|m| kurbo::Rect::from_points(m.start, m.end));
+        let snaps = if self.drag.is_some() { self.snaps.clone() } else { Vec::new() };
+        let Some((_, geometry)) = self.target(ctx) else { return Overlay { marquee, ..Overlay::default() } };
+        let mut overlay = Overlay { outlines: vec![geometry.to_bezpath()], marquee, snaps, ..Overlay::default() };
         match &geometry {
             Geometry::Bezier(path) => {
                 for i in self.visible_handle_nodes(path) {
@@ -459,19 +586,31 @@ impl Tool for NodeTool {
     fn finish(&mut self, _ctx: &ToolCtx<'_>) -> ToolOutput {
         self.drag = None;
         self.corner_drag = None;
+        self.marquee = None;
+        self.snaps.clear();
         ToolOutput::default()
     }
 
     fn cancel(&mut self) {
         self.drag = None;
         self.corner_drag = None;
+        self.marquee = None;
+        self.snaps.clear();
         self.hover = None;
         self.selected.clear();
         self.target = None;
     }
 
     fn is_active(&self) -> bool {
-        self.drag.is_some() || self.corner_drag.is_some()
+        self.drag.is_some() || self.corner_drag.is_some() || self.marquee.is_some()
+    }
+
+    fn nudge(&mut self, delta: Vec2, ctx: &ToolCtx<'_>) -> Option<ToolOutput> {
+        if self.selected.is_empty() || self.live(ctx).is_some() {
+            return None;
+        }
+        let (id, geometry) = self.target(ctx)?;
+        Some(ToolOutput::command(SetGeometry::new(id, move_nodes(geometry, &self.selected, delta))))
     }
 
     fn wants_keys(&self) -> bool {

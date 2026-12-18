@@ -1,31 +1,53 @@
 use kurbo::Point;
 
+/// Длина «поводка» при максимальном сглаживании, экранные пиксели.
+const MAX_STRING_PX: f64 = 18.0;
+
 /// Потоковое сглаживание ввода для Free Hand Pencil.
 ///
-/// Экспоненциальное скользящее среднее с отбрасыванием слишком близких точек.
-/// `strength = 0` — без сглаживания, `1` — максимальное.
+/// Два шага: «поводок» (lazy brush) — линия идёт за пером на нитке и не
+/// повторяет дрожь короче нитки, — и экспоненциальное скользящее среднее.
+/// Слишком близкие точки отбрасываются. `strength = 0` — без сглаживания,
+/// `1` — максимальное.
 #[derive(Clone, Debug)]
 pub struct StrokeSmoother {
     alpha: f64,
+    /// Длина поводка в единицах документа.
+    string: f64,
+    /// Конец поводка: точка, которую тянет перо.
+    lead: Option<Point>,
     min_distance: f64,
     state: Option<Point>,
     points: Vec<Point>,
 }
 
 impl StrokeSmoother {
-    /// `min_distance` — в единицах документа (обычно 1 экранный пиксель / zoom).
+    /// `px` — один экранный пиксель в единицах документа (1 / zoom): ближе него
+    /// точки отбрасываются, от него считается длина поводка.
     #[must_use]
-    pub fn new(strength: f64, min_distance: f64) -> Self {
-        // При strength=1 новая точка входит с весом 0.08: сильное сглаживание,
-        // но штрих ещё успевает за пером.
-        let alpha = 1.0 - strength.clamp(0.0, 1.0) * 0.92;
-        Self { alpha, min_distance: min_distance.max(0.0), state: None, points: Vec::new() }
+    pub fn new(strength: f64, px: f64) -> Self {
+        let strength = strength.clamp(0.0, 1.0);
+        let px = px.max(0.0);
+        // При strength=1 новая точка входит с весом 0.15: сглаживание сильное,
+        // а поводок уже убрал дрожь, так что штрих успевает за пером.
+        let alpha = 1.0 - strength * 0.85;
+        let string = strength * strength * MAX_STRING_PX * px;
+        Self { alpha, string, lead: None, min_distance: px, state: None, points: Vec::new() }
     }
 
     pub fn push(&mut self, raw: Point) {
-        let smoothed = match self.state {
+        // Поводок: конец двигается, только когда перо отходит дальше длины нитки.
+        let lead = match self.lead {
             None => raw,
-            Some(prev) => prev.lerp(raw, self.alpha),
+            Some(lead) => {
+                let d = raw.distance(lead);
+                if d > self.string { raw.lerp(lead, self.string / d) } else { lead }
+            }
+        };
+        self.lead = Some(lead);
+        let smoothed = match self.state {
+            None => lead,
+            Some(prev) => prev.lerp(lead, self.alpha),
         };
         self.state = Some(smoothed);
         self.append(smoothed);
@@ -77,6 +99,18 @@ mod tests {
         let input = [Point::new(0.0, 0.0), Point::new(5.0, 1.0), Point::new(9.0, -3.0)];
         input.iter().for_each(|&p| s.push(p));
         assert_eq!(s.points(), &input);
+    }
+
+    #[test]
+    fn strong_smoothing_removes_jitter() {
+        let mut s = StrokeSmoother::new(1.0, 1.0);
+        // Дрожь ±3 px поперёк прямой — короче поводка в 18 px.
+        for i in 0..200 {
+            let y = if i % 2 == 0 { 3.0 } else { -3.0 };
+            s.push(Point::new(f64::from(i), y));
+        }
+        let max_y = s.points().iter().skip(30).map(|p| p.y.abs()).fold(0.0, f64::max);
+        assert!(max_y < 1.0, "дрожь осталась: {max_y}");
     }
 
     #[test]

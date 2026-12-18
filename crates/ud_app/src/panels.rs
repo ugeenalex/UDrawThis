@@ -15,6 +15,7 @@ use std::f64::consts::FRAC_PI_2;
 use ud_model::command::SetCanvas;
 use ud_model::kurbo::Affine;
 use ud_model::{Canvas, Command, NodeId, Rgba};
+use ud_tools::align::{Align, AlignTo};
 use ud_tools::transform::{about, fit_rect, selection_bounds, snapshot, transform_snapshot};
 
 /// Шаги масштаба интерфейса в меню «Настройки».
@@ -126,6 +127,10 @@ fn view_toggles(app: &mut UDrawApp, ui: &mut egui::Ui) {
     ui.checkbox(&mut view.lock_guides, tr("Закрепить направляющие"));
     ui.checkbox(&mut view.snap, format!("{}   Ctrl+Shift+;", tr("Привязка")))
         .on_hover_text(tr("К направляющим, краям и центру холста. Карандаш не привязывается"));
+    ui.add_enabled_ui(view.snap, |ui| {
+        ui.checkbox(&mut view.snap_objects, tr("Привязка к объектам"))
+            .on_hover_text(tr("К краям, центрам и узлам других объектов. Ctrl при перетаскивании — без привязки"));
+    });
     app.update_config(&ctx, |c| c.view = view);
     let any = !app.doc.doc.guides.is_empty();
     if ui.add_enabled(any, egui::Button::new(tr("Удалить все направляющие"))).clicked() {
@@ -216,13 +221,22 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                     |ui| {
                         widgets::prop_row(ui, tr("Сглаживание"), |ui| {
                             let mut percent = app.settings.smoothing * 100.0;
-                            if ui
+                            let slider = ui
                                 .add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix(" %").fixed_decimals(0))
-                                .changed()
-                            {
+                                .on_hover_text(tr(
+                                    "Линия идёт за пером на «поводке» и не повторяет дрожь руки. Больше — плавнее и меньше узлов",
+                                ));
+                            if slider.changed() {
                                 app.settings.smoothing = percent / 100.0;
                             }
+                            // В файл настроек — по отпусканию, а не каждый кадр протяжки.
+                            if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+                                let smoothing = app.settings.smoothing;
+                                let ctx = ui.ctx().clone();
+                                app.update_config(&ctx, |c| c.pencil_smoothing = smoothing);
+                            }
                         });
+                        widgets::hint(ui, tr("Действует на новые штрихи"));
                         ui.checkbox(&mut app.settings.pressure, tr("Нажим пера"))
                             .on_hover_text(tr("Сила нажима пера планшета меняет толщину штриха"));
                     },
@@ -235,6 +249,9 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
             };
             if selection_bounds(&app.doc.doc, &app.selection).is_some() {
                 widgets::section(ui, "transform", tr("Трансформация"), |_| {}, |ui| transform(app, ui));
+            }
+            if selection_bounds(&app.doc.doc, &app.selection).is_some() {
+                widgets::section(ui, "align", tr("Выравнивание"), |_| {}, |ui| align(app, ui));
             }
             crate::shape_props::section(app, ui);
             widgets::section(ui, "appearance", &title, |_| {}, |ui| appearance(app, ui));
@@ -345,6 +362,62 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     if !commands.is_empty() {
         app.execute_ui_edit(commands);
+    }
+}
+
+/// Выравнивание и распределение выделенных объектов (как «Align» в UKeyAnimate).
+fn align(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    let count = ud_tools::align::units(&app.doc.doc, &app.selection, app.merged_selection).len();
+    let mut to = app.settings.align_to;
+    widgets::prop_row(ui, tr("Относительно"), |ui| {
+        let label = |t: AlignTo| tr(if t == AlignTo::Canvas { "Холста" } else { "Выделенного" });
+        egui::ComboBox::from_id_salt("align-to").selected_text(label(to)).show_ui(ui, |ui| {
+            for t in [AlignTo::Selection, AlignTo::Canvas] {
+                ui.selectable_value(&mut to, t, label(t));
+            }
+        });
+    });
+    app.settings.align_to = to;
+    type Row = (&'static str, [(Align, egui::ImageSource<'static>, &'static str); 4]);
+    let rows: [Row; 2] = [
+        (
+            "По горизонтали",
+            [
+                (Align::Left, icons::ALIGN_LEFT, "По левому краю"),
+                (Align::CenterX, icons::ALIGN_CENTER, "По центру"),
+                (Align::Right, icons::ALIGN_RIGHT, "По правому краю"),
+                (Align::DistributeX, icons::DISTRIBUTE_X, "Распределить по горизонтали"),
+            ],
+        ),
+        (
+            "По вертикали",
+            [
+                (Align::Top, icons::ALIGN_TOP, "По верхнему краю"),
+                (Align::CenterY, icons::ALIGN_MIDDLE, "По середине"),
+                (Align::Bottom, icons::ALIGN_BOTTOM, "По нижнему краю"),
+                (Align::DistributeY, icons::DISTRIBUTE_Y, "Распределить по вертикали"),
+            ],
+        ),
+    ];
+    let mut clicked = None;
+    for (label, buttons) in rows {
+        widgets::prop_row(ui, tr(label), |ui| {
+            for (op, icon, tip) in buttons {
+                let enabled = ud_tools::align::applicable(op, to, count);
+                if widgets::framed_icon_button(ui, icon, enabled, tr(tip)).clicked() && enabled {
+                    clicked = Some(op);
+                }
+            }
+        });
+    }
+    if count == 1 && to == AlignTo::Selection {
+        widgets::hint(ui, tr("Один объект выравнивается по холсту"));
+    }
+    if let Some(op) = clicked {
+        let commands = ud_tools::align::align_commands(&app.doc.doc, &app.selection, app.merged_selection, op, to);
+        if !commands.is_empty() {
+            app.execute_all(commands, None);
+        }
     }
 }
 

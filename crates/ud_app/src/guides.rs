@@ -7,14 +7,12 @@ use crate::theme;
 use eframe::egui::{self, CursorIcon, Pos2, Rect, Stroke, Vec2};
 use kurbo::Point;
 use serde::{Deserialize, Serialize};
-use ud_model::{Canvas, Guides};
+use ud_model::Guides;
 
 /// Толщина линейки, экранные точки.
 pub const RULER: f32 = 22.0;
 /// Радиус захвата направляющей, экранные точки.
 const GRAB: f32 = 4.0;
-/// Радиус привязки, экранные точки.
-const SNAP_PX: f64 = 7.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Axis {
@@ -49,49 +47,13 @@ pub struct ViewSettings {
     pub guides: bool,
     pub lock_guides: bool,
     pub snap: bool,
+    /// Привязка к краям, центрам и узлам других объектов.
+    pub snap_objects: bool,
 }
 
 impl Default for ViewSettings {
     fn default() -> Self {
-        Self { rulers: true, guides: true, lock_guides: false, snap: true }
-    }
-}
-
-/// Цели привязки в координатах документа: направляющие, края и центр холста, 0.
-#[derive(Clone, Debug, Default)]
-pub struct SnapTargets {
-    xs: Vec<f64>,
-    ys: Vec<f64>,
-    /// Допуск в единицах документа.
-    tol: f64,
-}
-
-impl SnapTargets {
-    #[must_use]
-    pub fn new(guides: &Guides, canvas: &Canvas, zoom: f64, with_guides: bool) -> Self {
-        let (w, h) = (f64::from(canvas.width), f64::from(canvas.height));
-        let mut xs = vec![0.0, w, w / 2.0];
-        let mut ys = vec![0.0, h, h / 2.0];
-        if with_guides {
-            xs.extend(&guides.vertical);
-            ys.extend(&guides.horizontal);
-        }
-        Self { xs, ys, tol: SNAP_PX / zoom.max(1e-6) }
-    }
-
-    fn nearest(targets: &[f64], v: f64, tol: f64) -> f64 {
-        targets
-            .iter()
-            .copied()
-            .filter(|t| (t - v).abs() <= tol)
-            .min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs()))
-            .unwrap_or(v)
-    }
-
-    /// Точка, притянутая к ближайшим целям по каждой оси отдельно.
-    #[must_use]
-    pub fn snap(&self, p: Point) -> Point {
-        Point::new(Self::nearest(&self.xs, p.x, self.tol), Self::nearest(&self.ys, p.y, self.tol))
+        Self { rulers: true, guides: true, lock_guides: false, snap: true, snap_objects: true }
     }
 }
 
@@ -261,15 +223,6 @@ pub fn draw_rulers(painter: &egui::Painter, rect: Rect, view: &View, pointer: Op
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn snap_pulls_to_guides_and_canvas_center() {
-        let guides = Guides { vertical: vec![100.0], horizontal: vec![] };
-        let canvas = Canvas { width: 512, height: 512, background: None };
-        let targets = SnapTargets::new(&guides, &canvas, 1.0, true);
-        assert_eq!(targets.snap(Point::new(104.0, 250.0)), Point::new(100.0, 256.0));
-        assert_eq!(targets.snap(Point::new(120.0, 300.0)), Point::new(120.0, 300.0));
-    }
 
     #[test]
     fn ruler_drag_creates_and_release_outside_removes() {

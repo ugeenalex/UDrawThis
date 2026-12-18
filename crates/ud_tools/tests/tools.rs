@@ -18,6 +18,7 @@ fn ctx(doc: &Document) -> ToolCtx<'_> {
         merged: false,
         shape: ShapeParams::default(),
         corner: None,
+        snap: None,
     }
 }
 

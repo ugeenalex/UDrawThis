@@ -5,14 +5,14 @@
 //! документа или вида. Оверлей инструмента рисует egui поверх.
 
 use crate::canvas_render::{BackendKind, CanvasRenderer};
-use crate::guides::{self, Axis, GuideDrag, SnapTargets, ViewSettings};
+use crate::guides::{self, Axis, GuideDrag, ViewSettings};
 use crate::theme;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use eframe::egui_wgpu;
 use kurbo::{Affine, BezPath, PathEl, Point};
 use ud_model::{Document, Guides, NodeId, Rgba};
 use ud_tools::gradient::GradientPart;
-use ud_tools::{GradientOverlay, InputEvent, Modifiers, Overlay, OverlayHandle, PointerEvent};
+use ud_tools::{GradientOverlay, InputEvent, Modifiers, Overlay, OverlayHandle, PointerEvent, SnapLine, Snapper};
 
 const MIN_ZOOM: f64 = 0.05;
 const MAX_ZOOM: f64 = 64.0;
@@ -85,12 +85,12 @@ struct CacheKey {
 
 /// Как холст обрабатывает ввод в этом кадре: зависит от инструмента и меню «Вид».
 #[derive(Clone, Copy, Debug)]
-pub struct InputMode {
+pub struct InputMode<'a> {
     pub view: ViewSettings,
     /// Активна «рука»: левая кнопка двигает вид.
     pub pan_only: bool,
-    /// Притягивать указатель инструмента к направляющим и холсту.
-    pub snap: bool,
+    /// Притягивать указатель инструмента к направляющим, холсту и объектам.
+    pub snap: Option<&'a Snapper>,
     /// Можно ли тянуть существующие направляющие (из линейки — всегда).
     pub grab_guides: bool,
 }
@@ -109,8 +109,8 @@ pub struct CanvasView {
     /// Перетаскиваемая направляющая и ось направляющей/линейки под курсором.
     guide_drag: Option<GuideDrag>,
     guide_hover: Option<Axis>,
-    /// Цели привязки указателя на этот кадр (`None` — привязка выключена).
-    snap: Option<SnapTargets>,
+    /// Куда привязался указатель в последнем событии: показывается на холсте.
+    pointer_snaps: Vec<SnapLine>,
     /// Модификаторы в прошлом кадре: их смена без движения мыши тоже обновляет наведение (Alt).
     last_mods: egui::Modifiers,
     /// Размер области холста в прошлом кадре: центр для Ctrl+/Ctrl−.
@@ -137,7 +137,7 @@ impl Default for CanvasView {
             last_mods: egui::Modifiers::NONE,
             guide_drag: None,
             guide_hover: None,
-            snap: None,
+            pointer_snaps: Vec::new(),
             area: Vec2::ZERO,
             tablet: crate::tablet::Tablet::default(),
             pressure: true,
@@ -156,9 +156,12 @@ impl CanvasView {
         ui: &mut egui::Ui,
         doc: &Document,
         guides: &mut Guides,
-        mode: InputMode,
+        mode: InputMode<'_>,
     ) -> (egui::Response, Vec<InputEvent>) {
         let InputMode { view: settings, pan_only, snap, grab_guides } = mode;
+        if snap.is_none() {
+            self.pointer_snaps.clear();
+        }
         // Закреплённые направляющие и не-выбор: из линейки тянуть можно, существующие — нет.
         let hit_settings = ViewSettings { lock_guides: settings.lock_guides || !grab_guides, ..settings };
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -175,13 +178,12 @@ impl CanvasView {
         });
         let pan_mode = pan_only || space_down;
         let hovered = response.contains_pointer();
-        self.snap = snap.then(|| SnapTargets::new(guides, &doc.canvas, self.view.zoom, settings.guides));
 
         let mut out = Vec::new();
         for event in events {
             match event {
                 egui::Event::PointerButton { pos, button, pressed, modifiers } => {
-                    let ev = self.pointer_event(origin, pos, time, modifiers);
+                    let ev = self.pointer_event(origin, pos, time, modifiers, snap);
                     match (button, pressed) {
                         (egui::PointerButton::Middle, true) if hovered => self.panning = true,
                         (egui::PointerButton::Primary, true) if hovered && pan_mode => self.panning = true,
@@ -222,7 +224,7 @@ impl CanvasView {
                     } else if self.drawing || rect.contains(pos) {
                         let mods = ui.input(|i| i.modifiers);
                         out.push(InputEvent::Move {
-                            ev: self.pointer_event(origin, pos, time, mods),
+                            ev: self.pointer_event(origin, pos, time, mods, snap),
                             pressed: self.drawing,
                         });
                     }
@@ -236,11 +238,12 @@ impl CanvasView {
                     if self.drawing
                         && let Some(pos) = self.last_pointer
                     {
-                        out.push(InputEvent::Up(self.pointer_event(origin, pos, time, egui::Modifiers::NONE)));
+                        out.push(InputEvent::Up(self.pointer_event(origin, pos, time, egui::Modifiers::NONE, snap)));
                     }
                     self.drawing = false;
                     self.panning = false;
                     self.cursor_doc = None;
+                    self.pointer_snaps.clear();
                 }
                 _ => {}
             }
@@ -251,7 +254,7 @@ impl CanvasView {
             self.last_mods = mods;
             let moved = out.iter().any(|e| matches!(e, InputEvent::Move { .. }));
             if let (false, false, Some(pos)) = (moved, self.drawing, response.hover_pos()) {
-                out.push(InputEvent::Move { ev: self.pointer_event(origin, pos, time, mods), pressed: false });
+                out.push(InputEvent::Move { ev: self.pointer_event(origin, pos, time, mods, snap), pressed: false });
             }
         }
 
@@ -320,18 +323,21 @@ impl CanvasView {
         egui::Image::new(badge).tint(p.text).paint_at(ui, at.shrink(2.0));
     }
 
-    fn pointer_event(&self, origin: Pos2, screen: Pos2, time: f64, m: egui::Modifiers) -> PointerEvent {
+    fn pointer_event(
+        &mut self,
+        origin: Pos2,
+        screen: Pos2,
+        time: f64,
+        m: egui::Modifiers,
+        snap: Option<&Snapper>,
+    ) -> PointerEvent {
         let pos = self.view.screen_to_doc(origin, screen);
         let ppp = self.pixels_per_point;
         let pressure = if self.pressure { self.tablet.pressure_at([screen.x * ppp, screen.y * ppp]) } else { 1.0 };
         // Alt временно отключает привязку, как в UKeyAnimate (и не мешает правке точек с Alt).
-        let snap = self.snap.as_ref().filter(|_| !m.alt);
-        PointerEvent {
-            pos: snap.map_or(pos, |s| s.snap(pos)),
-            pressure,
-            time,
-            mods: Modifiers { shift: m.shift, alt: m.alt, ctrl: m.command },
-        }
+        let (pos, lines) = snap.filter(|_| !m.alt).map_or((pos, Vec::new()), |s| s.snap_point(pos));
+        self.pointer_snaps = lines;
+        PointerEvent { pos, pressure, time, mods: Modifiers { shift: m.shift, alt: m.alt, ctrl: m.command } }
     }
 
     pub fn fit(&mut self, doc: &Document, area: Vec2) {
@@ -442,6 +448,8 @@ impl CanvasView {
             let r = Rect::from_two_pos(to_screen(bounds.origin()), to_screen(Point::new(bounds.x1, bounds.y1)));
             painter.rect_stroke(r, 0.0, Stroke::new(1.0, accent.gamma_multiply(0.6)), egui::StrokeKind::Outside);
         }
+        let snaps = overlay.snaps.iter().chain(&self.pointer_snaps);
+        paint_snaps(painter, painter.clip_rect(), snaps, to_screen, accent);
         if let Some(m) = overlay.marquee {
             let r = Rect::from_two_pos(to_screen(m.origin()), to_screen(Point::new(m.x1, m.y1)));
             painter.rect(r, 0.0, accent.gamma_multiply(0.12), Stroke::new(1.0, accent), egui::StrokeKind::Middle);
@@ -586,6 +594,35 @@ fn paint_pen_cursor(painter: &egui::Painter, pos: Pos2, cursor: egui::CursorIcon
             painter.circle_stroke(pos, 4.0, stroke);
         }
         painter.circle_filled(pos, 1.0, Color32::BLACK);
+    }
+}
+
+/// Линии и точки привязки: тонкие линии через всю область холста, крестик у точки.
+fn paint_snaps<'a>(
+    painter: &egui::Painter,
+    area: Rect,
+    snaps: impl Iterator<Item = &'a SnapLine>,
+    to_screen: impl Fn(Point) -> Pos2,
+    color: Color32,
+) {
+    let stroke = Stroke::new(1.0, color.gamma_multiply(0.8));
+    for snap in snaps {
+        match *snap {
+            SnapLine::Vertical(x) => {
+                let sx = to_screen(Point::new(x, 0.0)).x;
+                painter.line_segment([Pos2::new(sx, area.top()), Pos2::new(sx, area.bottom())], stroke);
+            }
+            SnapLine::Horizontal(y) => {
+                let sy = to_screen(Point::new(0.0, y)).y;
+                painter.line_segment([Pos2::new(area.left(), sy), Pos2::new(area.right(), sy)], stroke);
+            }
+            SnapLine::Point(p) => {
+                let c = to_screen(p);
+                let d = 5.0;
+                painter.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], Stroke::new(1.5, color));
+                painter.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], Stroke::new(1.5, color));
+            }
+        }
     }
 }
 

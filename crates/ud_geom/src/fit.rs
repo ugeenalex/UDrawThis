@@ -122,10 +122,12 @@ fn generate_bezier(pts: &[Point], u: &[f64], t1: Vec2, t2: Vec2) -> CubicBez {
     let (mut alpha_l, mut alpha_r) =
         if det.abs() > 1e-12 { ((x0 * c11 - x1 * c01) / det, (c00 * x1 - c01 * x0) / det) } else { (0.0, 0.0) };
 
-    // Вырожденное решение — эвристика Вупа: треть длины хорды.
+    // Вырожденное решение — эвристика Вупа: треть длины хорды. Ручки длиннее хорды
+    // тоже отбрасываются: на почти прямом штрихе МНК даёт огромные ручки вдоль
+    // линии — в точках выборки ошибка мала, а кривая улетает далеко за концы.
     let seg_len = first.distance(last);
     let eps = 1e-6 * seg_len;
-    if alpha_l < eps || alpha_r < eps {
+    if alpha_l < eps || alpha_r < eps || alpha_l > seg_len || alpha_r > seg_len {
         alpha_l = seg_len / 3.0;
         alpha_r = alpha_l;
     }
@@ -207,5 +209,35 @@ mod tests {
         // Возврат по той же линии (острый разворот) не должен зацикливаться.
         let zigzag = [Point::ZERO, Point::new(10.0, 0.0), Point::new(0.0, 0.0), Point::new(10.0, 0.0)];
         assert!(!fit_cubics(&zigzag, 0.1).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod overshoot_tests {
+    use super::*;
+    use crate::StrokeSmoother;
+    use kurbo::Shape;
+
+    /// Быстрый зигзаг почти по прямой после сильного сглаживания: кривая не
+    /// должна уходить за концы штриха.
+    #[test]
+    fn nearly_straight_stroke_does_not_overshoot() {
+        for strength in [0.0, 0.5, 1.0] {
+            let mut s = StrokeSmoother::new(strength, 1.0 / 1.12);
+            for i in 0..31 {
+                let x = 220.0 + f64::from(i) * 8.0;
+                let y = 285.0 + f64::from(i % 2) * 22.0 + f64::from(i) * 2.7;
+                s.push(Point::new(x, y));
+            }
+            s.finish(Point::new(460.0, 370.0));
+            let points = s.into_points();
+            let input = points.iter().fold(kurbo::Rect::from_points(points[0], points[0]), |r, &p| r.union_pt(p));
+            let mut path = kurbo::BezPath::new();
+            for c in fit_cubics(&points, 0.4 + 3.6 * strength) {
+                path.extend(c.path_elements(0.1));
+            }
+            let out = path.bounding_box();
+            assert!(input.inflate(10.0, 10.0).contains_rect(out), "{strength}: {out:?} вне {input:?}");
+        }
     }
 }

@@ -103,6 +103,16 @@ pub fn object_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
     doc.shapes_in(id).into_iter().filter_map(|s| shape_bounds(doc, s)).reduce(|a, b| a.union(b))
 }
 
+/// Габариты геометрии объекта без толщины обводки, как у рамки выделения
+/// (заблокированные фигуры тоже учитываются).
+#[must_use]
+pub fn geometry_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
+    doc.shapes_in(id)
+        .into_iter()
+        .filter_map(|s| doc.shape(s).map(|(g, _)| g.to_bezpath().bounding_box()))
+        .reduce(|a, b| a.union(b))
+}
+
 /// Редактируемые фигуры, задетые рамкой.
 #[must_use]
 pub fn shapes_in_rect(doc: &Document, scope: Option<NodeId>, rect: Rect) -> Vec<NodeId> {

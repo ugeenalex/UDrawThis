@@ -16,8 +16,10 @@ use crate::toolbox::{ToolBox, ToolKind};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use eframe::egui_wgpu;
 use std::path::PathBuf;
+use ud_model::command::TranslateNodes;
+use ud_model::kurbo::Vec2;
 use ud_model::{Command, Geometry, GroupKey, Node, NodeId, Paint, Rgba};
-use ud_tools::{InputEvent, Overlay, ToolCtx, ToolCursor, ToolKey, ToolOutput};
+use ud_tools::{InputEvent, Overlay, Snapper, ToolCtx, ToolCursor, ToolKey, ToolOutput};
 
 /// Шаг масштаба холста по Ctrl+/Ctrl−.
 const ZOOM_STEP: f64 = 1.25;
@@ -76,6 +78,10 @@ pub struct UDrawApp {
     pub(crate) allow_close: bool,
     /// Жест правки из панели (ползунок, цвет, поле): один шаг истории до отпускания.
     ui_group: Option<GroupKey>,
+    /// Сдвиг стрелками: пока стрелки зажаты или нажимаются подряд — один шаг истории.
+    nudge_group: Option<GroupKey>,
+    /// Цели привязки, пересобираются при смене документа, выделения или настроек.
+    snap_cache: SnapCache,
     title: String,
 }
 
@@ -89,11 +95,12 @@ impl UDrawApp {
         i18n::set_language(config.language);
         let mut canvas = CanvasView::default();
         canvas.tablet = crate::tablet::Tablet::start(cc);
+        let settings = ToolSettings { smoothing: config.pencil_smoothing.clamp(0.0, 1.0), ..ToolSettings::default() };
         let mut app = Self {
             doc: DocState::new_document(),
             canvas,
             tools: ToolBox::default(),
-            settings: ToolSettings::default(),
+            settings,
             config,
             recent: crate::recent::RecentFiles::load(),
             active_layer: None,
@@ -116,6 +123,8 @@ impl UDrawApp {
             style_clipboard: None,
             allow_close: false,
             ui_group: None,
+            nudge_group: None,
+            snap_cache: SnapCache::default(),
             title: String::new(),
         };
         app.apply_config(&cc.egui_ctx);
@@ -216,6 +225,78 @@ impl UDrawApp {
             self.merged_selection = false;
         }
         self.selection = ids;
+    }
+
+    /// Пересобирает цели привязки, если изменились документ, выделение или настройки вида.
+    fn update_snapper(&mut self) {
+        let view = self.config.view;
+        let key = SnapKey {
+            revision: self.doc.doc.revision(),
+            selection: self.selection.clone(),
+            isolation: self.isolation,
+            guides: self.doc.doc.guides.clone(),
+            view,
+        };
+        if self.snap_cache.key.as_ref() != Some(&key) {
+            let doc = &self.doc.doc;
+            let mut snapper = Snapper::new(self.canvas.view.zoom);
+            snapper.add_canvas(&doc.canvas);
+            if view.guides {
+                snapper.add_guides(&doc.guides);
+            }
+            if view.snap_objects {
+                snapper.add_objects(doc, self.isolation, &self.selection);
+            }
+            self.snap_cache = SnapCache { key: Some(key), snapper };
+        }
+        self.snap_cache.snapper.set_zoom(self.canvas.view.zoom);
+    }
+
+    /// Привязка, если она включена в меню «Вид».
+    pub(crate) fn snapper(&self) -> Option<&Snapper> {
+        self.config.view.snap.then_some(&self.snap_cache.snapper)
+    }
+
+    /// Стрелки сдвигают выделение на 1 px, с Shift — на 10 (выбранные узлы — в «Редакторе точек»).
+    fn handle_nudge(&mut self, ctx: &egui::Context) {
+        let arrows = [
+            (Key::ArrowLeft, Vec2::new(-1.0, 0.0)),
+            (Key::ArrowRight, Vec2::new(1.0, 0.0)),
+            (Key::ArrowUp, Vec2::new(0.0, -1.0)),
+            (Key::ArrowDown, Vec2::new(0.0, 1.0)),
+        ];
+        let mut delta = Vec2::ZERO;
+        for (key, dir) in arrows {
+            // Сначала с Shift: consume_key игнорирует лишний Shift.
+            let big = ctx.input_mut(|i| i.count_and_consume_key(Modifiers::SHIFT, key));
+            let small = ctx.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key));
+            #[allow(clippy::cast_precision_loss)]
+            let steps = (big * 10 + small) as f64;
+            delta += dir * steps;
+        }
+        let held = ctx.input(|i| arrows.iter().any(|(k, _)| i.key_down(*k)));
+        if delta == Vec2::ZERO {
+            if !held && self.nudge_group.take().is_some() {
+                self.doc.history.seal();
+            }
+            return;
+        }
+        if self.tools.current_ref().is_some_and(ud_tools::Tool::is_active) {
+            return;
+        }
+        let group = *self.nudge_group.get_or_insert_with(ud_tools::next_group);
+        let kind = self.tools.kind();
+        let mut tools = std::mem::take(&mut self.tools);
+        let out = tools.current().and_then(|t| t.nudge(delta, &tool_ctx(self, kind)));
+        self.tools = tools;
+        if let Some(out) = out {
+            self.apply_tool_output(out.grouped(group));
+            return;
+        }
+        let ids: Vec<NodeId> = self.selection.iter().copied().filter(|&id| self.doc.doc.is_editable(id)).collect();
+        if !ids.is_empty() {
+            self.execute_all(vec![Box::new(TranslateNodes::new(ids, delta))], Some(group));
+        }
     }
 
     fn tool_ctx(&self) -> ToolCtx<'_> {
@@ -362,6 +443,7 @@ impl UDrawApp {
         }
         if !typing {
             self.handle_edit_shortcuts(ctx);
+            self.handle_nudge(ctx);
         }
         let toggle: Option<fn(&mut crate::guides::ViewSettings)> = if pressed(cmd_shift(Key::Semicolon)) {
             Some(|v| v.snap = !v.snap)
@@ -522,7 +604,9 @@ impl UDrawApp {
     fn canvas_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         let kind = self.tools.kind();
         let pan_only = kind == ToolKind::Pan;
-        let snap = self.config.view.snap && self.tools.current_ref().is_some_and(|t| t.snaps());
+        self.update_snapper();
+        let tool_snaps = self.tools.current_ref().is_some_and(|t| t.snaps());
+        let snap = (self.config.view.snap && tool_snaps).then_some(&self.snap_cache.snapper);
         // Существующие направляющие двигает только выбор, иначе щелчок по направляющей
         // инструментом рисования уводил бы её вместо точки.
         let grab_guides = kind == ToolKind::Select;
@@ -627,7 +711,24 @@ fn tool_ctx(app: &UDrawApp, kind: ToolKind) -> ToolCtx<'_> {
         merged: app.merged_selection,
         shape: app.settings.shape_params(kind == ToolKind::Rectangle),
         corner: app.active_corner(),
+        snap: app.snapper(),
     }
+}
+
+/// От чего зависят цели привязки.
+#[derive(Clone, Debug, PartialEq)]
+struct SnapKey {
+    revision: u64,
+    selection: Vec<NodeId>,
+    isolation: Option<NodeId>,
+    guides: ud_model::Guides,
+    view: crate::guides::ViewSettings,
+}
+
+#[derive(Default)]
+struct SnapCache {
+    key: Option<SnapKey>,
+    snapper: Snapper,
 }
 
 impl eframe::App for UDrawApp {
@@ -644,6 +745,16 @@ impl eframe::App for UDrawApp {
 
         let bar = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(6, 2));
         egui::Panel::top("menu").frame(bar(palette.bg)).show(ui, |ui| panels::menu_bar(self, ui));
+        // Вкладки — над всей рабочей областью (слои, холст, свойства), как в UKeyAnimate.
+        egui::Panel::top("tabs")
+            .frame(egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin {
+                left: 4,
+                right: 4,
+                top: 4,
+                bottom: 0,
+            }))
+            .resizable(false)
+            .show(ui, |ui| crate::tabs::tab_bar(self, ui));
         egui::Panel::bottom("status").frame(bar(palette.bg)).show(ui, |ui| panels::status_bar(self, ui));
 
         let side = egui::Frame::new().fill(palette.panel);
@@ -666,15 +777,6 @@ impl eframe::App for UDrawApp {
             .show(ui, |ui| panels::toolbar(self, ui));
 
         let render_state = frame.wgpu_render_state().cloned();
-        egui::Panel::top("tabs")
-            .frame(egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin {
-                left: 4,
-                right: 4,
-                top: 4,
-                bottom: 0,
-            }))
-            .resizable(false)
-            .show(ui, |ui| crate::tabs::tab_bar(self, ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_ui(ui, render_state.as_ref()));
 
         crate::picker::window(self, &ctx);
