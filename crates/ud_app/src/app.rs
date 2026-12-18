@@ -95,7 +95,7 @@ impl UDrawApp {
         // Язык нужен до создания документа: имена слоя и кистей по умолчанию переводятся.
         i18n::set_language(config.language);
         let mut canvas = CanvasView::default();
-        canvas.tablet = crate::tablet::Tablet::start(cc);
+        canvas.tablet = uare_ui::tablet::Tablet::start(cc);
         let settings = ToolSettings { smoothing: config.pencil_smoothing.clamp(0.0, 1.0), ..ToolSettings::default() };
         let mut app = Self {
             doc: DocState::new_document(),
@@ -112,7 +112,7 @@ impl UDrawApp {
             layers_panel: LayersPanel::default(),
             brushes_panel: BrushesPanel::default(),
             color: ColorUi::default(),
-            about: AboutWindow::default(),
+            about: AboutWindow::new(&cc.egui_ctx),
             export_dialog: crate::export_dialog::ExportDialog::default(),
             clipboard: None,
             clipboard_note: None,
@@ -788,6 +788,9 @@ impl eframe::App for UDrawApp {
         crate::picker::window(self, &ctx);
         crate::effects_ui::window(self, &ctx);
         self.about.ui(&ctx);
+        if let Some(v) = self.about.take_announcement() {
+            self.info(crate::i18n::tf("Доступна версия {}", &[&v]));
+        }
         crate::export_dialog::window(self, &ctx);
         self.show_pending_dialog(&ctx);
         self.seal_ui_edit(&ctx);

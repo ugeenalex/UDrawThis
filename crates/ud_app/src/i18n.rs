@@ -49,6 +49,8 @@ static ENGLISH: AtomicBool = AtomicBool::new(false);
 
 pub fn set_language(lang: Language) {
     ENGLISH.store(lang == Language::En, Ordering::Relaxed);
+    // строки общего крейта (вкладки, «О программе») — на том же языке
+    uare_ui::i18n::set_lang(if lang == Language::En { uare_ui::i18n::Lang::En } else { uare_ui::i18n::Lang::Ru });
 }
 
 fn english() -> bool {
