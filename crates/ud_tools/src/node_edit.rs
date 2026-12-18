@@ -106,12 +106,19 @@ impl NodeTool {
         }
         let radius = ctx.screen_px(GRAB_RADIUS_PX);
         let vertex = prim.vertices().iter().rposition(|v| v.distance(p.pos) <= radius)?;
+        if self.target != Some(id) {
+            self.selected.clear();
+        }
         self.target = Some(id);
-        self.selected.clear();
         let editable = Geometry::Primitive(prim.clone()).to_editable();
         if let Geometry::Bezier(path) = &editable
             && let Some(node) = path.nodes.iter().rposition(|n| n.pos.distance(p.pos) <= radius)
         {
+            // Как у контура: Shift добавляет вершину, выбранная тянется вместе с остальными.
+            if !p.mods.shift && !self.selected.contains(&node) {
+                self.selected.clear();
+            }
+            self.selected.retain(|&k| k != node);
             self.selected.push(node);
             self.drag = Some(Drag {
                 grab: Grab::Node(node),
@@ -253,9 +260,7 @@ impl NodeTool {
                 id
             }
         };
-        if corners::live_primitive(ctx, id).is_some() {
-            return out;
-        }
+        self.target = Some(id);
         let Some((geometry, _)) = ctx.doc.shape(id) else { return out };
         let points: Vec<Point> = match geometry.to_editable() {
             Geometry::Bezier(path) => path.nodes.iter().map(|n| n.pos).collect(),
@@ -268,6 +273,12 @@ impl NodeTool {
             }
         }
         out
+    }
+
+    /// Выбран ли узел контура в этой точке (вершина живого примитива).
+    fn selected_at(&self, ctx: &ToolCtx<'_>, pos: Point) -> bool {
+        let Some((_, Geometry::Bezier(path))) = self.target(ctx) else { return false };
+        self.selected.iter().any(|&i| path.nodes.get(i).is_some_and(|n| n.pos.distance(pos) < 1e-6))
     }
 
     /// Узлы для сдвига: все выбранные, если среди них захваченный.
@@ -529,15 +540,14 @@ impl Tool for NodeTool {
         if let Some((id, prim)) = self.live(ctx) {
             let picked = Self::picked(ctx, id);
             let mut overlay = Overlay { outlines: vec![prim.to_bezpath()], ..Overlay::default() };
-            overlay.handles.extend(
-                prim.vertices()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, pos)| OverlayHandle::Node { pos, highlighted: picked == Some(i) }),
-            );
+            overlay.handles.extend(prim.vertices().into_iter().enumerate().map(|(i, pos)| OverlayHandle::Node {
+                pos,
+                highlighted: picked == Some(i) || self.selected_at(ctx, pos),
+            }));
             if let Some(i) = picked {
                 overlay.handles.extend(corners::handles(prim, Corners::One(i), ctx));
             }
+            overlay.marquee = self.marquee.map(|m| kurbo::Rect::from_points(m.start, m.end));
             return overlay;
         }
         let marquee = self.marquee.map(|m| kurbo::Rect::from_points(m.start, m.end));
@@ -606,7 +616,7 @@ impl Tool for NodeTool {
     }
 
     fn nudge(&mut self, delta: Vec2, ctx: &ToolCtx<'_>) -> Option<ToolOutput> {
-        if self.selected.is_empty() || self.live(ctx).is_some() {
+        if self.selected.is_empty() {
             return None;
         }
         let (id, geometry) = self.target(ctx)?;

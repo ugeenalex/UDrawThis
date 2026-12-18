@@ -547,3 +547,31 @@ fn moving_selection_snaps_to_other_object_edge() {
     let bounds = h.geometry(a).to_bezpath().bounding_box();
     assert!((bounds.x1 - 253.0).abs() < 1e-9, "{bounds:?}");
 }
+
+#[test]
+fn node_tool_selects_several_rectangle_corners() {
+    let mut h = Harness::new();
+    let a = h.add(Geometry::Primitive(Primitive::rect(Rect::new(0.0, 0.0, 100.0, 100.0))), filled());
+    h.selection = vec![a];
+    let mut tool = NodeTool::default();
+    let shift = Modifiers { shift: true, ..NONE };
+    // Щелчок по вершине и Shift+щелчок по второй, протяжка одной — едут обе.
+    h.click(&mut tool, Point::new(100.0, 0.0), NONE);
+    h.click(&mut tool, Point::new(100.0, 100.0), shift);
+    h.drag(&mut tool, Point::new(100.0, 100.0), Point::new(120.0, 100.0), NONE);
+    let xs = |h: &Harness| {
+        let Geometry::Bezier(path) = h.geometry(a) else { panic!("ожидался контур") };
+        let mut xs: Vec<f64> = path.nodes.iter().map(|n| n.pos.x).collect();
+        xs.sort_by(f64::total_cmp);
+        xs
+    };
+    assert_eq!(xs(&h), vec![0.0, 0.0, 120.0, 120.0]);
+    h.history.undo(&mut h.doc).unwrap();
+    assert!(matches!(h.geometry(a), Geometry::Primitive(_)));
+
+    // Рамкой по левым вершинам живого прямоугольника.
+    let mut tool = NodeTool::default();
+    h.drag(&mut tool, Point::new(-10.0, -10.0), Point::new(10.0, 110.0), NONE);
+    h.drag(&mut tool, Point::new(0.0, 0.0), Point::new(-30.0, 0.0), NONE);
+    assert_eq!(xs(&h), vec![-30.0, -30.0, 100.0, 100.0]);
+}
