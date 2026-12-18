@@ -485,4 +485,5 @@ const PAIRS: &[(&str, &str)] = &[
     ("Цветной", "Color"),
     ("Монохромный", "Monochromatic"),
     ("узел {} не слой и не папка: эффекты к нему не применяются", "{} is not a layer or folder: effects cannot be applied to it"),
+    ("Справка", "Help"),
 ];

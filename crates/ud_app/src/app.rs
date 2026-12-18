@@ -16,6 +16,7 @@ use crate::toolbox::{ToolBox, ToolKind};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use eframe::egui_wgpu;
 use std::path::PathBuf;
+use uare_ui::shortcuts as sc;
 use ud_model::command::TranslateNodes;
 use ud_model::kurbo::Vec2;
 use ud_model::{Command, Geometry, GroupKey, Node, NodeId, Paint, Rgba};
@@ -407,35 +408,38 @@ impl UDrawApp {
         }
         let typing = ctx.egui_wants_keyboard_input();
         let cmd = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
-        let cmd_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
         let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
+        // общая таблица сочетаний UDrawThis и UKeyAnimate; модификаторы сравниваются точно
+        let on = |s: &uare_ui::shortcuts::Shortcut| s.pressed(ctx);
 
-        // Сочетания с Shift проверяются первыми: consume_shortcut игнорирует лишний Shift.
-        if pressed(cmd_shift(Key::S)) {
+        if on(&sc::SAVE_AS) {
             self.save_as();
-        } else if pressed(cmd(Key::S)) {
+        } else if on(&sc::SAVE) {
             self.save();
         }
-        if pressed(cmd_shift(Key::Z)) || pressed(cmd(Key::Y)) {
+        if on(&sc::REDO) || on(&sc::REDO_ALT) {
             self.redo();
-        } else if pressed(cmd(Key::Z)) {
+        } else if on(&sc::UNDO) {
             self.undo();
         }
-        if pressed(cmd(Key::N)) {
+        if on(&sc::NEW) {
             self.new_tab();
         }
-        if pressed(cmd(Key::O)) {
+        if on(&sc::OPEN) {
             self.open_dialog();
         }
-        if pressed(cmd(Key::W)) {
+        if on(&sc::QUIT) {
+            self.request_quit(ctx);
+        }
+        if on(&sc::CLOSE_TAB) {
             self.request_close_tab(self.tabs.active());
         }
-        if pressed(KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)) {
+        if on(&sc::PREV_TAB) {
             self.cycle_tab(false);
-        } else if pressed(KeyboardShortcut::new(Modifiers::CTRL, Key::Tab)) {
+        } else if on(&sc::NEXT_TAB) {
             self.cycle_tab(true);
         }
-        if pressed(cmd(Key::E)) {
+        if on(&sc::EXPORT) {
             self.update_ukey_export();
         }
         if !typing && pressed(cmd(Key::J)) {
@@ -445,11 +449,11 @@ impl UDrawApp {
             self.handle_edit_shortcuts(ctx);
             self.handle_nudge(ctx);
         }
-        let toggle: Option<fn(&mut crate::guides::ViewSettings)> = if pressed(cmd_shift(Key::Semicolon)) {
+        let toggle: Option<fn(&mut crate::guides::ViewSettings)> = if on(&sc::SNAP) {
             Some(|v| v.snap = !v.snap)
-        } else if pressed(cmd(Key::Semicolon)) {
+        } else if on(&sc::GUIDES) {
             Some(|v| v.guides = !v.guides)
-        } else if pressed(cmd(Key::R)) {
+        } else if on(&sc::RULERS) {
             Some(|v| v.rulers = !v.rulers)
         } else {
             None
@@ -457,17 +461,17 @@ impl UDrawApp {
         if let Some(toggle) = toggle {
             self.update_config(ctx, |c| toggle(&mut c.view));
         }
-        if pressed(cmd(Key::Num0)) {
+        if on(&sc::ZOOM_FIT) {
             self.canvas.fit_requested = true;
         }
-        if pressed(cmd(Key::Num1)) {
+        if on(&sc::ZOOM_100) {
             self.zoom_canvas(1.0 / self.canvas.view.zoom);
         }
         // «+» на основной клавиатуре — это «=» без Shift.
-        if pressed(cmd(Key::Plus)) || pressed(cmd(Key::Equals)) {
+        if on(&sc::ZOOM_IN) || on(&sc::ZOOM_IN_ALT) {
             self.zoom_canvas(ZOOM_STEP);
         }
-        if pressed(cmd(Key::Minus)) {
+        if on(&sc::ZOOM_OUT) {
             self.zoom_canvas(1.0 / ZOOM_STEP);
         }
         if typing {
@@ -492,12 +496,16 @@ impl UDrawApp {
         if key(Key::C) {
             self.split_at_node();
         }
-        // Esc выходит из группы, если инструмент ничего не строит.
-        if self.isolation.is_some()
-            && !self.tools.current_ref().is_some_and(ud_tools::Tool::is_active)
-            && key(Key::Escape)
-        {
-            self.exit_isolation();
+        // Esc, если инструмент ничего не строит: выходит из группы, иначе снимает выделение
+        // (общее правило с UKeyAnimate; Ctrl+Shift+A больше не используется).
+        if !self.tools.current_ref().is_some_and(ud_tools::Tool::is_active) {
+            if self.isolation.is_some() {
+                if key(Key::Escape) {
+                    self.exit_isolation();
+                }
+            } else if !self.selection.is_empty() && key(Key::Escape) {
+                self.selection.clear();
+            }
         }
         let wants_keys = self.tools.current_ref().is_some_and(ud_tools::Tool::wants_keys);
         if wants_keys {
@@ -556,9 +564,7 @@ impl UDrawApp {
         if pressed(cmd(Key::D)) {
             self.duplicate();
         }
-        if pressed(cmd_shift(Key::A)) {
-            self.selection.clear();
-        } else if pressed(cmd(Key::A)) {
+        if sc::SELECT_ALL.pressed(ctx) {
             self.select_all();
         }
         // Ctrl+G: в панели «Слои» — папка из выбранных слоёв, на холсте — группа объектов.

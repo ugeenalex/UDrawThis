@@ -24,6 +24,7 @@ egui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 egui_extras.workspace = true
+uare-ui.workspace = true
 wgpu.workspace = true
 ud_render_vello.workspace = true
 rfd.workspace = true
