@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.1" date="2026-12-18">
+      <description>
+        <p>Direct selection on rectangles and polygons: several corners can now be selected with Shift+click or a marquee, and they move and nudge together, as on paths.</p>
+      </description>
+    </release>
     <release version="0.14.0" date="2026-12-18">
       <description>
         <p>Align panel in Properties: align objects left, center, right, top, middle or bottom and distribute them evenly, relative to the selection or the canvas. Arrow keys nudge the selection by 1 px (Shift: 10 px), and selected nodes in the Direct selection tool. Snapping to objects: moving, resizing and node dragging snap to edges, centers and nodes of other objects, with a snap line on the canvas; hold Ctrl to drag freely, toggle in the View menu. The Direct selection tool selects several nodes with a marquee, and they move together. Pencil smoothing is much stronger (the line follows the pen on a string) and is remembered between runs; a fix stops nearly straight fast strokes from flying off the canvas. Document tabs now run across the whole window, as in UKeyAnimate.</p>
