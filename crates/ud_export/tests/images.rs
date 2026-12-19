@@ -183,3 +183,27 @@ fn empty_layer_is_nothing_to_export() {
     let err = export_images(&doc, &target, &ImageOptions::default(), &dir.path().join("a.png")).unwrap_err();
     assert!(matches!(err, ExportError::Empty));
 }
+
+#[test]
+fn plan_matches_export_and_preview_shrinks() {
+    let (doc, _, red, blue) = sample();
+    let opts = ImageOptions { padding: 4, ..ImageOptions::default() };
+    let target = ImageTarget::Nodes { ids: vec![red, blue], separate: true };
+    let full = ud_export::plan(&doc, &target, &opts, 1.0).unwrap();
+    let names: Vec<&str> = full.images.iter().map(|p| p.file.as_str()).collect();
+    assert_eq!(names.len(), 2);
+    let dir = std::env::temp_dir().join("ud_plan_test");
+    let _ = fs::remove_dir_all(&dir);
+    export_images(&doc, &target, &opts, &dir).unwrap();
+    for planned in &full.images {
+        let size = png(&dir.join(&planned.file));
+        assert_eq!([size.w, size.h], planned.image.size());
+    }
+    // предпросмотр вдвое меньше: и рисунок, и поля
+    let half = ud_export::plan(&doc, &target, &opts, 0.5).unwrap();
+    let [w, h] = full.images[0].image.size();
+    let [hw, hh] = half.images[0].image.size();
+    assert!(hw.abs_diff(w / 2) <= 2 && hh.abs_diff(h / 2) <= 2, "{w}×{h} → {hw}×{hh}");
+    let art = ud_export::plan(&doc, &ImageTarget::Artboard, &opts, 0.5).unwrap();
+    assert_eq!(art.images[0].image.size(), [50, 50]);
+}

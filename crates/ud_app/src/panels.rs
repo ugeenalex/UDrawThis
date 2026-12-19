@@ -41,7 +41,10 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
             recent_menu(app, ui);
             // на стартовом экране документа нет — команды над ним недоступны
-            ui.add_enabled_ui(work, |ui| file_doc_items(app, ui));
+            ui.add_enabled_ui(work, |ui| {
+                ui.set_min_width(MENU_W);
+                file_doc_items(app, ui);
+            });
             ui.separator();
             if menu_item(ui, "Выход", &sc::QUIT.label()) {
                 app.request_quit(&ui.ctx().clone());
