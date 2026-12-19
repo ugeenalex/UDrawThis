@@ -254,10 +254,13 @@ impl UDrawApp {
         if self.snap_cache.key.as_ref() != Some(&key) {
             let doc = &self.doc.doc;
             let mut snapper = Snapper::new(self.canvas.view.zoom);
-            snapper.add_canvas(&doc.canvas);
-            if view.guides {
+            if view.snap_canvas {
+                snapper.add_canvas(&doc.canvas);
+            }
+            if view.guides && view.snap_guides {
                 snapper.add_guides(&doc.guides);
             }
+            snapper.set_pixels(view.snap_pixels);
             if view.snap_objects {
                 snapper.add_objects(doc, self.isolation, &self.selection);
             }

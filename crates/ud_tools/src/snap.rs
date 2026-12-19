@@ -33,6 +33,8 @@ pub struct Snapper {
     points: Vec<Point>,
     /// Допуск в единицах документа.
     tol: f64,
+    /// По оси без другой цели — к целому пикселю.
+    pixels: bool,
 }
 
 /// Результат привязки по одной оси: сдвиг и координата цели.
@@ -48,6 +50,11 @@ impl Snapper {
 
     pub fn set_zoom(&mut self, zoom: f64) {
         self.tol = SNAP_PX / zoom.max(1e-6);
+    }
+
+    /// Привязка к целым пикселям: по оси, где не нашлось другой цели, координата округляется.
+    pub fn set_pixels(&mut self, on: bool) {
+        self.pixels = on;
     }
 
     /// Края и центр холста.
@@ -96,7 +103,7 @@ impl Snapper {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.xs.is_empty() && self.ys.is_empty() && self.points.is_empty()
+        !self.pixels && self.xs.is_empty() && self.ys.is_empty() && self.points.is_empty()
     }
 
     /// Ближайшая цель для любой из `values`: (сдвиг, координата цели).
@@ -131,10 +138,14 @@ impl Snapper {
         if let Some((d, x)) = Self::best(&self.xs, &[p.x], self.tol) {
             out.x += d;
             lines.push(SnapLine::Vertical(x));
+        } else if self.pixels {
+            out.x = out.x.round();
         }
         if let Some((d, y)) = Self::best(&self.ys, &[p.y], self.tol) {
             out.y += d;
             lines.push(SnapLine::Horizontal(y));
+        } else if self.pixels {
+            out.y = out.y.round();
         }
         (out, lines)
     }
@@ -147,10 +158,14 @@ impl Snapper {
         if let Some((d, x)) = Self::best(&self.xs, &[r.x0, r.center().x, r.x1], self.tol) {
             offset.x = d;
             lines.push(SnapLine::Vertical(x));
+        } else if self.pixels {
+            offset.x = r.x0.round() - r.x0;
         }
         if let Some((d, y)) = Self::best(&self.ys, &[r.y0, r.center().y, r.y1], self.tol) {
             offset.y = d;
             lines.push(SnapLine::Horizontal(y));
+        } else if self.pixels {
+            offset.y = r.y0.round() - r.y0;
         }
         (offset, lines)
     }
@@ -164,6 +179,18 @@ mod tests {
         let mut s = Snapper::new(1.0);
         s.add_canvas(&Canvas { width: 100, height: 100, ..Canvas::default() });
         s
+    }
+
+    #[test]
+    fn pixels_round_where_no_target() {
+        let mut s = snapper();
+        s.set_pixels(true);
+        // X далеко от линий холста — округляется; Y в 2 px от 50 — к центру холста.
+        let (p, lines) = s.snap_point(Point::new(20.4, 48.0));
+        assert_eq!(p, Point::new(20.0, 50.0));
+        assert_eq!(lines, vec![SnapLine::Horizontal(50.0)]);
+        let (off, _) = s.snap_rect(Rect::new(20.3, 30.6, 40.3, 35.6));
+        assert!((off.x + 0.3).abs() < 1e-9 && (off.y - 0.4).abs() < 1e-9);
     }
 
     #[test]

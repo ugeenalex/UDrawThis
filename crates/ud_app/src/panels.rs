@@ -139,6 +139,35 @@ fn recent_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
 }
 
+/// «Привязка»: в заголовке — общий тумблер (Ctrl+Shift+;), ниже — к чему привязывать.
+/// Карандаш не привязывается никогда.
+fn snap_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let mut view = app.config.view;
+    let on = view.snap;
+    widgets::section(
+        ui,
+        "snap",
+        tr("Привязка"),
+        |ui| {
+            uare_ui::controls::switch(ui, &mut view.snap)
+                .on_hover_text(tr("Привязка (Ctrl+Shift+;). Ctrl при перетаскивании — без привязки"));
+        },
+        |ui| {
+            ui.add_enabled_ui(on, |ui| {
+                use uare_ui::controls::switch_row;
+                switch_row(ui, tr("К направляющим"), &mut view.snap_guides);
+                switch_row(ui, tr("К холсту"), &mut view.snap_canvas).on_hover_text(tr("К краям и центру холста"));
+                switch_row(ui, tr("К объектам"), &mut view.snap_objects)
+                    .on_hover_text(tr("К краям, центрам и узлам других объектов"));
+                switch_row(ui, tr("К пикселям"), &mut view.snap_pixels)
+                    .on_hover_text(tr("Перемещаемое встаёт на целые пиксели, если рядом нет другой цели"));
+            });
+        },
+    );
+    app.update_config(&ctx, |c| c.view = view);
+}
+
 /// Линейки, направляющие и привязка (как в меню «Вид» UKeyAnimate).
 fn view_toggles(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
@@ -146,14 +175,9 @@ fn view_toggles(app: &mut UDrawApp, ui: &mut egui::Ui) {
     menu::check(ui, &mut view.rulers, tr("Линейки"), &sc::RULERS.label());
     menu::check(ui, &mut view.guides, tr("Направляющие"), &sc::GUIDES.label());
     menu::check(ui, &mut view.lock_guides, tr("Закрепить направляющие"), "");
-    menu::check(ui, &mut view.snap, tr("Привязка"), &sc::SNAP.label())
-        .on_hover_text(tr("К направляющим, краям и центру холста. Карандаш не привязывается"));
-    if view.snap {
-        menu::check(ui, &mut view.snap_objects, tr("Привязка к объектам"), "")
-            .on_hover_text(tr("К краям, центрам и узлам других объектов. Ctrl при перетаскивании — без привязки"));
-    } else {
-        menu::row(ui, false, Mark::Check(view.snap_objects), tr("Привязка к объектам"), "");
-    }
+    menu::check(ui, &mut view.snap, tr("Привязка"), &sc::SNAP.label()).on_hover_text(tr(
+        "Что именно притягивает — в разделе «Привязка» панели «Свойства». Ctrl при перетаскивании — без привязки",
+    ));
     app.update_config(&ctx, |c| c.view = view);
     ui.separator();
     let any = !app.doc.doc.guides.is_empty();
@@ -288,6 +312,7 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if selection_bounds(&app.doc.doc, &app.selection).is_some() {
                 widgets::section(ui, "align", tr("Выравнивание"), |_| {}, |ui| align(app, ui));
             }
+            snap_section(app, ui);
             crate::shape_props::section(app, ui);
             widgets::section(ui, "appearance", &title, |_| {}, |ui| appearance(app, ui));
             crate::images::texture_section(app, ui);

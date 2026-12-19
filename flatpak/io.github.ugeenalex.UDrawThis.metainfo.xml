@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.11" date="2026-12-20">
+      <description>
+        <p>Snapping section in Properties with a switch per target: guides, canvas, objects and the new snap to whole pixels.</p>
+      </description>
+    </release>
     <release version="0.14.10" date="2026-12-19">
       <description>
         <p>Properties sections as cards, switches instead of checkboxes, segmented controls, hints behind a question-mark icon.</p>

@@ -46,14 +46,30 @@ pub struct ViewSettings {
     pub rulers: bool,
     pub guides: bool,
     pub lock_guides: bool,
+    /// Привязка вообще (Ctrl+Shift+;); к чему — в полях ниже, раздел «Привязка» в «Свойствах».
     pub snap: bool,
+    /// К направляющим (если они видны).
+    pub snap_guides: bool,
+    /// К краям и центру холста.
+    pub snap_canvas: bool,
     /// Привязка к краям, центрам и узлам других объектов.
     pub snap_objects: bool,
+    /// К целым пикселям — по оси, где не сработала другая привязка.
+    pub snap_pixels: bool,
 }
 
 impl Default for ViewSettings {
     fn default() -> Self {
-        Self { rulers: true, guides: true, lock_guides: false, snap: true, snap_objects: true }
+        Self {
+            rulers: true,
+            guides: true,
+            lock_guides: false,
+            snap: true,
+            snap_guides: true,
+            snap_canvas: true,
+            snap_objects: true,
+            snap_pixels: false,
+        }
     }
 }
 
