@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.9" date="2026-12-19">
+      <description>
+        <p>macOS-style interface: Inter font, refreshed dark and light palettes, borderless icon buttons, pill-shaped tabs.</p>
+      </description>
+    </release>
     <release version="0.14.8" date="2026-12-19">
       <description>
         <p>Clicking a tab returns from the start screen to that file, including the current one. While the start screen is open no tab is highlighted; the + button is.</p>

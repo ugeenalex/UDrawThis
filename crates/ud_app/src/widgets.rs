@@ -2,7 +2,7 @@
 
 use crate::icons;
 use crate::theme::{self, HEADER_HEIGHT, ICON_BUTTON, ICON_SIZE, LABEL_WIDTH, LIST_ROW_HEIGHT, ROW_HEIGHT};
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, ImageSource, Rect, Sense, Stroke, Vec2, emath};
+use eframe::egui::{self, Align2, Color32, CornerRadius, ImageSource, Rect, Sense, Stroke, Vec2, emath};
 use std::ops::RangeInclusive;
 
 /// Числовое поле со значением из документа. Диапазон ограничивает только ввод:
@@ -16,19 +16,16 @@ pub fn value_field<N: emath::Numeric>(value: &mut N, range: RangeInclusive<N>) -
 /// Отступ содержимого панели слева и справа.
 pub const PANEL_MARGIN: f32 = 10.0;
 
-/// Полоса заголовка панели: фон `header`, слева полоса `accent` шириной 3.
+/// Заголовок панели: полужирное название на фоне панели, без полосы (общий стиль `uare-ui`).
 pub fn panel_header(ui: &mut egui::Ui, title: &str) {
     let p = theme::palette(ui.ctx());
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEADER_HEIGHT), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, p.header);
-    painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), 0.0, p.accent);
-    painter.text(
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEADER_HEIGHT + 4.0), Sense::hover());
+    ui.painter().text(
         rect.left_center() + Vec2::new(PANEL_MARGIN + 2.0, 0.0),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(theme::TITLE_SIZE),
+        uare_ui::theme::title(),
         p.text,
     );
 }
@@ -57,7 +54,7 @@ pub fn paint_icon_button(
 ) {
     let p = theme::palette(ui.ctx());
     if enabled && response.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(4), p.button_hover);
+        ui.painter().rect_filled(rect, CornerRadius::same(uare_ui::theme::RADIUS), p.button_hover);
     }
     let tint = if !enabled {
         p.text_weak.gamma_multiply(0.5)
@@ -70,7 +67,7 @@ pub fn paint_icon_button(
     egui::Image::new(source).tint(tint).paint_at(ui, icon);
 }
 
-/// Кнопка-иконка в рамке для ряда действий (выравнивание): 36×26, фон `button`.
+/// Кнопка-иконка на подложке для ряда действий (выравнивание): 36×26, фон `button`.
 pub fn framed_icon_button(
     ui: &mut egui::Ui,
     source: ImageSource<'static>,
@@ -80,14 +77,14 @@ pub fn framed_icon_button(
     let p = theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::new(36.0, 26.0), Sense::click());
     let fill = if enabled && response.hovered() { p.button_hover } else { p.button };
-    ui.painter().rect(rect, CornerRadius::same(4), fill, Stroke::new(1.0, p.button_stroke), egui::StrokeKind::Inside);
+    ui.painter().rect_filled(rect, CornerRadius::same(uare_ui::theme::RADIUS), fill);
     let tint = if enabled { p.text } else { p.text_weak.gamma_multiply(0.5) };
     egui::Image::new(source).tint(tint).paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(ICON_SIZE)));
     let response = response.on_hover_text(tooltip);
     if enabled { response } else { response.on_hover_cursor(egui::CursorIcon::NotAllowed) }
 }
 
-/// Кнопка-иконка панели инструментов в рамке; выбранная — фон `selection`.
+/// Кнопка-иконка панели инструментов без рамки; выбранная — значок цвета акцента на `selection`.
 pub fn tool_button(ui: &mut egui::Ui, source: ImageSource<'static>, selected: bool, tooltip: &str) -> egui::Response {
     let p = theme::palette(ui.ctx());
     let size = Vec2::splat(32.0);
@@ -97,16 +94,15 @@ pub fn tool_button(ui: &mut egui::Ui, source: ImageSource<'static>, selected: bo
     } else if response.hovered() {
         p.button_hover
     } else {
-        p.button
+        Color32::TRANSPARENT
     };
-    let stroke = if selected { Stroke::new(1.0, p.accent) } else { Stroke::NONE };
-    ui.painter().rect(rect, CornerRadius::same(4), fill, stroke, egui::StrokeKind::Inside);
+    ui.painter().rect_filled(rect, CornerRadius::same(uare_ui::theme::RADIUS + 1), fill);
     let icon = Rect::from_center_size(rect.center(), Vec2::splat(18.0));
-    egui::Image::new(source).tint(p.text).paint_at(ui, icon);
+    egui::Image::new(source).tint(if selected { p.accent } else { p.text }).paint_at(ui, icon);
     response.on_hover_text(tooltip)
 }
 
-/// Секция: шеврон, заголовок, линия до края или до кнопок. Клик по строке сворачивает.
+/// Секция: шеврон и полужирная подпись приглушённым цветом. Клик по строке сворачивает.
 /// `buttons` рисуются справа в строке заголовка (справа налево).
 pub fn section(
     ui: &mut egui::Ui,
@@ -125,22 +121,23 @@ pub fn section(
         ui.data_mut(|d| d.insert_persisted(id, open));
     }
     let chevron = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
-    let chevron_rect = Rect::from_center_size(rect.left_center() + Vec2::new(7.0, 0.0), Vec2::splat(14.0));
+    let chevron_rect = Rect::from_center_size(rect.left_center() + Vec2::new(7.0, 0.0), Vec2::splat(12.0));
     egui::Image::new(chevron).tint(p.text_weak).paint_at(ui, chevron_rect);
-    let galley = ui.painter().layout_no_wrap(title.to_owned(), FontId::proportional(theme::TITLE_SIZE), p.text);
-    let text_pos = rect.left_center() + Vec2::new(24.0, -galley.size().y / 2.0);
-    let text_right = text_pos.x + galley.size().x;
-    ui.painter().galley(text_pos, galley, p.text);
 
     // Кнопки поверх строки заголовка, справа.
     let mut buttons_ui =
         ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
     buttons(&mut buttons_ui);
-    let buttons_left = buttons_ui.min_rect().left().min(rect.right());
-    let line_end = if buttons_ui.min_rect().width() > 0.0 { buttons_left - 6.0 } else { rect.right() };
-    if line_end > text_right + 8.0 {
-        ui.painter().hline(text_right + 8.0..=line_end, rect.center().y, Stroke::new(1.0, p.separator));
-    }
+    let text_right =
+        if buttons_ui.min_rect().width() > 0.0 { buttons_ui.min_rect().left() - 6.0 } else { rect.right() };
+    let text_rect = Rect::from_min_max(rect.min + Vec2::new(20.0, 0.0), egui::pos2(text_right, rect.bottom()));
+    ui.painter_at(text_rect).text(
+        text_rect.left_center(),
+        Align2::LEFT_CENTER,
+        title,
+        uare_ui::theme::section_title(),
+        p.text_weak,
+    );
 
     if open {
         body(ui);
