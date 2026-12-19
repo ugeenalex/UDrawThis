@@ -215,8 +215,13 @@ fn tab_info(doc: &DocState) -> TabInfo {
 /// Полоса вкладок над всей рабочей областью — общая с UKeyAnimate (`uare-ui`).
 pub fn tab_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let infos: Vec<TabInfo> = (0..app.tabs.len()).map(|i| tab_info(app.tab_doc(i))).collect();
-    match uare_ui::tabs::bar(ui, &infos, app.tabs.active()) {
-        Some(TabAction::Select(i)) => app.switch_tab(i),
+    // над стартовым экраном ни одна вкладка не активна: щелчок по любой, и по текущей тоже, возвращает к ней
+    let active = app.start.is_none().then(|| app.tabs.active());
+    match uare_ui::tabs::bar(ui, &infos, active) {
+        Some(TabAction::Select(i)) => {
+            app.switch_tab(i);
+            app.start = None;
+        }
         Some(TabAction::Close(i)) => app.request_close_tab(i),
         Some(TabAction::New) => app.open_start(),
         None => {}
