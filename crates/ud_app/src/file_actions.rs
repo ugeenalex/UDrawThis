@@ -128,27 +128,8 @@ impl UDrawApp {
     }
 
     /// Экспорт в .ukey с выбором файла.
-    pub(crate) fn export_ukey_as(&mut self) {
-        let name = format!("{}.ukey", self.doc.display_name());
-        let dialog = rfd::FileDialog::new().add_filter(tr("Проект UKeyAnimate"), &["ukey"]).set_file_name(name);
-        let dialog = match self.doc.doc.export.ukey.as_deref().and_then(Path::parent) {
-            Some(dir) => dialog.set_directory(dir),
-            None => dialog,
-        };
-        if let Some(path) = dialog.save_file() {
-            self.export_ukey_to(&with_extension(path, "ukey"));
-        }
-    }
-
-    /// «Обновить в UKeyAnimate»: повторный экспорт в запомненный файл.
-    pub(crate) fn update_ukey_export(&mut self) {
-        match self.doc.doc.export.ukey.clone() {
-            Some(path) => self.export_ukey_to(&path),
-            None => self.export_ukey_as(),
-        }
-    }
-
-    fn export_ukey_to(&mut self, path: &Path) {
+    /// `.ukey` с частями рядом; `true` — записано. Путь запоминается для повторного экспорта.
+    pub(crate) fn export_ukey_to(&mut self, path: &Path) -> bool {
         self.finish_tool();
         match UkeyExporter::default().export(&self.doc.doc, path) {
             Ok(report) => {
@@ -157,8 +138,12 @@ impl UDrawApp {
                     self.doc.mark_meta_dirty();
                 }
                 self.info(format!("Экспорт в {}: {}", path.display(), report.summary()));
+                true
             }
-            Err(err) => self.error(format!("Экспорт в .ukey не удался: {err}")),
+            Err(err) => {
+                self.error(format!("Экспорт в .ukey не удался: {err}"));
+                false
+            }
         }
     }
 

@@ -4,7 +4,7 @@
 use crate::app::UDrawApp;
 use crate::appearance::{self, ColorTarget, EditKind};
 use crate::color;
-use crate::export_dialog::{self, ExportKind};
+
 use crate::i18n::{Language, tf, tr, tr_msg};
 use crate::icons;
 use crate::theme::{self, Theme};
@@ -82,23 +82,12 @@ fn file_doc_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
         app.save_as();
     }
     ui.separator();
-    if menu_item(ui, "Экспорт в UKeyAnimate (.ukey)…", "") {
-        app.export_ukey_as();
+    if menu::action(ui, true, tr("Экспорт…"), &sc::EXPORT).clicked() {
+        app.open_export(None, app.selection.clone());
     }
-    let update = app.doc.doc.export.ukey.as_ref().map_or_else(
-        || tr("Обновить в UKeyAnimate").to_owned(),
-        |p| tf("Обновить {}", &[&p.file_name().unwrap_or_default().to_string_lossy()]),
-    );
-    if menu::item(ui, &update, &sc::EXPORT.label()).clicked() {
-        app.update_ukey_export();
+    if menu::action(ui, true, tr("Повторить экспорт"), &sc::EXPORT_AGAIN).clicked() {
+        app.export_again();
     }
-    ui.menu_button(tr("Экспорт PNG"), |ui| {
-        ui.set_min_width(MENU_W);
-        let selection = app.selection.clone();
-        export_dialog::menu_item(app, ui, "Рабочая область…", ExportKind::Artboard, selection.clone());
-        export_dialog::menu_item(app, ui, "Слои по отдельности…", ExportKind::Layers, selection.clone());
-        export_dialog::menu_item(app, ui, "Выделенное…", ExportKind::Selection, selection);
-    });
 }
 
 /// Меню «Вид»: масштаб холста и переключатели линеек, направляющих, привязки.
