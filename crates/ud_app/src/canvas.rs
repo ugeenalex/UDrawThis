@@ -120,6 +120,8 @@ pub struct CanvasView {
     pub pressure: bool,
     /// Физических пикселей на точку egui в этом кадре: перо отдаёт пиксели окна.
     pixels_per_point: f32,
+    /// Часть холста, не закрытая плавающими панелями: в неё вписывается документ.
+    pub free: Option<egui::Rect>,
 }
 
 impl Default for CanvasView {
@@ -127,6 +129,7 @@ impl Default for CanvasView {
         Self {
             view: View::default(),
             fit_requested: true,
+            free: None,
             renderer: CanvasRenderer::default(),
             cache_key: None,
             drawing: false,
@@ -169,7 +172,10 @@ impl CanvasView {
         self.area = rect.size();
         self.pixels_per_point = ui.ctx().pixels_per_point();
         if self.fit_requested && rect.width() > 1.0 {
-            self.fit(doc, rect.size());
+            // вписываем в свободную от панелей часть и сдвигаем к ней
+            let free = self.free.map_or(rect, |f| f.intersect(rect));
+            self.fit(doc, free.size());
+            self.view.offset += free.min - rect.min;
         }
 
         let typing = ui.ctx().egui_wants_keyboard_input();

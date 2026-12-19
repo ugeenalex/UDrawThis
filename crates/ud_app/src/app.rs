@@ -2,7 +2,7 @@ use crate::about::AboutWindow;
 use crate::brushes::BrushesPanel;
 use crate::canvas::{CanvasView, InputMode};
 use crate::color::ColorUi;
-use crate::config::AppConfig;
+use crate::config::{AppConfig, PanelState, Panels};
 use crate::doc_state::DocState;
 use crate::edit::Arrange;
 use crate::file_actions::PendingAction;
@@ -45,6 +45,8 @@ pub struct UDrawApp {
     pub(crate) tools: ToolBox,
     pub(crate) settings: ToolSettings,
     pub(crate) config: AppConfig,
+    /// Ширина плавающей панели, изменённая перетаскиванием, — в настройки по отпусканию мыши.
+    panels_pending: Option<crate::config::Panels>,
     /// «Файл → Недавние файлы», общий для всех вкладок и запусков.
     pub(crate) recent: crate::recent::RecentFiles,
     pub(crate) active_layer: Option<NodeId>,
@@ -109,6 +111,7 @@ impl UDrawApp {
             tools: ToolBox::default(),
             settings,
             config,
+            panels_pending: None,
             recent: crate::recent::RecentFiles::load(),
             active_layer: None,
             selection: Vec::new(),
@@ -802,27 +805,101 @@ impl eframe::App for UDrawApp {
             return;
         }
 
-        let side = egui::Frame::new().fill(palette.panel);
-        egui::Panel::left("layers")
-            .frame(side)
-            .resizable(true)
-            .default_size(280.0)
-            .min_size(220.0)
-            .show(ui, |ui| layers_panel::layers(self, ui));
-        egui::Panel::right("properties")
-            .frame(side)
-            .resizable(true)
-            .default_size(320.0)
-            .min_size(280.0)
-            .show(ui, |ui| panels::properties(self, ui));
-        egui::Panel::left("toolstrip")
-            .frame(egui::Frame::new().fill(palette.panel).inner_margin(egui::Margin::symmetric(6, 8)))
-            .resizable(false)
-            .exact_size(44.0)
-            .show(ui, |ui| panels::toolbar(self, ui));
+        // холст — во всё окно, панели плавают над ним и сворачиваются в значки
+        let area = ui.available_rect_before_wrap();
+        let ruler = if self.config.view.rulers { crate::guides::RULER } else { 0.0 };
+        let inner = egui::Rect::from_min_max(area.min + egui::vec2(ruler, ruler), area.max);
+        let before = self.panels_pending.unwrap_or(self.config.panels);
+        let (mut dl, mut dr) = (before.left.dock(), before.right.dock());
+        let place = uare_ui::float::place(inner, dl, dr, None);
+        // полоса инструментов — у правого края «Слоёв» (или под значком свёрнутой панели)
+        let strip_pos = if dl.open {
+            egui::pos2(place.left.right() + uare_ui::float::GAP, place.left.top())
+        } else {
+            egui::pos2(place.left.left(), place.left.bottom() + uare_ui::float::GAP)
+        };
+        let strip_w = 48.0;
+        let mut free = place.free;
+        free.min.x = free.min.x.max(strip_pos.x + strip_w);
+        self.canvas.free = Some(free);
 
         let render_state = frame.wgpu_render_state().cloned();
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_ui(ui, render_state.as_ref()));
+
+        use uare_ui::float::{self as fl, Edge};
+        fl::panel(
+            &ctx,
+            "udraw-layers",
+            place.left,
+            Edge::Left,
+            &mut dl,
+            tr("Слои"),
+            true,
+            uare_ui::icons::SIDEBAR_LEFT,
+            220.0..=480.0,
+            |ui, _| {
+                layers_panel::layers(self, ui);
+            },
+        );
+        fl::panel(
+            &ctx,
+            "udraw-props",
+            place.right,
+            Edge::Right,
+            &mut dr,
+            tr("Свойства"),
+            true,
+            uare_ui::icons::SIDEBAR_RIGHT,
+            280.0..=560.0,
+            |ui, _| {
+                panels::properties(self, ui);
+            },
+        );
+        egui::Area::new(egui::Id::unique("udraw-toolstrip"))
+            .order(egui::Order::Middle)
+            .fixed_pos(strip_pos)
+            .movable(false)
+            .show(&ctx, |ui| {
+                let p = theme::palette(&ctx);
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .corner_radius(12)
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if theme::current(&ctx) == theme::Theme::Light {
+                            egui::Color32::from_black_alpha(26)
+                        } else {
+                            egui::Color32::from_white_alpha(26)
+                        },
+                    ))
+                    .shadow(egui::Shadow {
+                        offset: [0, 10],
+                        blur: 30,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(110),
+                    })
+                    .inner_margin(egui::Margin::symmetric(8, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(strip_w - 16.0);
+                        panels::toolbar(self, ui);
+                    });
+            });
+
+        let now = Panels { left: PanelState::from_dock(dl), right: PanelState::from_dock(dr) };
+        let dragging = ctx.input(|i| i.pointer.any_down());
+        if now != self.config.panels {
+            let toggled =
+                now.left.open != self.config.panels.left.open || now.right.open != self.config.panels.right.open;
+            if dragging && !toggled {
+                // ширина пишется в настройки по отпусканию мыши
+                self.panels_pending = Some(now);
+            } else {
+                self.panels_pending = None;
+                self.update_config(&ctx, |c| c.panels = now);
+            }
+        } else {
+            self.panels_pending = None;
+        }
 
         crate::picker::window(self, &ctx);
         crate::effects_ui::window(self, &ctx);

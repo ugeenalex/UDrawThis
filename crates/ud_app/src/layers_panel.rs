@@ -320,12 +320,11 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
 
     // Кнопки внизу панели; вставка картинки и папка из выделенных слоёв — после панели.
     let (picture, new_folder) = egui::Panel::bottom("layers-buttons")
-        .frame(egui::Frame::new().fill(palette.header))
+        .frame(egui::Frame::new())
         .resizable(false)
         .show(ui, |ui| bottom_bar(app, ui, &mut commands))
         .inner;
 
-    widgets::panel_header(ui, tr("Слои"));
     let opacity_edit = top_controls(app, ui, &mut commands);
     ui.add_space(4.0);
 

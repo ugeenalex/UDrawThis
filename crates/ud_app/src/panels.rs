@@ -250,24 +250,19 @@ pub fn toolbar(app: &mut UDrawApp, ui: &mut egui::Ui) {
 
 /// Правая панель: инструмент, оформление, кисти; внизу — настройки проекта.
 pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    let palette = theme::palette(ui.ctx());
-    egui::Panel::bottom("project-settings").frame(egui::Frame::new().fill(palette.panel)).resizable(false).show(
-        ui,
-        |ui| {
-            widgets::panel_body(ui, |ui| {
-                widgets::section(
-                    ui,
-                    "project",
-                    tr("Настройки проекта"),
-                    |ui| {
-                        uare_ui::controls::help(ui, tr("Размер холста = размер рабочей области при экспорте PNG"));
-                    },
-                    |ui| project_settings(app, ui),
-                );
-            });
-        },
-    );
-    widgets::panel_header(ui, tr("Свойства"));
+    egui::Panel::bottom("project-settings").frame(egui::Frame::new()).resizable(false).show(ui, |ui| {
+        widgets::panel_body(ui, |ui| {
+            widgets::section(
+                ui,
+                "project",
+                tr("Настройки проекта"),
+                |ui| {
+                    uare_ui::controls::help(ui, tr("Размер холста = размер рабочей области при экспорте PNG"));
+                },
+                |ui| project_settings(app, ui),
+            );
+        });
+    });
     egui::ScrollArea::vertical().id_salt("properties").show(ui, |ui| {
         widgets::panel_body(ui, |ui| {
             if app.tools.kind() == ToolKind::Pencil {

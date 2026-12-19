@@ -1,7 +1,7 @@
 //! Компоненты интерфейса из §6 гайда UKeyAnimate.
 
-use crate::theme::{self, HEADER_HEIGHT, ICON_BUTTON, ICON_SIZE, LABEL_WIDTH, LIST_ROW_HEIGHT, ROW_HEIGHT};
-use eframe::egui::{self, Align2, Color32, CornerRadius, ImageSource, Rect, Sense, Stroke, Vec2, emath};
+use crate::theme::{self, ICON_BUTTON, ICON_SIZE, LABEL_WIDTH, LIST_ROW_HEIGHT, ROW_HEIGHT};
+use eframe::egui::{self, Color32, CornerRadius, ImageSource, Rect, Sense, Stroke, Vec2, emath};
 use std::ops::RangeInclusive;
 
 /// Числовое поле со значением из документа. Диапазон ограничивает только ввод:
@@ -15,23 +15,10 @@ pub fn value_field<N: emath::Numeric>(value: &mut N, range: RangeInclusive<N>) -
 /// Отступ содержимого панели слева и справа.
 pub const PANEL_MARGIN: f32 = 10.0;
 
-/// Заголовок панели: полужирное название на фоне панели, без полосы (общий стиль `uare-ui`).
-pub fn panel_header(ui: &mut egui::Ui, title: &str) {
-    let p = theme::palette(ui.ctx());
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEADER_HEIGHT + 4.0), Sense::hover());
-    ui.painter().text(
-        rect.left_center() + Vec2::new(PANEL_MARGIN + 2.0, 0.0),
-        Align2::LEFT_CENTER,
-        title,
-        uare_ui::theme::title(),
-        p.text,
-    );
-}
-
-/// Содержимое панели с полями §4: слева и справа 10, сверху 0.
+/// Содержимое панели: поля по бокам задаёт плавающая панель (`uare_ui::float`), здесь —
+/// только отступы сверху и снизу.
 pub fn panel_body<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 8 }).show(ui, add).inner
+    egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 2, bottom: 4 }).show(ui, add).inner
 }
 
 /// Кнопка-иконка секции или строки списка: без рамки, 24×24.

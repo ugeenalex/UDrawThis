@@ -24,6 +24,39 @@ pub struct AppConfig {
     pub pencil_smoothing: f64,
     /// Размер холста последнего созданного файла — им открывается стартовый экран.
     pub new_size: [u32; 2],
+    /// Плавающие панели: развёрнута ли и ширина.
+    pub panels: Panels,
+}
+
+/// Состояние плавающей панели в настройках.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PanelState {
+    pub open: bool,
+    pub size: f32,
+}
+
+impl PanelState {
+    pub fn dock(self) -> uare_ui::float::Dock {
+        uare_ui::float::Dock { open: self.open, size: self.size }
+    }
+
+    pub fn from_dock(d: uare_ui::float::Dock) -> Self {
+        Self { open: d.open, size: d.size.round() }
+    }
+}
+
+/// «Слои» слева, «Свойства» справа.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Panels {
+    pub left: PanelState,
+    pub right: PanelState,
+}
+
+impl Default for Panels {
+    fn default() -> Self {
+        Self { left: PanelState { open: true, size: 280.0 }, right: PanelState { open: true, size: 330.0 } }
+    }
 }
 
 impl Default for AppConfig {
@@ -36,6 +69,7 @@ impl Default for AppConfig {
             tablet_x11: true,
             pencil_smoothing: 0.5,
             new_size: [512, 512],
+            panels: Panels::default(),
         }
     }
 }
