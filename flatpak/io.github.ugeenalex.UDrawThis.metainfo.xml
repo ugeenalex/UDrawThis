@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.7" date="2026-12-19">
+      <description>
+        <p>New app icon.</p>
+      </description>
+    </release>
     <release version="0.14.6" date="2026-12-19">
       <description>
         <p>One Export window (File → Export…, Ctrl+E) with tabs: artboard, layers, selection and UKeyAnimate, each with its own settings, preview and destination. Export again (Ctrl+Shift+E) repeats the last export without the window and replaces Update in UKeyAnimate.</p>
