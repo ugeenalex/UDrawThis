@@ -29,72 +29,33 @@ fn menu_item(ui: &mut egui::Ui, text: &str, shortcut: &str) -> bool {
 }
 
 pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    let work = app.start.is_none();
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button(tr("Файл"), |ui| {
             ui.set_min_width(MENU_W);
-            if menu_item(ui, "Новый", &sc::NEW.label()) {
-                app.new_tab();
+            if menu_item(ui, "Новый…", &sc::NEW.label()) {
+                app.open_start();
             }
             if menu_item(ui, "Открыть…", &sc::OPEN.label()) {
                 app.open_dialog();
             }
             recent_menu(app, ui);
-            if menu_item(ui, "Закрыть вкладку", &sc::CLOSE_TAB.label()) {
-                app.request_close_tab(app.tabs.active());
-            }
-            ui.separator();
-            if menu_item(ui, "Сохранить", &sc::SAVE.label()) {
-                app.save();
-            }
-            if menu_item(ui, "Сохранить как…", &sc::SAVE_AS.label()) {
-                app.save_as();
-            }
-            ui.separator();
-            if menu_item(ui, "Экспорт в UKeyAnimate (.ukey)…", "") {
-                app.export_ukey_as();
-            }
-            let update = app.doc.doc.export.ukey.as_ref().map_or_else(
-                || tr("Обновить в UKeyAnimate").to_owned(),
-                |p| tf("Обновить {}", &[&p.file_name().unwrap_or_default().to_string_lossy()]),
-            );
-            if menu::item(ui, &update, &sc::EXPORT.label()).clicked() {
-                app.update_ukey_export();
-            }
-            ui.menu_button(tr("Экспорт PNG"), |ui| {
-                ui.set_min_width(MENU_W);
-                let selection = app.selection.clone();
-                export_dialog::menu_item(app, ui, "Рабочая область…", ExportKind::Artboard, selection.clone());
-                export_dialog::menu_item(app, ui, "Слои по отдельности…", ExportKind::Layers, selection.clone());
-                export_dialog::menu_item(app, ui, "Выделенное…", ExportKind::Selection, selection);
-            });
+            // на стартовом экране документа нет — команды над ним недоступны
+            ui.add_enabled_ui(work, |ui| file_doc_items(app, ui));
             ui.separator();
             if menu_item(ui, "Выход", &sc::QUIT.label()) {
                 app.request_quit(&ui.ctx().clone());
             }
         });
-        ui.menu_button(tr("Правка"), |ui| {
-            ui.set_min_width(MENU_W);
-            crate::edit::history_items(app, ui);
-            ui.separator();
-            crate::edit::selection_items(app, ui);
+        ui.add_enabled_ui(work, |ui| {
+            ui.menu_button(tr("Правка"), |ui| {
+                ui.set_min_width(MENU_W);
+                crate::edit::history_items(app, ui);
+                ui.separator();
+                crate::edit::selection_items(app, ui);
+            })
         });
-        ui.menu_button(tr("Вид"), |ui| {
-            ui.set_min_width(MENU_W);
-            if menu::row(ui, true, Mark::Space, tr("Приблизить"), &sc::ZOOM_IN.label()).clicked() {
-                app.zoom_canvas(1.25);
-            }
-            if menu::row(ui, true, Mark::Space, tr("Отдалить"), &sc::ZOOM_OUT.label()).clicked() {
-                app.zoom_canvas(0.8);
-            }
-            if menu::row(ui, true, Mark::Space, "100 %", &sc::ZOOM_100.label()).clicked() {
-                app.zoom_canvas(1.0 / app.canvas.view.zoom);
-            }
-            if menu::row(ui, true, Mark::Space, tr("Вписать холст"), &sc::ZOOM_FIT.label()).clicked() {
-                app.canvas.fit_requested = true;
-            }
-            ui.separator();
-            view_toggles(app, ui);
-        });
+        ui.add_enabled_ui(work, |ui| ui.menu_button(tr("Вид"), |ui| view_menu(app, ui)));
         ui.menu_button(tr("Настройки"), |ui| settings_menu(app, ui));
         ui.menu_button(tr("Справка"), |ui| {
             ui.set_min_width(MENU_W);
@@ -103,6 +64,57 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
         });
     });
+}
+
+/// Команды «Файла» над открытым документом: закрыть, сохранить, экспорт.
+fn file_doc_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    if menu_item(ui, "Закрыть вкладку", &sc::CLOSE_TAB.label()) {
+        app.request_close_tab(app.tabs.active());
+    }
+    ui.separator();
+    if menu_item(ui, "Сохранить", &sc::SAVE.label()) {
+        app.save();
+    }
+    if menu_item(ui, "Сохранить как…", &sc::SAVE_AS.label()) {
+        app.save_as();
+    }
+    ui.separator();
+    if menu_item(ui, "Экспорт в UKeyAnimate (.ukey)…", "") {
+        app.export_ukey_as();
+    }
+    let update = app.doc.doc.export.ukey.as_ref().map_or_else(
+        || tr("Обновить в UKeyAnimate").to_owned(),
+        |p| tf("Обновить {}", &[&p.file_name().unwrap_or_default().to_string_lossy()]),
+    );
+    if menu::item(ui, &update, &sc::EXPORT.label()).clicked() {
+        app.update_ukey_export();
+    }
+    ui.menu_button(tr("Экспорт PNG"), |ui| {
+        ui.set_min_width(MENU_W);
+        let selection = app.selection.clone();
+        export_dialog::menu_item(app, ui, "Рабочая область…", ExportKind::Artboard, selection.clone());
+        export_dialog::menu_item(app, ui, "Слои по отдельности…", ExportKind::Layers, selection.clone());
+        export_dialog::menu_item(app, ui, "Выделенное…", ExportKind::Selection, selection);
+    });
+}
+
+/// Меню «Вид»: масштаб холста и переключатели линеек, направляющих, привязки.
+fn view_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    ui.set_min_width(MENU_W);
+    if menu::row(ui, true, Mark::Space, tr("Приблизить"), &sc::ZOOM_IN.label()).clicked() {
+        app.zoom_canvas(1.25);
+    }
+    if menu::row(ui, true, Mark::Space, tr("Отдалить"), &sc::ZOOM_OUT.label()).clicked() {
+        app.zoom_canvas(0.8);
+    }
+    if menu::row(ui, true, Mark::Space, "100 %", &sc::ZOOM_100.label()).clicked() {
+        app.zoom_canvas(1.0 / app.canvas.view.zoom);
+    }
+    if menu::row(ui, true, Mark::Space, tr("Вписать холст"), &sc::ZOOM_FIT.label()).clicked() {
+        app.canvas.fit_requested = true;
+    }
+    ui.separator();
+    view_toggles(app, ui);
 }
 
 /// «Недавние файлы»: имя файла, справа — папка, полный путь во всплывающей подсказке.
@@ -484,18 +496,23 @@ pub fn status_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
         .map_or_else(|| tr("Перетаскивайте холст").to_owned(), |t| tr_msg(t.hint()).into_owned());
     // Справа — масштаб и координаты, слева в остатке — сообщение, обрезанное по ширине.
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.label(RichText::new(format!("{:.0} %", app.canvas.view.zoom * 100.0)).color(p.text_weak));
-        ui.label(RichText::new(tr(app.canvas.backend().label())).color(p.text_weak))
-            .on_hover_text(tr("Чем рисуется холст"));
-        if let Some(pos) = app.canvas.cursor_doc {
-            ui.label(RichText::new(format!("X {:.0}  Y {:.0}", pos.x, pos.y)).color(p.text_weak).monospace());
+        // масштаб, рендер и координаты — только когда виден холст
+        if app.start.is_none() {
+            ui.label(RichText::new(format!("{:.0} %", app.canvas.view.zoom * 100.0)).color(p.text_weak));
+            ui.label(RichText::new(tr(app.canvas.backend().label())).color(p.text_weak))
+                .on_hover_text(tr("Чем рисуется холст"));
+            if let Some(pos) = app.canvas.cursor_doc {
+                ui.label(RichText::new(format!("X {:.0}  Y {:.0}", pos.x, pos.y)).color(p.text_weak).monospace());
+            }
         }
         if !app.status.text.is_empty() && widgets::icon_button(ui, icons::CLOSE, true, tr("Скрыть сообщение")).clicked()
         {
             app.status.text.clear();
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let (text, color) = if app.status.text.is_empty() {
+            let (text, color) = if app.status.text.is_empty() && app.start.is_some() {
+                (String::new(), p.text_weak)
+            } else if app.status.text.is_empty() {
                 (hint.clone(), p.text_weak)
             } else {
                 let color = if app.status.is_error { ui.visuals().error_fg_color } else { p.text_weak };

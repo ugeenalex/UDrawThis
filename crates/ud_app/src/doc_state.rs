@@ -36,11 +36,11 @@ impl Default for DocState {
 }
 
 impl DocState {
-    /// Новый документ: имена слоя и кистей на языке интерфейса.
+    /// Новый документ с заданным холстом (стартовый экран): имена слоя и кистей на языке интерфейса.
     #[must_use]
-    pub fn new_document() -> Self {
+    pub fn new_sized(canvas: Canvas) -> Self {
         let brushes = BrushDef::defaults_named(tr("Сужение"), tr("Каллиграфия"));
-        let doc = Document::with_defaults(Canvas::default(), &format!("{} 1", tr("Слой")), brushes);
+        let doc = Document::with_defaults(canvas, &format!("{} 1", tr("Слой")), brushes);
         static UNTITLED: AtomicU32 = AtomicU32::new(1);
         Self { doc, untitled: UNTITLED.fetch_add(1, Ordering::Relaxed), ..Self::default() }
     }

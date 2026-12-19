@@ -127,10 +127,22 @@ impl UDrawApp {
         self.unpark(DocSession::new(doc));
     }
 
-    /// Новый документ в новой вкладке.
-    pub(crate) fn new_tab(&mut self) {
-        self.open_tab(DocState::new_document());
-        self.info("Новый документ");
+    /// Документ в новой вкладке, а вместо заглушки стартового экрана — на её месте.
+    /// Стартовый экран закрывается.
+    pub(crate) fn add_doc(&mut self, doc: DocState) {
+        if self.blank {
+            self.blank = false;
+            self.replace_active(doc);
+        } else {
+            self.open_tab(doc);
+        }
+        self.start = None;
+    }
+
+    /// Ctrl+N, «Файл → Новый…», «+»: стартовый экран с последним созданным размером.
+    pub(crate) fn open_start(&mut self) {
+        let [w, h] = self.config.new_size;
+        self.start = Some(uare_ui::start::StartScreen::new(w, h));
     }
 
     /// Вкладка, где уже открыт файл `path`.
@@ -141,11 +153,6 @@ impl UDrawApp {
     /// Документ вкладки `i`: живой у активной, припаркованный у остальных.
     pub(crate) fn tab_doc(&self, i: usize) -> &DocState {
         if i == self.tabs.active { &self.doc } else { self.tabs.parked(i).unwrap_or(&self.doc) }
-    }
-
-    /// Пустая нетронутая вкладка: открытый файл заменит её, а не встанет рядом.
-    pub(crate) fn active_is_pristine(&self) -> bool {
-        self.doc.path.is_none() && !self.doc.is_dirty() && self.doc.history.undo_label().is_none()
     }
 
     /// Закрывает вкладку; с несохранёнными изменениями сначала спрашивает.
@@ -166,11 +173,13 @@ impl UDrawApp {
         }
     }
 
-    /// Закрывает активную вкладку без вопросов. Последняя вкладка заменяется новым документом.
+    /// Закрывает активную вкладку без вопросов. Вместо последней — заглушка и стартовый экран.
     pub(crate) fn close_active_tab(&mut self) {
         let _closed = self.park();
         if self.tabs.slots.len() == 1 {
-            self.unpark(DocSession::new(DocState::new_document()));
+            self.unpark(DocSession::new(DocState::default()));
+            self.blank = true;
+            self.open_start();
             return;
         }
         self.tabs.slots.remove(self.tabs.active);
@@ -209,7 +218,7 @@ pub fn tab_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
     match uare_ui::tabs::bar(ui, &infos, app.tabs.active()) {
         Some(TabAction::Select(i)) => app.switch_tab(i),
         Some(TabAction::Close(i)) => app.request_close_tab(i),
-        Some(TabAction::New) => app.new_tab(),
+        Some(TabAction::New) => app.open_start(),
         None => {}
     }
 }

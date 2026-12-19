@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.4" date="2026-12-19">
+      <description>
+        <p>New start screen instead of an empty file: pick the canvas size from presets (square, mobile, desktop, video HD to 4K) or enter your own, and reopen recent files. It opens at launch, with Ctrl+N or the + tab button, and after the last tab is closed; the last created size is remembered.</p>
+      </description>
+    </release>
     <release version="0.14.3" date="2026-12-19">
       <description>
         <p>The mouse wheel now zooms the canvas around the cursor (Shift+wheel scrolls sideways), holding the wheel pans, as in UKeyAnimate. Tabs, the About window with the update check and pen tablet support now come from the shared uare-ui crate.</p>

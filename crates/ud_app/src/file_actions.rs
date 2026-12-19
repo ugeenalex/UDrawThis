@@ -32,21 +32,18 @@ impl UDrawApp {
     }
 
     /// Открывает файл во вкладке: уже открытый — переключением на его вкладку,
-    /// пустая нетронутая вкладка заменяется.
+    /// заглушка под стартовым экраном заменяется.
     pub(crate) fn open_path(&mut self, path: &Path) {
         let path = canonical(path).unwrap_or_else(|| path.to_owned());
         if let Some(i) = self.tab_with_path(&path) {
+            self.start = None;
             self.switch_tab(i);
             return;
         }
         match ud_io::load(&path) {
             Ok(doc) => {
                 let opened = DocState::opened(doc, path.clone());
-                if self.active_is_pristine() {
-                    self.replace_active(opened)
-                } else {
-                    self.open_tab(opened)
-                }
+                self.add_doc(opened);
                 self.remember_recent(&path);
                 self.info(format!("Открыт {}", path.display()));
             }
