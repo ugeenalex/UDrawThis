@@ -77,6 +77,11 @@ pub struct UDrawApp {
     /// Скопированное оформление («Скопировать свойства»), общее для всех вкладок.
     pub(crate) style_clipboard: Option<crate::transfer::StyleClip>,
     pub(crate) allow_close: bool,
+    /// Стартовый экран: размер нового файла и недавние файлы. `None` — работа с вкладками.
+    pub(crate) start: Option<uare_ui::start::StartScreen>,
+    /// Единственная вкладка — заглушка под стартовым экраном (запуск или закрыта последняя);
+    /// её заменит первый созданный или открытый файл.
+    pub(crate) blank: bool,
     /// Жест правки из панели (ползунок, цвет, поле): один шаг истории до отпускания.
     ui_group: Option<GroupKey>,
     /// Сдвиг стрелками: пока стрелки зажаты или нажимаются подряд — один шаг истории.
@@ -98,7 +103,8 @@ impl UDrawApp {
         canvas.tablet = uare_ui::tablet::Tablet::start(cc);
         let settings = ToolSettings { smoothing: config.pencil_smoothing.clamp(0.0, 1.0), ..ToolSettings::default() };
         let mut app = Self {
-            doc: DocState::new_document(),
+            // заглушка под стартовым экраном; без номера «Без имени N», его получит созданный файл
+            doc: DocState::default(),
             canvas,
             tools: ToolBox::default(),
             settings,
@@ -123,14 +129,21 @@ impl UDrawApp {
             tabs: Tabs::default(),
             style_clipboard: None,
             allow_close: false,
+            start: None,
+            blank: false,
             ui_group: None,
             nudge_group: None,
             snap_cache: SnapCache::default(),
             title: String::new(),
         };
         app.apply_config(&cc.egui_ctx);
+        app.blank = true;
         for path in files {
             app.open_path(&path);
+        }
+        // без файлов (или ни один не открылся) — стартовый экран
+        if app.blank {
+            app.open_start();
         }
         app.after_change();
         app
@@ -411,6 +424,16 @@ impl UDrawApp {
         let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
         // общая таблица сочетаний UDrawThis и UKeyAnimate; модификаторы сравниваются точно
         let on = |s: &uare_ui::shortcuts::Shortcut| s.pressed(ctx);
+        if self.start.is_some() {
+            // стартовый экран: только файлы и выход, документа под ним нет
+            if on(&sc::OPEN) {
+                self.open_dialog();
+            }
+            if on(&sc::QUIT) {
+                self.request_quit(ctx);
+            }
+            return;
+        }
 
         if on(&sc::SAVE_AS) {
             self.save_as();
@@ -423,7 +446,7 @@ impl UDrawApp {
             self.undo();
         }
         if on(&sc::NEW) {
-            self.new_tab();
+            self.open_start();
         }
         if on(&sc::OPEN) {
             self.open_dialog();
@@ -751,17 +774,27 @@ impl eframe::App for UDrawApp {
 
         let bar = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(6, 2));
         egui::Panel::top("menu").frame(bar(palette.bg)).show(ui, |ui| panels::menu_bar(self, ui));
-        // Вкладки — над всей рабочей областью (слои, холст, свойства), как в UKeyAnimate.
-        egui::Panel::top("tabs")
-            .frame(egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin {
-                left: 4,
-                right: 4,
-                top: 4,
-                bottom: 0,
-            }))
-            .resizable(false)
-            .show(ui, |ui| crate::tabs::tab_bar(self, ui));
+        // Вкладки — над всей рабочей областью (слои, холст, свойства), как в UKeyAnimate;
+        // над стартовым экраном — только если есть открытые файлы.
+        if self.start.is_none() || !self.blank {
+            egui::Panel::top("tabs")
+                .frame(egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin {
+                    left: 4,
+                    right: 4,
+                    top: 4,
+                    bottom: 0,
+                }))
+                .resizable(false)
+                .show(ui, |ui| crate::tabs::tab_bar(self, ui));
+        }
         egui::Panel::bottom("status").frame(bar(palette.bg)).show(ui, |ui| panels::status_bar(self, ui));
+
+        if self.start.is_some() {
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| crate::start::show(self, ui));
+            self.about.ui(&ctx);
+            self.show_pending_dialog(&ctx);
+            return;
+        }
 
         let side = egui::Frame::new().fill(palette.panel);
         egui::Panel::left("layers")

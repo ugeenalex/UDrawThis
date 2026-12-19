@@ -27,6 +27,7 @@ mod picker;
 mod recent;
 mod settings;
 mod shape_props;
+mod start;
 mod swatches;
 mod tabs;
 mod theme;

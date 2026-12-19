@@ -45,6 +45,12 @@ impl AboutWindow {
         })
     }
 
+    /// Логотип программы как картинка egui заданного размера (стартовый экран).
+    pub fn logo_source(&mut self, ctx: &egui::Context, size: f32) -> egui::ImageSource<'static> {
+        let logo = self.logo(ctx).id();
+        egui::ImageSource::Texture(egui::load::SizedTexture::new(logo, Vec2::splat(size)))
+    }
+
     pub fn ui(&mut self, ctx: &egui::Context) {
         if !self.inner.open {
             return;
