@@ -118,7 +118,9 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         ui,
         "pathfinder",
         tr("Обработка контуров"),
-        |_| {},
+        |ui| {
+            uare_ui::controls::help(ui, tr("Результат берёт оформление верхней фигуры, при вычитании — нижней"));
+        },
         |ui| {
             ui.horizontal(|ui| {
                 for op in BoolOp::ALL {
@@ -128,7 +130,6 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                     }
                 }
             });
-            widgets::hint(ui, tr("Результат берёт оформление верхней фигуры, при вычитании — нижней"));
         },
     );
     if let Some(op) = chosen {

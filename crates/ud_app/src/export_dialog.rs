@@ -335,13 +335,13 @@ fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, 
     match dialog.kind {
         ExportKind::Artboard => {
             ui.add_enabled_ui(has_background, |ui| {
-                ui.checkbox(&mut dialog.options.background, tr("Фон холста"));
+                uare_ui::controls::switch_row(ui, tr("Фон холста"), &mut dialog.options.background);
             });
         }
         ExportKind::Layers => {
-            ui.checkbox(&mut dialog.options.crop, tr("Обрезать по объектам"))
+            uare_ui::controls::switch_row(ui, tr("Обрезать по объектам"), &mut dialog.options.crop)
                 .on_hover_text(tr("Иначе каждый слой размером с рабочую область"));
-            ui.checkbox(&mut dialog.options.visible_only, tr("Только видимые слои"));
+            uare_ui::controls::switch_row(ui, tr("Только видимые слои"), &mut dialog.options.visible_only);
             if dialog.options.crop {
                 padding(ui, &mut dialog.options);
             }
@@ -350,7 +350,7 @@ fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, 
             widgets::hint(ui, &tf("Выделено: {}", &[&dialog.nodes.len()]));
             padding(ui, &mut dialog.options);
             if dialog.nodes.len() > 1 {
-                ui.checkbox(&mut dialog.separate, tr("Каждый отдельным файлом"));
+                uare_ui::controls::switch_row(ui, tr("Каждый отдельным файлом"), &mut dialog.separate);
             }
         }
         ExportKind::Ukey => {}

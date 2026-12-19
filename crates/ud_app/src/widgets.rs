@@ -1,6 +1,5 @@
 //! Компоненты интерфейса из §6 гайда UKeyAnimate.
 
-use crate::icons;
 use crate::theme::{self, HEADER_HEIGHT, ICON_BUTTON, ICON_SIZE, LABEL_WIDTH, LIST_ROW_HEIGHT, ROW_HEIGHT};
 use eframe::egui::{self, Align2, Color32, CornerRadius, ImageSource, Rect, Sense, Stroke, Vec2, emath};
 use std::ops::RangeInclusive;
@@ -102,8 +101,8 @@ pub fn tool_button(ui: &mut egui::Ui, source: ImageSource<'static>, selected: bo
     response.on_hover_text(tooltip)
 }
 
-/// Секция: шеврон и полужирная подпись приглушённым цветом. Клик по строке сворачивает.
-/// `buttons` рисуются справа в строке заголовка (справа налево).
+/// Секция «Свойств» — карточка из `uare-ui`: шеврон, полужирная подпись, кнопки справа в
+/// заголовке (справа налево), содержимое на фоне `card`. Клик по заголовку сворачивает.
 pub fn section(
     ui: &mut egui::Ui,
     id: &str,
@@ -111,41 +110,11 @@ pub fn section(
     buttons: impl FnOnce(&mut egui::Ui),
     body: impl FnOnce(&mut egui::Ui),
 ) {
-    let p = theme::palette(ui.ctx());
-    let id = ui.make_persistent_id(id);
-    let mut open = ui.data_mut(|d| *d.get_persisted_mut_or(id, true));
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEADER_HEIGHT), Sense::click());
-    if response.clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_persisted(id, open));
-    }
-    let chevron = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
-    let chevron_rect = Rect::from_center_size(rect.left_center() + Vec2::new(7.0, 0.0), Vec2::splat(12.0));
-    egui::Image::new(chevron).tint(p.text_weak).paint_at(ui, chevron_rect);
-
-    // Кнопки поверх строки заголовка, справа.
-    let mut buttons_ui =
-        ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    buttons(&mut buttons_ui);
-    let text_right =
-        if buttons_ui.min_rect().width() > 0.0 { buttons_ui.min_rect().left() - 6.0 } else { rect.right() };
-    let text_rect = Rect::from_min_max(rect.min + Vec2::new(20.0, 0.0), egui::pos2(text_right, rect.bottom()));
-    ui.painter_at(text_rect).text(
-        text_rect.left_center(),
-        Align2::LEFT_CENTER,
-        title,
-        uare_ui::theme::section_title(),
-        p.text_weak,
-    );
-
-    if open {
-        body(ui);
-        ui.add_space(8.0);
-    }
+    uare_ui::controls::card(ui, id, title, buttons, body);
 }
 
-/// Строка свойства: подпись в колонке 104 (`text_weak`), справа содержимое.
+/// Строка свойства: подпись в колонке 104 (`text_weak`), справа содержимое; ползунки в ней
+/// заливаются цветом акцента.
 pub fn prop_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let p = theme::palette(ui.ctx());
     ui.allocate_ui_with_layout(
@@ -160,6 +129,8 @@ pub fn prop_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::U
                     ui.label(egui::RichText::new(label).color(p.text_weak));
                 },
             );
+            // ползунки в строке — с заливкой цвета акцента, как в UKeyAnimate
+            uare_ui::controls::slider_style(ui);
             add(ui)
         },
     )

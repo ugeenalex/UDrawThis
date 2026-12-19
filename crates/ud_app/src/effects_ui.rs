@@ -194,7 +194,7 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
             params(ui, &mut edited.kind);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.checkbox(&mut edited.enabled, tr("Включён"));
+                ui.add(uare_ui::controls::Switch::new(&mut edited.enabled, tr("Включён")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(tr("Удалить")).clicked() {
                         remove = true;
@@ -254,13 +254,11 @@ fn params(ui: &mut egui::Ui, kind: &mut EffectKind) {
         EffectKind::Noise { amount, distribution, monochromatic, .. } => {
             widgets::prop_row(ui, tr("Количество"), |ui| ui.add(slider(amount, 0.0..=100.0, " %")));
             widgets::prop_row(ui, tr("Распределение"), |ui| {
-                for d in NoiseDistribution::ALL {
-                    ui.radio_value(distribution, d, tr(d.label()));
-                }
+                let opts = NoiseDistribution::ALL.map(|d| (d, tr(d.label())));
+                uare_ui::controls::segmented(ui, distribution, &opts);
             });
             widgets::prop_row(ui, tr("Цвет"), |ui| {
-                ui.radio_value(monochromatic, false, tr("Цветной"));
-                ui.radio_value(monochromatic, true, tr("Монохромный"));
+                uare_ui::controls::segmented(ui, monochromatic, &[(false, tr("Цветной")), (true, tr("Монохромный"))]);
             });
         }
     }

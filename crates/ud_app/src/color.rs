@@ -297,6 +297,7 @@ pub fn swatches_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let target = app.color.target;
     let mut add = None;
     let buttons = |ui: &mut egui::Ui| {
+        uare_ui::controls::help(ui, tr("Клик задаёт цвет выбранной цели, правый клик — удалить"));
         if widgets::icon_button(ui, icons::PLUS, shown.color(target).is_some(), tr("Добавить текущий цвет в образцы"))
             .clicked()
         {
@@ -307,13 +308,11 @@ pub fn swatches_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut removed = None;
     widgets::section(ui, "swatches", tr("Образцы"), buttons, |ui| {
         let p = theme::palette(ui.ctx());
-        ui.horizontal(|ui| {
-            for t in [ColorTarget::Fill, ColorTarget::Stroke] {
-                if ui.add(egui::Button::selectable(target == t, tr(t.label()))).clicked() {
-                    app.color.target = t;
-                }
-            }
-        });
+        let mut t = target;
+        let opts = [ColorTarget::Fill, ColorTarget::Stroke].map(|t| (t, tr(t.label())));
+        if uare_ui::controls::segmented(ui, &mut t, &opts).changed() {
+            app.color.target = t;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(4.0);
             let cell = Vec2::splat(20.0);
@@ -341,7 +340,6 @@ pub fn swatches_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 });
             }
         });
-        widgets::hint(ui, tr("Клик задаёт цвет выбранной цели, правый клик — удалить"));
     });
     if let Some(color) = add {
         add_swatch(app, to_rgba8(color));

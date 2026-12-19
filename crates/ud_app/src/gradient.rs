@@ -105,9 +105,8 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     };
     widgets::section(ui, "gradient", tr("Градиент"), buttons, |ui| {
         widgets::prop_row(ui, tr("Применить к"), |ui| {
-            for t in [ColorTarget::Fill, ColorTarget::Stroke] {
-                ui.selectable_value(&mut target, t, tr(t.label()));
-            }
+            let opts = [ColorTarget::Fill, ColorTarget::Stroke].map(|t| (t, tr(t.label())));
+            uare_ui::controls::segmented(ui, &mut target, &opts);
         });
         match &current {
             Some(gradient) => body_action = editor(ui, gradient, &mut active, on_canvas, picking),

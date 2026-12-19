@@ -231,10 +231,11 @@ fn brush_editor(ui: &mut egui::Ui, doc: &Document, def: &mut BrushDef) {
                 )
             });
             widgets::prop_row(ui, tr("По направлению"), |ui| {
-                ui.checkbox(rotate, "").on_hover_text(tr("Поворачивать штамп вдоль пути"))
+                ui.add(uare_ui::controls::Switch::new(rotate, "")).on_hover_text(tr("Поворачивать штамп вдоль пути"))
             });
             widgets::prop_row(ui, tr("Цвет обводки"), |ui| {
-                ui.checkbox(tint, "").on_hover_text(tr("Красить картинку цветом обводки, её альфа служит маской"))
+                ui.add(uare_ui::controls::Switch::new(tint, ""))
+                    .on_hover_text(tr("Красить картинку цветом обводки, её альфа служит маской"))
             });
         }
     }

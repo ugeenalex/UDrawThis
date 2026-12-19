@@ -231,7 +231,15 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
         ui,
         |ui| {
             widgets::panel_body(ui, |ui| {
-                widgets::section(ui, "project", tr("Настройки проекта"), |_| {}, |ui| project_settings(app, ui));
+                widgets::section(
+                    ui,
+                    "project",
+                    tr("Настройки проекта"),
+                    |ui| {
+                        uare_ui::controls::help(ui, tr("Размер холста = размер рабочей области при экспорте PNG"));
+                    },
+                    |ui| project_settings(app, ui),
+                );
             });
         },
     );
@@ -243,7 +251,9 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                     ui,
                     "tool",
                     tr(app.tools.kind().name()),
-                    |_| {},
+                    |ui| {
+                        uare_ui::controls::help(ui, tr("Сглаживание действует на новые штрихи"));
+                    },
                     |ui| {
                         widgets::prop_row(ui, tr("Сглаживание"), |ui| {
                             let mut percent = app.settings.smoothing * 100.0;
@@ -262,8 +272,7 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                                 app.update_config(&ctx, |c| c.pencil_smoothing = smoothing);
                             }
                         });
-                        widgets::hint(ui, tr("Действует на новые штрихи"));
-                        ui.checkbox(&mut app.settings.pressure, tr("Нажим пера"))
+                        ui.add(uare_ui::controls::Switch::new(&mut app.settings.pressure, tr("Нажим пера")))
                             .on_hover_text(tr("Сила нажима пера планшета меняет толщину штриха"));
                     },
                 );
@@ -312,7 +321,8 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 crate::picker::open(app, target);
             }
             let mut on = edit.color(target).is_some();
-            if ui.checkbox(&mut on, "").on_hover_text(tr("Включить или выключить")).changed() {
+            if ui.add(uare_ui::controls::Switch::new(&mut on, "")).on_hover_text(tr("Включить или выключить")).changed()
+            {
                 edit.set_color(target, on.then(|| edit.raw_color(target)));
             }
         });
@@ -396,12 +406,11 @@ fn align(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let count = ud_tools::align::units(&app.doc.doc, &app.selection, app.merged_selection).len();
     let mut to = app.settings.align_to;
     widgets::prop_row(ui, tr("Относительно"), |ui| {
-        let label = |t: AlignTo| tr(if t == AlignTo::Canvas { "Холста" } else { "Выделенного" });
-        egui::ComboBox::from_id_salt("align-to").selected_text(label(to)).show_ui(ui, |ui| {
-            for t in [AlignTo::Selection, AlignTo::Canvas] {
-                ui.selectable_value(&mut to, t, label(t));
-            }
-        });
+        uare_ui::controls::segmented(
+            ui,
+            &mut to,
+            &[(AlignTo::Selection, tr("Выделенного")), (AlignTo::Canvas, tr("Холста"))],
+        );
     });
     app.settings.align_to = to;
     type Row = (&'static str, [(Align, egui::ImageSource<'static>, &'static str); 4]);
@@ -468,7 +477,7 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let changed = (w, h) != (canvas.width, canvas.height);
     widgets::prop_row(ui, tr("Фон"), |ui| {
         let mut transparent = canvas.background.is_none();
-        if ui.checkbox(&mut transparent, tr("прозрачный")).changed() {
+        if ui.add(uare_ui::controls::Switch::new(&mut transparent, tr("прозрачный"))).changed() {
             let background = (!transparent).then_some(Rgba::WHITE);
             app.execute(Box::new(SetCanvas::new(Canvas { background, ..canvas })));
         }
@@ -477,7 +486,6 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
             app.canvas.fit_requested = true;
         }
     });
-    widgets::hint(ui, tr("Размер холста = размер рабочей области при экспорте PNG"));
 }
 
 pub fn status_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {

@@ -403,7 +403,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("Распределить по вертикали", "Distribute vertically"),
     ("Один объект выравнивается по холсту", "A single object aligns to the canvas"),
     ("Линия идёт за пером на «поводке» и не повторяет дрожь руки. Больше — плавнее и меньше узлов", "The line follows the pen on a string and ignores hand jitter. Higher is smoother, with fewer nodes"),
-    ("Действует на новые штрихи", "Applies to new strokes"),
+    ("Сглаживание действует на новые штрихи", "Smoothing applies to new strokes"),
     ("Направляющая тянется из линейки, обратно в линейку — удалить", "Drag a guide out of a ruler, drag it back to remove"),
     // Разрезание и соединение контуров
     ("Разрезать в узле", "Split at node"),
