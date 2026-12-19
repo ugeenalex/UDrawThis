@@ -39,6 +39,9 @@ pub enum Focus {
     Layers,
 }
 
+/// Ширина всплывающего раздела у полосы слева от «Свойств».
+const DOCK_POPOVER_W: f32 = 300.0;
+
 pub struct UDrawApp {
     pub(crate) doc: DocState,
     pub(crate) canvas: CanvasView,
@@ -47,6 +50,8 @@ pub struct UDrawApp {
     pub(crate) config: AppConfig,
     /// Ширина плавающей панели, изменённая перетаскиванием, — в настройки по отпусканию мыши.
     panels_pending: Option<crate::config::Panels>,
+    /// Открытый раздел полосы слева от «Свойств».
+    dock_open: Option<usize>,
     /// «Файл → Недавние файлы», общий для всех вкладок и запусков.
     pub(crate) recent: crate::recent::RecentFiles,
     pub(crate) active_layer: Option<NodeId>,
@@ -112,6 +117,7 @@ impl UDrawApp {
             settings,
             config,
             panels_pending: None,
+            dock_open: None,
             recent: crate::recent::RecentFiles::load(),
             active_layer: None,
             selection: Vec::new(),
@@ -821,6 +827,14 @@ impl eframe::App for UDrawApp {
         let strip_w = 48.0;
         let mut free = place.free;
         free.min.x = free.min.x.max(strip_pos.x + strip_w);
+        // полоса разделов — слева от «Свойств» (под их значком, если свёрнуты)
+        let docks_pos = if dr.open {
+            egui::pos2(place.right.left() - uare_ui::float::GAP - uare_ui::float::STRIP_W, place.right.top())
+        } else {
+            egui::pos2(place.right.left(), place.right.bottom() + uare_ui::float::GAP)
+        };
+        let popover_w = if self.dock_open.is_some() { DOCK_POPOVER_W + uare_ui::float::GAP } else { 0.0 };
+        free.max.x = free.max.x.min(docks_pos.x - popover_w).max(free.min.x);
         self.canvas.free = Some(free);
 
         let render_state = frame.wgpu_render_state().cloned();
@@ -855,6 +869,27 @@ impl eframe::App for UDrawApp {
                 panels::properties(self, ui);
             },
         );
+        // разделы у полосы слева от «Свойств»: выравнивание, текстура, привязка, проект
+        let editable = self.selection.iter().any(|&id| self.doc.doc.is_editable(id));
+        let items = [
+            fl::DockItem {
+                icon: uare_ui::icons::ALIGN, title: tr("Выравнивание"), enabled: panels::can_align(self)
+            },
+            fl::DockItem { icon: uare_ui::icons::TEXTURE, title: tr("Текстура"), enabled: editable },
+            fl::DockItem { icon: uare_ui::icons::MAGNET, title: tr("Привязка"), enabled: true },
+            fl::DockItem {
+                icon: uare_ui::icons::ADJUSTMENTS, title: tr("Настройки проекта"), enabled: true
+            },
+        ];
+        let docks = fl::strip(&ctx, "udraw-docks", docks_pos, &items, &mut self.dock_open);
+        if let Some(i) = self.dock_open {
+            fl::popover(&ctx, "udraw-dock-pop", docks, DOCK_POPOVER_W, inner.bottom() - fl::GAP, |ui| match i {
+                0 => panels::align_section(self, ui),
+                1 => crate::images::texture_section(self, ui),
+                2 => panels::snap_section(self, ui),
+                _ => panels::project_section(self, ui),
+            });
+        }
         egui::Area::new(egui::Id::unique("udraw-toolstrip"))
             .order(egui::Order::Middle)
             .fixed_pos(strip_pos)

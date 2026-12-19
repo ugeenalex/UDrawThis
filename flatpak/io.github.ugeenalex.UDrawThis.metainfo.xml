@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.13" date="2026-12-20">
+      <description>
+        <p>Section strip next to Properties: alignment, texture, snapping and project settings open in pop-over panels.</p>
+      </description>
+    </release>
     <release version="0.14.12" date="2026-12-20">
       <description>
         <p>Floating panels: the canvas fills the window, Layers and Properties float above it and collapse into icons; the tool strip floats next to Layers.</p>

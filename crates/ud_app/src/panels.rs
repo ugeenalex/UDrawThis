@@ -141,7 +141,7 @@ fn recent_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
 
 /// «Привязка»: в заголовке — общий тумблер (Ctrl+Shift+;), ниже — к чему привязывать.
 /// Карандаш не привязывается никогда.
-fn snap_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
+pub fn snap_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let mut view = app.config.view;
     let on = view.snap;
@@ -248,21 +248,31 @@ pub fn toolbar(app: &mut UDrawApp, ui: &mut egui::Ui) {
     });
 }
 
-/// Правая панель: инструмент, оформление, кисти; внизу — настройки проекта.
+/// «Настройки проекта» — во всплывающем разделе у полосы слева от «Свойств».
+pub fn project_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    widgets::section(
+        ui,
+        "project",
+        tr("Настройки проекта"),
+        |ui| {
+            uare_ui::controls::help(ui, tr("Размер холста = размер рабочей области при экспорте PNG"));
+        },
+        |ui| project_settings(app, ui),
+    );
+}
+
+/// Выравнивание выделенного — во всплывающем разделе.
+pub fn align_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    widgets::section(ui, "align", tr("Выравнивание"), |_| {}, |ui| align(app, ui));
+}
+
+/// Есть ли что выравнивать.
+pub fn can_align(app: &UDrawApp) -> bool {
+    selection_bounds(&app.doc.doc, &app.selection).is_some()
+}
+
+/// Правая панель: инструмент, оформление, образцы, кисти.
 pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    egui::Panel::bottom("project-settings").frame(egui::Frame::new()).resizable(false).show(ui, |ui| {
-        widgets::panel_body(ui, |ui| {
-            widgets::section(
-                ui,
-                "project",
-                tr("Настройки проекта"),
-                |ui| {
-                    uare_ui::controls::help(ui, tr("Размер холста = размер рабочей области при экспорте PNG"));
-                },
-                |ui| project_settings(app, ui),
-            );
-        });
-    });
     egui::ScrollArea::vertical().id_salt("properties").show(ui, |ui| {
         widgets::panel_body(ui, |ui| {
             if app.tools.kind() == ToolKind::Pencil {
@@ -304,13 +314,9 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if selection_bounds(&app.doc.doc, &app.selection).is_some() {
                 widgets::section(ui, "transform", tr("Трансформация"), |_| {}, |ui| transform(app, ui));
             }
-            if selection_bounds(&app.doc.doc, &app.selection).is_some() {
-                widgets::section(ui, "align", tr("Выравнивание"), |_| {}, |ui| align(app, ui));
-            }
-            snap_section(app, ui);
+
             crate::shape_props::section(app, ui);
             widgets::section(ui, "appearance", &title, |_| {}, |ui| appearance(app, ui));
-            crate::images::texture_section(app, ui);
             crate::gradient::section(app, ui);
             crate::pathfinder::section(app, ui);
             color::swatches_section(app, ui);
