@@ -34,9 +34,6 @@ const PAIRS: &[(&str, &str)] = &[
     ("Только видимые слои", "Visible layers only"),
     ("Выделено: {}", "Selected: {}"),
     ("Каждый отдельным файлом", "Each as a separate file"),
-    ("Размер: {}×{} px", "Size: {}×{} px"),
-    ("Рисунок пуст", "The drawing is empty"),
-    ("Файлы будут записаны в выбранную папку", "Files will be written to the chosen folder"),
     ("Экспорт…", "Export…"),
     ("Выход", "Quit"),
     ("Отменить", "Undo"),
@@ -485,4 +482,6 @@ const PAIRS: &[(&str, &str)] = &[
     ("Монохромный", "Monochromatic"),
     ("узел {} не слой и не папка: эффекты к нему не применяются", "{} is not a layer or folder: effects cannot be applied to it"),
     ("Справка", "Help"),
+    ("В папку: {} PNG + layers.json", "To folder: {} PNG + layers.json"),
+    ("В папку: {} PNG", "To folder: {} PNG"),
 ];

@@ -88,21 +88,35 @@ impl RasterImage {
     }
 }
 
+/// Масштаб и поля рендера: экспорт — по настройкам, предпросмотр — уменьшенные.
+#[derive(Clone, Copy, Debug)]
+struct Px {
+    scale: f64,
+    padding: u32,
+}
+
+impl Px {
+    fn new(opts: &ImageOptions, preview: f64) -> Self {
+        let preview = if preview.is_finite() { preview.clamp(0.001, 1.0) } else { 1.0 };
+        // Поля в пикселях экспорта уменьшаются вместе с картинкой.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let padding = (f64::from(opts.padding.min(MAX_PADDING)) * preview).round() as u32;
+        Self { scale: clamp_scale(opts.scale) * preview, padding }
+    }
+}
+
 /// Вся рабочая область: видимые слои без референсов, фон по выбору.
 pub fn render_artboard(doc: &Document, opts: &ImageOptions) -> Result<RasterImage, ExportError> {
-    let scale = clamp_scale(opts.scale);
-    let (w, h) = scaled_canvas(doc, scale)?;
+    artboard(doc, opts.background, Px::new(opts, 1.0))
+}
+
+fn artboard(doc: &Document, background: bool, px: Px) -> Result<RasterImage, ExportError> {
+    let (w, h) = scaled_canvas(doc, px.scale)?;
     let ops = build_document(
         doc,
-        SceneOptions {
-            background: opts.background,
-            hidden_layers: false,
-            layer_effects: true,
-            focus: None,
-            references: false,
-        },
+        SceneOptions { background, hidden_layers: false, layer_effects: true, focus: None, references: false },
     );
-    let pixmap = render_to_pixmap(&ops, w, h, Affine::scale(scale)).ok_or(ExportError::TooLarge(w, h))?;
+    let pixmap = render_to_pixmap(&ops, w, h, Affine::scale(px.scale)).ok_or(ExportError::TooLarge(w, h))?;
     Ok(RasterImage { pixmap, offset: [0, 0] })
 }
 
@@ -110,13 +124,84 @@ pub fn render_artboard(doc: &Document, opts: &ImageOptions) -> Result<RasterImag
 /// Скрытый узел выбран явно, поэтому рисуется вместе со всем содержимым;
 /// внутри видимого скрытые объекты пропускаются, как на холсте.
 pub fn render_nodes(doc: &Document, ids: &[NodeId], opts: &ImageOptions) -> Result<Option<RasterImage>, ExportError> {
-    render_cropped(&nodes_scene(doc, ids), opts)
+    render_cropped(&nodes_scene(doc, ids), Px::new(opts, 1.0))
 }
 
 /// Габариты рисунка узлов в единицах документа (для подсказки размера).
 #[must_use]
 pub fn nodes_bounds(doc: &Document, ids: &[NodeId]) -> Option<kurbo::Rect> {
     ud_scene::bounds(&nodes_scene(doc, ids))
+}
+
+/// Одна картинка экспорта до записи.
+#[derive(Debug)]
+pub struct PlannedImage {
+    /// Имя узла или слоя.
+    pub name: String,
+    /// Имя файла в папке экспорта (у целей одним файлом — предлагаемое).
+    pub file: String,
+    pub image: RasterImage,
+    layer: Option<LayerInfo>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LayerInfo {
+    z: usize,
+    visible: bool,
+    blend: BlendMode,
+}
+
+/// Всё, что запишет экспорт: картинки по порядку и предупреждения о пропущенном.
+#[derive(Debug)]
+pub struct Plan {
+    pub images: Vec<PlannedImage>,
+    pub warnings: Vec<String>,
+    /// Размер рабочей области в пикселях рендера.
+    canvas: (u32, u32),
+    scale: f64,
+}
+
+/// Картинки экспорта по цели без записи на диск. `preview` ≤ 1 уменьшает всё
+/// (масштаб и поля) для предпросмотра; 1 — ровно то, что будет записано.
+pub fn plan(doc: &Document, target: &ImageTarget, opts: &ImageOptions, preview: f64) -> Result<Plan, ExportError> {
+    let px = Px::new(opts, preview);
+    // Рабочая область нужна только ей самой и слоям: выделенное от её размера не зависит.
+    let canvas = if matches!(target, ImageTarget::Nodes { .. }) { (0, 0) } else { scaled_canvas(doc, px.scale)? };
+    let mut plan = Plan { images: Vec::new(), warnings: Vec::new(), canvas, scale: px.scale };
+    match target {
+        ImageTarget::Artboard => {
+            let image = artboard(doc, opts.background, px)?;
+            plan.images.push(PlannedImage {
+                name: "artboard".to_owned(),
+                file: "artboard.png".to_owned(),
+                image,
+                layer: None,
+            });
+        }
+        ImageTarget::Nodes { ids, separate: false } => {
+            let image = render_cropped(&nodes_scene(doc, ids), px)?.ok_or(ExportError::Empty)?;
+            let name = node_name(doc, ids.first().copied());
+            plan.images.push(PlannedImage { file: format!("{}.png", slug(&name)), name, image, layer: None });
+        }
+        ImageTarget::Nodes { ids, separate: true } => {
+            let mut names = UniqueNames::default();
+            for id in paint_order(doc, ids) {
+                let name = node_name(doc, Some(id));
+                match render_cropped(&nodes_scene(doc, &[id]), px)? {
+                    Some(image) => {
+                        let file = format!("{}.png", names.next(&slug(&name)));
+                        plan.images.push(PlannedImage { name, file, image, layer: None });
+                    }
+                    None => plan.warnings.push(format!("«{name}» пуст — пропущен")),
+                }
+            }
+            if plan.images.is_empty() {
+                return Err(ExportError::Empty);
+            }
+        }
+        ImageTarget::Layers => plan_layers(doc, opts, px, &mut plan)?,
+    }
+    Ok(plan)
 }
 
 /// Экспорт по цели: `out` — файл PNG или папка ([`ImageTarget::writes_folder`]).
@@ -126,34 +211,19 @@ pub fn export_images(
     opts: &ImageOptions,
     out: &Path,
 ) -> Result<ExportReport, ExportError> {
-    let mut report = ExportReport::default();
-    match target {
-        ImageTarget::Artboard => {
-            let image = render_artboard(doc, opts)?;
-            write_png(out, &image, "artboard", &mut report)?;
-        }
-        ImageTarget::Nodes { ids, separate: false } => {
-            let image = render_nodes(doc, ids, opts)?.ok_or(ExportError::Empty)?;
-            write_png(out, &image, &node_name(doc, ids.first().copied()), &mut report)?;
-        }
-        ImageTarget::Nodes { ids, separate: true } => {
-            fs::create_dir_all(out).map_err(ExportError::io(out))?;
-            let mut names = UniqueNames::default();
-            for id in paint_order(doc, ids) {
-                let name = node_name(doc, Some(id));
-                match render_nodes(doc, &[id], opts)? {
-                    Some(image) => {
-                        let path = out.join(format!("{}.png", names.next(&slug(&name))));
-                        write_png(&path, &image, &name, &mut report)?;
-                    }
-                    None => report.warnings.push(format!("«{name}» пуст — пропущен")),
-                }
-            }
-            if report.files.is_empty() {
-                return Err(ExportError::Empty);
-            }
-        }
-        ImageTarget::Layers => export_layers(doc, opts, out, &mut report)?,
+    let plan = plan(doc, target, opts, 1.0)?;
+    let mut report = ExportReport { warnings: plan.warnings.clone(), ..ExportReport::default() };
+    if !target.writes_folder() {
+        let first = plan.images.first().ok_or(ExportError::Empty)?;
+        write_png(out, &first.image, &first.name, &mut report)?;
+        return Ok(report);
+    }
+    fs::create_dir_all(out).map_err(ExportError::io(out))?;
+    for planned in &plan.images {
+        write_png(&out.join(&planned.file), &planned.image, &planned.name, &mut report)?;
+    }
+    if matches!(target, ImageTarget::Layers) {
+        write_manifest(&plan, out, &mut report)?;
     }
     Ok(report)
 }
@@ -172,7 +242,7 @@ struct Manifest<'a> {
 #[derive(Serialize)]
 struct ManifestLayer<'a> {
     name: &'a str,
-    file: String,
+    file: &'a str,
     z: usize,
     visible: bool,
     /// Режим наложения: на прозрачном фоне его не запечь, поэтому он здесь.
@@ -183,16 +253,7 @@ struct ManifestLayer<'a> {
     size: [u32; 2],
 }
 
-fn export_layers(
-    doc: &Document,
-    opts: &ImageOptions,
-    dir: &Path,
-    report: &mut ExportReport,
-) -> Result<(), ExportError> {
-    fs::create_dir_all(dir).map_err(ExportError::io(dir))?;
-    let scale = clamp_scale(opts.scale);
-    let canvas = scaled_canvas(doc, scale)?;
-    let mut layers = Vec::new();
+fn plan_layers(doc: &Document, opts: &ImageOptions, px: Px, plan: &mut Plan) -> Result<(), ExportError> {
     // Папки не экспортируются: их видимость, прозрачность и эффекты переходят на вложенные слои.
     for (z, id) in doc.export_layers().into_iter().enumerate() {
         let Some(node) = doc.node(id) else { continue };
@@ -202,34 +263,48 @@ fn export_layers(
         }
         let ops = node_scene(doc, id, !opts.visible_only);
         let image = if opts.crop {
-            match render_cropped(&ops, opts)? {
+            match render_cropped(&ops, px)? {
                 Some(image) => image,
                 None => {
-                    report.warnings.push(format!("слой «{}» пуст — пропущен", node.name));
+                    plan.warnings.push(format!("слой «{}» пуст — пропущен", node.name));
                     continue;
                 }
             }
         } else {
-            let (w, h) = canvas;
-            let pixmap = render_to_pixmap(&ops, w, h, Affine::scale(scale)).ok_or(ExportError::TooLarge(w, h))?;
+            let (w, h) = plan.canvas;
+            let pixmap = render_to_pixmap(&ops, w, h, Affine::scale(px.scale)).ok_or(ExportError::TooLarge(w, h))?;
             RasterImage { pixmap, offset: [0, 0] }
         };
-        let file = format!("{z:02}_{}.png", slug(&node.name));
-        write_png(&dir.join(&file), &image, &node.name, report)?;
-        layers.push(ManifestLayer {
-            name: &node.name,
-            file,
-            z,
-            visible,
-            blend: node.blend,
-            offset: image.offset,
-            size: image.size(),
+        plan.images.push(PlannedImage {
+            name: node.name.clone(),
+            file: format!("{z:02}_{}.png", slug(&node.name)),
+            image,
+            layer: Some(LayerInfo { z, visible, blend: node.blend }),
         });
     }
+    Ok(())
+}
+
+fn write_manifest(plan: &Plan, dir: &Path, report: &mut ExportReport) -> Result<(), ExportError> {
+    let layers = plan
+        .images
+        .iter()
+        .filter_map(|p| {
+            p.layer.map(|l| ManifestLayer {
+                name: &p.name,
+                file: &p.file,
+                z: l.z,
+                visible: l.visible,
+                blend: l.blend,
+                offset: p.image.offset,
+                size: p.image.size(),
+            })
+        })
+        .collect();
     let manifest = Manifest {
         generator: concat!("UDrawThis ", env!("CARGO_PKG_VERSION")),
-        canvas: [canvas.0, canvas.1],
-        scale,
+        canvas: [plan.canvas.0, plan.canvas.1],
+        scale: plan.scale,
         layers,
     };
     let path = dir.join("layers.json");
@@ -291,9 +366,9 @@ fn paint_order(doc: &Document, ids: &[NodeId]) -> Vec<NodeId> {
 }
 
 /// Рендер сцены по её габаритам и обрезка по непрозрачным пикселям, плюс поля.
-fn render_cropped(ops: &[DrawOp], opts: &ImageOptions) -> Result<Option<RasterImage>, ExportError> {
+fn render_cropped(ops: &[DrawOp], px: Px) -> Result<Option<RasterImage>, ExportError> {
     let Some(bounds) = ud_scene::bounds(ops) else { return Ok(None) };
-    let scale = clamp_scale(opts.scale);
+    let scale = px.scale;
     // Пиксель запаса на сглаживание с каждой стороны.
     let (x0, y0) = ((bounds.x0 * scale).floor() - 1.0, (bounds.y0 * scale).floor() - 1.0);
     let (x1, y1) = ((bounds.x1 * scale).ceil() + 1.0, (bounds.y1 * scale).ceil() + 1.0);
@@ -310,7 +385,7 @@ fn render_cropped(ops: &[DrawOp], opts: &ImageOptions) -> Result<Option<RasterIm
     let transform = Affine::translate((-x0, -y0)) * Affine::scale(scale);
     let pixmap = render_to_pixmap(ops, w, h, transform).ok_or(ExportError::TooLarge(w, h))?;
     let Some([cx0, cy0, cx1, cy1]) = alpha_bounds(&pixmap) else { return Ok(None) };
-    let pad = opts.padding.min(MAX_PADDING);
+    let pad = px.padding;
     let (cw, ch) = (cx1 - cx0, cy1 - cy0);
     let (ow, oh) = (cw + 2 * pad, ch + 2 * pad);
     if ow > MAX_SIDE || oh > MAX_SIDE {

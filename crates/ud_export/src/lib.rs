@@ -8,7 +8,9 @@ mod raster;
 mod slug;
 pub mod ukey;
 
-pub use image::{ImageOptions, ImageTarget, RasterImage, export_images, render_artboard, render_nodes};
+pub use image::{
+    ImageOptions, ImageTarget, Plan, PlannedImage, RasterImage, export_images, plan, render_artboard, render_nodes,
+};
 pub use png_layers::PngLayersExporter;
 pub use raster::{CroppedSprite, LayerRaster, rasterize_layer};
 pub use ukey::UkeyExporter;
