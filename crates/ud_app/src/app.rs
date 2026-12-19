@@ -883,7 +883,7 @@ impl eframe::App for UDrawApp {
         ];
         let docks = fl::strip(&ctx, "udraw-docks", docks_pos, &items, &mut self.dock_open);
         if let Some(i) = self.dock_open {
-            fl::popover(&ctx, "udraw-dock-pop", docks, DOCK_POPOVER_W, inner.bottom() - fl::GAP, |ui| match i {
+            fl::popover(&ctx, "udraw-dock-pop", i, docks, DOCK_POPOVER_W, inner.bottom() - fl::GAP, |ui| match i {
                 0 => panels::align_section(self, ui),
                 1 => crate::images::texture_section(self, ui),
                 2 => panels::snap_section(self, ui),
