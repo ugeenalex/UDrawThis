@@ -7,18 +7,9 @@ use crate::app::UDrawApp;
 use crate::canvas::View;
 use crate::doc_state::DocState;
 use crate::file_actions::PendingAction;
-use crate::i18n::tr;
-use crate::icons;
 use crate::layers_panel::LayersPanel;
-use crate::theme;
-use crate::widgets;
-use eframe::egui::{self, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui;
 use ud_model::NodeId;
-
-/// Высота полосы вкладок.
-const TAB_HEIGHT: f32 = 30.0;
-/// Самая широкая вкладка: длинные имена обрезаются.
-const TAB_MAX_WIDTH: f32 = 260.0;
 
 /// Состояние документа, которое хранится вместе с ним, пока вкладка неактивна.
 #[derive(Default)]
@@ -201,129 +192,24 @@ impl UDrawApp {
     }
 }
 
-/// Что сделали с полосой вкладок за кадр.
-enum TabAction {
-    Switch(usize),
-    Close(usize),
-    New,
-}
+use uare_ui::tabs::{TabAction, TabInfo};
 
-/// Подпись вкладки: имя, есть ли несохранённые изменения, полный путь для подсказки.
-struct TabInfo {
-    name: String,
-    dirty: bool,
-    path: Option<String>,
-}
-
-impl TabInfo {
-    fn of(doc: &DocState) -> Self {
-        Self {
-            name: doc.display_name(),
-            dirty: doc.is_dirty(),
-            path: doc.path.as_ref().map(|p| p.display().to_string()),
-        }
+/// Подпись вкладки документа.
+fn tab_info(doc: &DocState) -> TabInfo {
+    TabInfo {
+        name: doc.display_name(),
+        dirty: doc.is_dirty(),
+        path: doc.path.as_ref().map(|p| p.display().to_string()),
     }
 }
 
-/// Размер крестика на вкладке.
-const CLOSE: f32 = 18.0;
-
-/// Полоса вкладок над холстом, как в UKeyAnimate (`tabs.rs`). Средняя кнопка
-/// мыши закрывает вкладку, как в браузере.
+/// Полоса вкладок над всей рабочей областью — общая с UKeyAnimate (`uare-ui`).
 pub fn tab_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    let infos: Vec<TabInfo> = (0..app.tabs.len()).map(|i| TabInfo::of(app.tab_doc(i))).collect();
-    let active = app.tabs.active();
-    let mut action = None;
-    let scroll = egui::ScrollArea::horizontal()
-        .id_salt("tabs")
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-    scroll.show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
-            for (i, info) in infos.iter().enumerate() {
-                if let Some(hit) = tab(ui, info, i == active) {
-                    action = Some(match hit {
-                        Hit::Select => TabAction::Switch(i),
-                        Hit::Close => TabAction::Close(i),
-                    });
-                }
-            }
-            ui.add_space(4.0);
-            if widgets::icon_button(ui, icons::PLUS, true, tr("Новый документ (Ctrl+N)")).clicked() {
-                action = Some(TabAction::New);
-            }
-        });
-    });
-    match action {
-        Some(TabAction::Switch(i)) => app.switch_tab(i),
+    let infos: Vec<TabInfo> = (0..app.tabs.len()).map(|i| tab_info(app.tab_doc(i))).collect();
+    match uare_ui::tabs::bar(ui, &infos, app.tabs.active()) {
+        Some(TabAction::Select(i)) => app.switch_tab(i),
         Some(TabAction::Close(i)) => app.request_close_tab(i),
         Some(TabAction::New) => app.new_tab(),
         None => {}
-    }
-}
-
-enum Hit {
-    Select,
-    Close,
-}
-
-fn tab(ui: &mut egui::Ui, info: &TabInfo, active: bool) -> Option<Hit> {
-    let palette = theme::palette(ui.ctx());
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let color = if active { palette.text } else { palette.text_weak };
-    let galley = ui.painter().layout_no_wrap(info.name.clone(), font, color);
-    let width = (galley.size().x + 14.0 + 8.0 + CLOSE + 8.0).clamp(90.0, TAB_MAX_WIDTH);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, TAB_HEIGHT), Sense::click());
-    let close_rect =
-        Rect::from_center_size(Pos2::new(rect.right() - 8.0 - CLOSE * 0.5, rect.center().y), Vec2::splat(CLOSE));
-    let close_hot = response.hover_pos().is_some_and(|p| close_rect.contains(p));
-
-    let painter = ui.painter_at(rect);
-    let fill = if active {
-        palette.panel
-    } else if response.hovered() {
-        palette.row_hover
-    } else {
-        palette.header
-    };
-    painter.rect_filled(rect, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, fill);
-    if active {
-        painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.0)), 0.0, palette.accent);
-    }
-    // Имя обрезается, если не помещается.
-    let text_rect = Rect::from_min_max(
-        Pos2::new(rect.left() + 14.0, rect.top()),
-        Pos2::new(close_rect.left() - 6.0, rect.bottom()),
-    );
-    ui.painter_at(text_rect).galley(
-        Pos2::new(text_rect.left(), rect.center().y - galley.size().y * 0.5),
-        galley,
-        color,
-    );
-
-    // Справа: под курсором — крестик; иначе точка «есть несохранённое», а у активной — крестик.
-    if response.hovered() || (active && !info.dirty) {
-        if close_hot {
-            painter.rect_filled(close_rect, 3.0, palette.button_hover);
-        }
-        let tint = if close_hot { palette.text } else { palette.text_weak };
-        egui::Image::new(icons::CLOSE).tint(tint).paint_at(ui, close_rect.shrink(3.0));
-    } else if info.dirty {
-        painter.circle_filled(close_rect.center(), 3.5, palette.text_weak);
-    }
-
-    let tip = info.path.clone().unwrap_or_else(|| info.name.clone());
-    let tip = if close_hot { tr("Закрыть вкладку (Ctrl+W)").to_owned() } else { tip };
-    let response = response.on_hover_text(tip);
-    if response.middle_clicked() || (response.clicked() && close_hot) {
-        Some(Hit::Close)
-    } else if response.clicked() {
-        Some(Hit::Select)
-    } else {
-        // Неактивные вкладки отделены снизу тонкой линией.
-        if !active {
-            painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, palette.separator));
-        }
-        None
     }
 }

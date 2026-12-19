@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.14.2"
+version = "0.14.3"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -11,7 +11,6 @@ repository = "https://github.com/ugeenalex/udrawthis"
 
 [workspace.dependencies]
 # Проверка обновлений в «О программе»: блокирующий клиент в фоновом потоке, TLS на rustls.
-ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 ud_model = { path = "crates/ud_model" }
 ud_geom = { path = "crates/ud_geom" }
 ud_brush = { path = "crates/ud_brush" }
@@ -42,9 +41,7 @@ rfd = "0.18"
 # Под Wayland окно открывается через XWayland: winit 0.30 не понимает протокол планшетов.
 winit = { version = "0.30", default-features = false }
 # Нажим пера: события XInput2 своего окна (чистый Rust, без libxcb).
-x11rb = { version = "0.13", default-features = false, features = ["xinput"] }
-raw-window-handle = "0.6"
-uare-ui = { git = "https://github.com/ugeenalex/uare-ui", rev = "8de4ba281f50360654d7cebb8b73d23867f9641e" }
+uare-ui = { git = "https://github.com/ugeenalex/uare-ui", rev = "534604b6b5921899cdecfcc45f6f8e84413610b0" }
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
 log = "0.4"

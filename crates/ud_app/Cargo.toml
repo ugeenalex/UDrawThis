@@ -30,12 +30,9 @@ ud_render_vello.workspace = true
 rfd.workspace = true
 log.workspace = true
 env_logger.workspace = true
-ureq.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 winit.workspace = true
-x11rb.workspace = true
-raw-window-handle.workspace = true
 
 [lints]
 workspace = true

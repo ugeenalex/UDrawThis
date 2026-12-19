@@ -116,7 +116,7 @@ pub struct CanvasView {
     /// Размер области холста в прошлом кадре: центр для Ctrl+/Ctrl−.
     area: Vec2,
     /// Нажим пера планшета; `pressure` — учитывать ли его в новых штрихах.
-    pub tablet: crate::tablet::Tablet,
+    pub tablet: uare_ui::tablet::Tablet,
     pub pressure: bool,
     /// Физических пикселей на точку egui в этом кадре: перо отдаёт пиксели окна.
     pixels_per_point: f32,
@@ -139,7 +139,7 @@ impl Default for CanvasView {
             guide_hover: None,
             pointer_snaps: Vec::new(),
             area: Vec2::ZERO,
-            tablet: crate::tablet::Tablet::default(),
+            tablet: uare_ui::tablet::Tablet::default(),
             pressure: true,
             pixels_per_point: 1.0,
         }
@@ -173,9 +173,10 @@ impl CanvasView {
         }
 
         let typing = ui.ctx().egui_wants_keyboard_input();
-        let (events, space_down, time, zoom_delta, scroll) = ui.input(|i| {
-            (i.events.clone(), !typing && i.key_down(egui::Key::Space), i.time, i.zoom_delta(), i.smooth_scroll_delta)
-        });
+        let (events, space_down, time) =
+            ui.input(|i| (i.events.clone(), !typing && i.key_down(egui::Key::Space), i.time));
+        // Колесо — масштаб вокруг курсора, Shift+колесо — сдвиг (общее с UKeyAnimate, `uare-ui`).
+        let (zoom_delta, scroll) = (uare_ui::camera::wheel_zoom(ui.ctx()), uare_ui::camera::wheel_pan(ui.ctx()));
         let pan_mode = pan_only || space_down;
         let hovered = response.contains_pointer();
 
@@ -267,7 +268,8 @@ impl CanvasView {
             if let Some(pointer) = response.hover_pos() {
                 if (zoom_delta - 1.0).abs() > f32::EPSILON {
                     self.view.zoom_at(f64::from(zoom_delta), pointer - origin);
-                } else if scroll != Vec2::ZERO {
+                }
+                if scroll != Vec2::ZERO {
                     self.view.offset += scroll;
                 }
             }
@@ -311,7 +313,7 @@ impl CanvasView {
             // учитывается неверно), и он не совпадает с линией. Под пером системный
             // курсор прячется, а перекрестие рисует сама программа — ровно в точке ввода.
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-            paint_pen_cursor(&ui.painter_at(rect), pos, cursor);
+            uare_ui::pen::paint_cursor(&ui.painter_at(rect), pos, cursor == egui::CursorIcon::Crosshair);
         } else {
             ui.ctx().set_cursor_icon(cursor);
         }
@@ -574,26 +576,6 @@ fn paint_pressure_line(
     }
     for (p, w) in points.iter().zip(&widths) {
         painter.circle_filled(*p, w / 2.0, color);
-    }
-}
-
-/// Курсор пера: перекрестие для рисующих инструментов, иначе точка в кольце.
-/// Чёрная линия с белой подложкой видна и на светлом, и на тёмном.
-fn paint_pen_cursor(painter: &egui::Painter, pos: Pos2, cursor: egui::CursorIcon) {
-    let (halo, ink) = (Stroke::new(3.0, Color32::WHITE), Stroke::new(1.0, Color32::BLACK));
-    if cursor == egui::CursorIcon::Crosshair {
-        let (gap, len) = (3.0, 9.0);
-        let arms = [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y].map(|d| [pos + d * gap, pos + d * len]);
-        for stroke in [halo, ink] {
-            for arm in arms {
-                painter.line_segment(arm, stroke);
-            }
-        }
-    } else {
-        for stroke in [halo, ink] {
-            painter.circle_stroke(pos, 4.0, stroke);
-        }
-        painter.circle_filled(pos, 1.0, Color32::BLACK);
     }
 }
 
