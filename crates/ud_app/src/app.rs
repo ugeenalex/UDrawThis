@@ -462,8 +462,11 @@ impl UDrawApp {
         } else if on(&sc::NEXT_TAB) {
             self.cycle_tab(true);
         }
+        if on(&sc::EXPORT_AGAIN) {
+            self.export_again();
+        }
         if on(&sc::EXPORT) {
-            self.update_ukey_export();
+            self.open_export(None, self.selection.clone());
         }
         if !typing && pressed(cmd(Key::J)) {
             self.join_paths();

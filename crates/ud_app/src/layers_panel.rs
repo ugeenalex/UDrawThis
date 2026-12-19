@@ -577,7 +577,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
         group_into_folder(app);
     }
     if let Some(nodes) = export {
-        app.export_dialog.open(crate::export_dialog::ExportKind::Selection, nodes);
+        app.open_export(Some(crate::export_dialog::ExportKind::Selection), nodes);
     }
 }
 
