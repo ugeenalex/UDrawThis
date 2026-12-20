@@ -3592,8 +3592,8 @@ checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
 
 [[package]]
 name = "uare-ui"
-version = "0.11.0"
-source = "git+https://github.com/ugeenalex/uare-ui?rev=864dda67cd92bd73d6fb7b8ee2a751745cfe9c1e#864dda67cd92bd73d6fb7b8ee2a751745cfe9c1e"
+version = "0.11.1"
+source = "git+https://github.com/ugeenalex/uare-ui?rev=ae4e41b12403139d693868af3ee29b8be2c0d193#ae4e41b12403139d693868af3ee29b8be2c0d193"
 dependencies = [
  "egui",
  "log",
