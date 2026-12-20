@@ -16,7 +16,7 @@ use crate::app::{Focus, UDrawApp};
 use crate::effects_ui::{self, EffectAction, EffectRef};
 use crate::i18n::tr;
 use crate::icons;
-use crate::theme::{self, LAYER_COLORS, LIST_ROW_HEIGHT};
+use crate::theme::{self, LIST_ROW_HEIGHT};
 use crate::widgets::{self, PANEL_MARGIN};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -301,12 +301,6 @@ fn set_props(id: NodeId, current: &NodeProps, edit: impl FnOnce(&mut NodeProps))
     Box::new(SetNodeProps::new(id, props))
 }
 
-fn stripe(id: NodeId) -> Color32 {
-    // Цвет по ключу слоя: не меняется при перестановке.
-    #[allow(clippy::cast_possible_truncation)]
-    LAYER_COLORS[(id.raw() % LAYER_COLORS.len() as u64) as usize]
-}
-
 pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let palette = theme::palette(ui.ctx());
     if ui.ui_contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
@@ -355,7 +349,8 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             let size = Vec2::new(ui.available_width(), LIST_ROW_HEIGHT);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
             let selected = panel.selected.contains(&id);
-            widgets::paint_list_row(ui, rect, response.hovered(), selected, stripe(id));
+            // без цветной полосы слоя; выделение и наведение — скруглённой «таблеткой»
+            widgets::paint_pill_row(ui, rect, response.hovered(), selected);
             let painter = ui.painter_at(rect);
 
             // Видимость — своя колонка с разделителем.
@@ -367,7 +362,9 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if eye.on_hover_text(tr("Видимость")).clicked() {
                 flags.push((id, Flag::Visible(!props.visible)));
             }
-            painter.vline(rect.left() + EYE_COLUMN + 4.0, rect.y_range(), Stroke::new(1.0, palette.bg));
+            if !selected {
+                painter.vline(rect.left() + EYE_COLUMN + 4.0, rect.y_range().shrink(6.0), Stroke::new(1.0, palette.bg));
+            }
 
             #[allow(clippy::cast_precision_loss)]
             let mut x = rect.left() + EYE_COLUMN + 10.0 + row.depth as f32 * INDENT;

@@ -150,18 +150,21 @@ pub fn snap_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         "snap",
         tr("Привязка"),
         |ui| {
-            uare_ui::controls::switch(ui, &mut view.snap)
-                .on_hover_text(tr("Привязка (Ctrl+Shift+;). Ctrl при перетаскивании — без привязки"));
+            uare_ui::controls::switch(ui, &mut view.snap).on_hover_text(tr("Привязка (Ctrl+Shift+;)"));
+            uare_ui::controls::help(
+                ui,
+                tr(
+                    "Холст — края и центр холста; объекты — края, центры и узлы других объектов; пиксели — перемещаемое встаёт на целые пиксели, если рядом нет другой цели. Ctrl при перетаскивании — без привязки.",
+                ),
+            );
         },
         |ui| {
             ui.add_enabled_ui(on, |ui| {
                 use uare_ui::controls::switch_row;
                 switch_row(ui, tr("Направляющие"), &mut view.snap_guides);
-                switch_row(ui, tr("Холст"), &mut view.snap_canvas).on_hover_text(tr("К краям и центру холста"));
-                switch_row(ui, tr("Объекты"), &mut view.snap_objects)
-                    .on_hover_text(tr("К краям, центрам и узлам других объектов"));
-                switch_row(ui, tr("Пиксели"), &mut view.snap_pixels)
-                    .on_hover_text(tr("Перемещаемое встаёт на целые пиксели, если рядом нет другой цели"));
+                switch_row(ui, tr("Холст"), &mut view.snap_canvas);
+                switch_row(ui, tr("Объекты"), &mut view.snap_objects);
+                switch_row(ui, tr("Пиксели"), &mut view.snap_pixels);
             });
         },
     );
@@ -263,7 +266,15 @@ pub fn project_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
 
 /// Выравнивание выделенного — во всплывающем разделе.
 pub fn align_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    widgets::section(ui, "align", tr("Выравнивание"), |_| {}, |ui| align(app, ui));
+    widgets::section(
+        ui,
+        "align",
+        tr("Выравнивание"),
+        |ui| {
+            uare_ui::controls::help(ui, tr("Один объект выравнивается по холсту"));
+        },
+        |ui| align(app, ui),
+    );
 }
 
 /// Есть ли что выравнивать.
@@ -281,16 +292,14 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                     "tool",
                     tr(app.tools.kind().name()),
                     |ui| {
-                        uare_ui::controls::help(ui, tr("Сглаживание действует на новые штрихи"));
+                        uare_ui::controls::help(ui, tr("Сглаживание действует на новые штрихи: линия идёт за пером на «поводке» и не повторяет дрожь руки, больше — плавнее и меньше узлов. «Нажим пера» — сила нажима пера планшета меняет толщину штриха."));
                     },
                     |ui| {
                         widgets::prop_row(ui, tr("Сглаживание"), |ui| {
                             let mut percent = app.settings.smoothing * 100.0;
                             let slider = ui
                                 .add(uare_ui::number::Slider::new(&mut percent, 0.0..=100.0).suffix(" %").fixed_decimals(0))
-                                .on_hover_text(tr(
-                                    "Линия идёт за пером на «поводке» и не повторяет дрожь руки. Больше — плавнее и меньше узлов",
-                                ));
+                                ;
                             if slider.changed() {
                                 app.settings.smoothing = percent / 100.0;
                             }
@@ -301,8 +310,7 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                                 app.update_config(&ctx, |c| c.pencil_smoothing = smoothing);
                             }
                         });
-                        ui.add(uare_ui::controls::Switch::new(&mut app.settings.pressure, tr("Нажим пера")))
-                            .on_hover_text(tr("Сила нажима пера планшета меняет толщину штриха"));
+                        ui.add(uare_ui::controls::Switch::new(&mut app.settings.pressure, tr("Нажим пера")));
                     },
                 );
             }
@@ -316,7 +324,15 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
 
             crate::shape_props::section(app, ui);
-            widgets::section(ui, "appearance", &title, |_| {}, |ui| appearance(app, ui));
+            widgets::section(
+                ui,
+                "appearance",
+                &title,
+                |ui| {
+                    uare_ui::controls::help(ui, tr("Без выделения — оформление новых фигур"));
+                },
+                |ui| appearance(app, ui),
+            );
             crate::gradient::section(app, ui);
             crate::pathfinder::section(app, ui);
             color::swatches_section(app, ui);
@@ -363,9 +379,6 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
         let slider = uare_ui::number::Slider::new(&mut edit.width, 0.5..=100.0).clamping(egui::SliderClamping::Edits);
         ui.add(slider.logarithmic(true).suffix(" px").max_decimals(1));
     });
-    if app.selection.is_empty() {
-        widgets::hint(ui, tr("Без выделения — оформление новых фигур"));
-    }
     appearance::apply(app, &before, &edit, EditKind::Gesture);
 }
 
@@ -478,9 +491,6 @@ fn align(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 clicked = Some(buttons[i].0);
             }
         });
-    }
-    if count == 1 && to == AlignTo::Selection {
-        widgets::hint(ui, tr("Один объект выравнивается по холсту"));
     }
     if let Some(op) = clicked {
         let commands = ud_tools::align::align_commands(&app.doc.doc, &app.selection, app.merged_selection, op, to);

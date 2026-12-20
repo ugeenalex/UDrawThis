@@ -179,7 +179,8 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
     let mut edited = effect;
     let mut remove = false;
     let anchor = ctx.content_rect();
-    egui::Window::new(tr(effect.kind.effect_type().label()))
+    // слой — в заголовке окна, не отдельной строкой
+    egui::Window::new(format!("{} — {node_name}", tr(effect.kind.effect_type().label())))
         .id(egui::Id::unique("effect-editor"))
         .open(&mut open)
         .collapsible(false)
@@ -188,8 +189,6 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
         .pivot(egui::Align2::RIGHT_TOP)
         .default_pos(Pos2::new(anchor.right() - 340.0, anchor.top() + 80.0))
         .show(ctx, |ui| {
-            widgets::hint(ui, &format!("{}: {node_name}", tr("Слой")));
-            ui.add_space(4.0);
             ui.spacing_mut().slider_width = 150.0;
             params(ui, &mut edited.kind);
             ui.add_space(6.0);

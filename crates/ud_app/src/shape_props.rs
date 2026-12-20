@@ -32,9 +32,20 @@ struct ShapeEdit {
 pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let kind = app.tools.kind();
     if let Some((id, prim)) = edited_primitive(app) {
-        widgets::section(ui, "shape", tr("Фигура"), |_| {}, |ui| selected(app, ui, id, &prim));
+        let help = |ui: &mut egui::Ui| {
+            uare_ui::controls::help(
+                ui,
+                tr(
+                    "Один угол: «Редактор точек» (A), щелчок по вершине и её кружок. Углы скруглены по-разному — «Скругление» показывает первый. «Свести в центр» больше нуля — звезда.",
+                ),
+            );
+        };
+        widgets::section(ui, "shape", tr("Фигура"), help, |ui| selected(app, ui, id, &prim));
     } else if matches!(kind, ToolKind::Rectangle | ToolKind::Triangle) {
-        widgets::section(ui, "shape", tr("Фигура"), |_| {}, |ui| defaults(app, ui, kind));
+        let help = |ui: &mut egui::Ui| {
+            uare_ui::controls::help(ui, tr("Параметры новых фигур. «Свести в центр» больше нуля — звезда."));
+        };
+        widgets::section(ui, "shape", tr("Фигура"), help, |ui| defaults(app, ui, kind));
     }
 }
 
@@ -56,15 +67,10 @@ fn selected(app: &mut UDrawApp, ui: &mut egui::Ui, id: NodeId, prim: &Primitive)
     }
     let all = prim.uniform_corner_radius().unwrap_or_else(|| prim.corner_radius(0));
     edit.radius = radius_row(ui, tr("Скругление"), tr("Скругление всех углов"), all, prim.max_corner_radius(None));
-    if prim.uniform_corner_radius().is_none() {
-        widgets::hint(ui, tr("Углы скруглены по-разному"));
-    }
     if let Some(i) = picked {
         let label = tf("Угол {}", &[&(i + 1)]);
         let tip = tr("Скругление угла, выбранного в «Редакторе точек»");
         edit.corner = radius_row(ui, &label, tip, prim.corner_radius(i), prim.max_corner_radius(Some(i)));
-    } else {
-        widgets::hint(ui, tr("Один угол: «Редактор точек» (A), щелчок по вершине и её кружок"));
     }
     if edit == ShapeEdit::default() {
         return;
@@ -114,7 +120,6 @@ fn defaults(app: &mut UDrawApp, ui: &mut egui::Ui, kind: ToolKind) {
         polygon_rows(ui, params.sides, params.pinch, &mut edit);
     }
     edit.radius = radius_row(ui, tr("Скругление"), tr("Скругление всех углов"), params.corner, MAX_NEW_RADIUS);
-    widgets::hint(ui, tr("Параметры новых фигур"));
     let settings = &mut app.settings;
     if let Some(sides) = edit.sides {
         settings.polygon.sides = sides.clamp(3, MAX_SIDES);
@@ -146,8 +151,7 @@ fn polygon_rows(ui: &mut egui::Ui, sides: u8, pinch: f64, edit: &mut ShapeEdit) 
             .clamping(egui::SliderClamping::Edits)
             .suffix(" %")
             .fixed_decimals(0);
-        if ui.add(slider).on_hover_text(tr("Больше нуля — звезда: впадины между углами сводятся к центру")).changed()
-        {
+        if ui.add(slider).changed() {
             edit.pinch = Some(percent / 100.0);
         }
     });

@@ -43,7 +43,9 @@ impl ExportKind {
     const fn hint(self) -> &'static str {
         match self {
             Self::Artboard => "Одна картинка размером с рабочую область",
-            Self::Layers => "Каждый слой отдельным PNG в папку, с манифестом layers.json",
+            Self::Layers => {
+                "Каждый слой отдельным PNG в папку, с манифестом layers.json. «Обрезать по объектам» выкл. — каждый слой размером с рабочую область"
+            }
             Self::Selection => "По границам объектов, рабочая область не учитывается",
             Self::Ukey => {
                 "Слои — части персонажа: файл .ukey и папка картинок. Анимация в существующем файле сохраняется"
@@ -315,8 +317,10 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
 
 /// Колонка настроек вкладки: подсказка, масштаб, поля и флажки, что будет записано.
 fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, files: Option<usize>) {
-    widgets::hint(ui, tr(dialog.kind.hint()));
-    ui.add_space(6.0);
+    // что делает вкладка — в «?», не строкой
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        uare_ui::controls::help(ui, tr(dialog.kind.hint()));
+    });
     if dialog.kind != ExportKind::Ukey {
         let mut percent = dialog.options.scale * 100.0;
         let range = SCALE_RANGE.start() * 100.0..=SCALE_RANGE.end() * 100.0;
@@ -339,8 +343,7 @@ fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, 
             });
         }
         ExportKind::Layers => {
-            uare_ui::controls::switch_row(ui, tr("Обрезать по объектам"), &mut dialog.options.crop)
-                .on_hover_text(tr("Иначе каждый слой размером с рабочую область"));
+            uare_ui::controls::switch_row(ui, tr("Обрезать по объектам"), &mut dialog.options.crop);
             uare_ui::controls::switch_row(ui, tr("Только видимые слои"), &mut dialog.options.visible_only);
             if dialog.options.crop {
                 padding(ui, &mut dialog.options);

@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.21" date="2026-12-20">
+      <description>
+        <p>Layers: no color stripes, the selected layer is a rounded highlight. Explanations moved from inline hints into the question-mark icons. Texture section with a full-width Fill with image button.</p>
+      </description>
+    </release>
     <release version="0.14.20" date="2026-12-20">
       <description>
         <p>Layers panel: the opacity field fits the panel again, so the lock icons on the right are no longer cut off.</p>

@@ -120,6 +120,20 @@ pub fn paint_list_row(ui: &egui::Ui, rect: Rect, hovered: bool, selected: bool, 
     painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(4.0, rect.height())), 0.0, stripe);
 }
 
+/// Строка списка слоёв: без полосы цвета и линий; выделенная и под курсором — «таблетка»
+/// со скруглением, с отступом от краёв, чтобы скругление было видно.
+pub fn paint_pill_row(ui: &egui::Ui, rect: Rect, hovered: bool, selected: bool) {
+    let p = theme::palette(ui.ctx());
+    let fill = if selected {
+        p.selection
+    } else if hovered {
+        p.row_hover
+    } else {
+        return;
+    };
+    ui.painter().rect_filled(rect.shrink2(Vec2::new(2.0, 1.0)), uare_ui::theme::RADIUS, fill);
+}
+
 /// Выделяет строку списка во всю ширину.
 pub fn list_row(ui: &mut egui::Ui) -> (Rect, egui::Response) {
     ui.allocate_exact_size(Vec2::new(ui.available_width(), LIST_ROW_HEIGHT), Sense::click())

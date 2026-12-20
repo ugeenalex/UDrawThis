@@ -67,6 +67,8 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let p = theme::palette(ui.ctx());
 
     let buttons = |ui: &mut egui::Ui| {
+        // «?» — крайним справа
+        uare_ui::controls::help(ui, tr("Выберите кисть, чтобы настроить её. Ширина мазка — «Толщина» обводки."));
         if let Some(id) = current
             && let Some(def) = doc.brush(id)
         {
@@ -152,8 +154,6 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if edit != *def {
                 edited = Some((id, edit));
             }
-        } else {
-            widgets::hint(ui, tr("Выберите кисть, чтобы настроить её. Ширина мазка — «Толщина» обводки."));
         }
     });
 

@@ -393,6 +393,10 @@ impl ColorPicker {
         ui.horizontal(|ui| {
             let opts = Library::ALL.map(|l| (l, tr(l.label())));
             uare_ui::controls::segmented(ui, env.library, &opts);
+            uare_ui::controls::help(
+                ui,
+                tr("«Цвета документа» — сплошные цвета, которые уже есть в рисунке. В «Образцы» «+» добавляет текущий цвет."),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::icon_button(ui, icons::PLUS, true, tr("Добавить цвет в образцы")).clicked()
                 {
@@ -405,11 +409,6 @@ impl ColorPicker {
             Library::Swatches => (env.swatches, true),
         };
         if colors.is_empty() {
-            let hint = match env.library {
-                Library::Document => "В документе пока нет сплошных цветов",
-                Library::Swatches => "Образцов нет: «+» добавит текущий цвет",
-            };
-            widgets::hint(ui, tr(hint));
             return;
         }
         let p = theme::palette(ui.ctx());

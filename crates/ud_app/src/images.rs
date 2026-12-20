@@ -4,6 +4,7 @@
 use crate::app::UDrawApp;
 use crate::i18n::{tf, tr};
 use crate::icons;
+use crate::theme;
 use crate::toolbox::ToolKind;
 use crate::widgets;
 use eframe::egui;
@@ -121,40 +122,67 @@ pub fn texture_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut remove = false;
     // Масштаб (доля), поворот (°) и непрозрачность после правки в полях.
     let mut edited: Option<(f64, f64, f32)> = None;
-    let buttons = |ui: &mut egui::Ui| {
-        if current.is_some() && widgets::icon_button(ui, icons::TRASH, true, tr("Убрать текстуру")).clicked()
-        {
-            remove = true;
-        }
-        if widgets::icon_button(ui, icons::TEXTURE, true, tr("Залить картинкой…")).clicked() {
-            pick = true;
-        }
-    };
-    widgets::section(ui, "texture", tr("Текстура"), buttons, |ui| {
-        let Some(texture) = current else {
-            widgets::hint(ui, tr("Заливка картинкой: кнопка справа в заголовке"));
-            return;
-        };
-        let name = app.doc.doc.image(texture.image).map_or("", |a| a.name.as_str());
-        widgets::prop_row(ui, tr("Картинка"), |ui| ui.label(name));
-        let mut scale = texture.scale() * 100.0;
-        let mut rotation = texture.rotation_deg();
-        let mut opacity = texture.opacity * 100.0;
-        let changed = [
-            widgets::prop_row(ui, tr("Масштаб"), |ui| {
-                ui.add(widgets::value_field(&mut scale, 1.0..=10_000.0).suffix(" %").max_decimals(1)).changed()
-            }),
-            widgets::prop_row(ui, tr("Поворот"), |ui| {
-                ui.add(widgets::value_field(&mut rotation, -180.0..=180.0).suffix(" °").max_decimals(1)).changed()
-            }),
-            widgets::prop_row(ui, tr("Непрозрачность"), |ui| {
-                ui.add(uare_ui::number::Slider::new(&mut opacity, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed()
-            }),
-        ];
-        if changed.contains(&true) {
-            edited = Some((scale / 100.0, rotation, opacity / 100.0));
-        }
-    });
+    widgets::section(
+        ui,
+        "texture",
+        tr("Текстура"),
+        |_| {},
+        |ui| {
+            let Some(texture) = current else {
+                // как у градиента: кнопка по ширине полей вместо подсказки
+                widgets::prop_row(ui, "", |ui| {
+                    let button = egui::Button::image_and_text(
+                        uare_ui::icons::image(icons::TEXTURE, ui),
+                        tr("Залить картинкой…"),
+                    );
+                    let size = egui::Vec2::new(uare_ui::widgets::grid_span(ui), theme::FIELD_HEIGHT);
+                    if ui.add_sized(size, button).clicked() {
+                        pick = true;
+                    }
+                });
+                return;
+            };
+            let name = app.doc.doc.image(texture.image).map_or("", |a| a.name.as_str()).to_owned();
+            widgets::prop_row(ui, tr("Картинка"), |ui| {
+                // имя по ширине полей (обрезается многоточием), «заменить» — у края поля, корзина — в конце строки
+                let gap = ui.spacing().item_spacing.x;
+                let w = (uare_ui::widgets::grid_span(ui) - theme::ICON_BUTTON - gap).max(20.0);
+                let text = theme::palette(ui.ctx()).text;
+                let shown = uare_ui::widgets::label_truncated(ui, &name, w, text).rect.width();
+                ui.add_space((w - shown - gap).max(0.0));
+                if widgets::icon_button(ui, uare_ui::icons::REPLACE, true, tr("Заменить картинку…")).clicked()
+                {
+                    pick = true;
+                }
+                ui.add_space((uare_ui::number::SLOT + 4.0 - theme::ICON_BUTTON).max(0.0) + gap);
+                if widgets::icon_button(ui, icons::TRASH, true, tr("Убрать текстуру")).clicked() {
+                    remove = true;
+                }
+            });
+            let mut scale = texture.scale() * 100.0;
+            let mut rotation = texture.rotation_deg();
+            let mut opacity = texture.opacity * 100.0;
+            let changed = [
+                widgets::prop_row(ui, tr("Масштаб"), |ui| {
+                    let col = uare_ui::widgets::field_w(ui);
+                    ui.add(widgets::value_field(&mut scale, 1.0..=10_000.0).suffix(" %").max_decimals(1).column(col))
+                        .changed()
+                }),
+                widgets::prop_row(ui, tr("Поворот"), |ui| {
+                    let col = uare_ui::widgets::field_w(ui);
+                    ui.add(widgets::value_field(&mut rotation, -180.0..=180.0).suffix(" °").max_decimals(1).column(col))
+                        .changed()
+                }),
+                widgets::prop_row(ui, tr("Непрозрачность"), |ui| {
+                    ui.add(uare_ui::number::Slider::new(&mut opacity, 0.0..=100.0).suffix(" %").fixed_decimals(0))
+                        .changed()
+                }),
+            ];
+            if changed.contains(&true) {
+                edited = Some((scale / 100.0, rotation, opacity / 100.0));
+            }
+        },
+    );
 
     if pick && let Some(image) = app.import_image(ud_io::MAX_IMAGE_SIDE) {
         let size = app.doc.doc.image(image).map_or((1, 1), ud_model::ImageAsset::size);

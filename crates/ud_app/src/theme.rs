@@ -1,7 +1,7 @@
 //! Тема — из общего крейта `uare-ui` (одинаковая в UDrawThis и UKeyAnimate). Здесь — обёртка
 //! с прежним API программы: тема в настройках, палитра по контексту, размеры по гайду.
 
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 pub use uare_ui::theme::{DARK, GUIDE, LIGHT, Palette};
@@ -12,24 +12,6 @@ pub enum Theme {
     Dark,
     Light,
 }
-
-const fn hex(rgb: u32) -> Color32 {
-    // Компоненты извлекаются масками, усечение до u8 — намеренное.
-    #[allow(clippy::cast_possible_truncation)]
-    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
-}
-
-/// Цвета слоёв по кругу (§2, смысловые цвета).
-pub const LAYER_COLORS: [Color32; 8] = [
-    hex(0x4DD0E1),
-    hex(0xBA68C8),
-    hex(0xFFD54F),
-    hex(0x66BB6A),
-    hex(0xFF7043),
-    hex(0x42A5F5),
-    hex(0xFF8A65),
-    hex(0xF06292),
-];
 
 /// Размеры из §3–4 гайда.
 pub const TEXT_SIZE: f32 = uare_ui::theme::BODY_SIZE;

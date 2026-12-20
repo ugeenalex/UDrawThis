@@ -95,7 +95,14 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         ui,
         "gradient",
         tr("Градиент"),
-        |_| {},
+        |ui| {
+            uare_ui::controls::help(
+                ui,
+                tr(
+                    "Щелчок по полосе — новая точка; точку тяните вдоль полосы или вниз, чтобы удалить. Править на холсте — инструмент «Градиент» (G).",
+                ),
+            );
+        },
         |ui| {
             widgets::prop_row(ui, tr("Применить к"), |ui| {
                 let opts = [ColorTarget::Fill, ColorTarget::Stroke].map(|t| (t, tr(t.label())));
@@ -293,7 +300,6 @@ fn ramp(ui: &mut egui::Ui, gradient: &Gradient, active: &mut Option<usize>, widt
             }
         }
     }
-    response.on_hover_text(tr("Щелчок — новая точка, точку тяните вдоль полосы или вниз, чтобы удалить"));
 
     let painter = ui.painter_at(rect.expand(1.0));
     let plain = Gradient { kind: GradientKind::Linear, ..gradient.clone() };
