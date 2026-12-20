@@ -41,6 +41,8 @@ pub enum Focus {
 
 /// Ширина всплывающего раздела у полосы слева от «Свойств».
 const DOCK_POPOVER_W: f32 = 300.0;
+/// Самая узкая панель «Свойств» — как в UKeyAnimate.
+const RIGHT_MIN: f32 = 380.0;
 
 pub struct UDrawApp {
     pub(crate) doc: DocState,
@@ -817,6 +819,8 @@ impl eframe::App for UDrawApp {
         let inner = egui::Rect::from_min_max(area.min + egui::vec2(ruler, ruler), area.max);
         let before = self.panels_pending.unwrap_or(self.config.panels);
         let (mut dl, mut dr) = (before.left.dock(), before.right.dock());
+        // поля «Свойств» по сетке с обозначениями и единицами не помещаются в панель уже RIGHT_MIN
+        dr.size = dr.size.max(RIGHT_MIN);
         let place = uare_ui::float::place(inner, dl, dr, None);
         // полоса инструментов — у правого края «Слоёв» (или под значком свёрнутой панели)
         let strip_pos = if dl.open {
@@ -864,7 +868,7 @@ impl eframe::App for UDrawApp {
             tr("Свойства"),
             true,
             uare_ui::icons::SIDEBAR_RIGHT,
-            280.0..=560.0,
+            RIGHT_MIN..=600.0,
             |ui, _| {
                 panels::properties(self, ui);
             },

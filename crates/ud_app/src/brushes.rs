@@ -197,8 +197,8 @@ fn apply_brush(app: &UDrawApp, brush: Option<BrushId>, template: StrokeStyle) ->
         .collect()
 }
 
-fn percent(v: &mut f32, max: f32) -> egui::Slider<'_> {
-    egui::Slider::new(v, 0.0..=max).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
+fn percent(v: &mut f32, max: f32) -> uare_ui::number::Slider<'_> {
+    uare_ui::number::Slider::new(v, 0.0..=max).percent()
 }
 
 fn brush_editor(ui: &mut egui::Ui, doc: &Document, def: &mut BrushDef) {
@@ -214,21 +214,17 @@ fn brush_editor(ui: &mut egui::Ui, doc: &Document, def: &mut BrushDef) {
         }
         BrushKind::Calligraphic { angle, roundness } => {
             widgets::prop_row(ui, tr("Угол пера"), |ui| {
-                ui.add(egui::Slider::new(angle, -90.0..=90.0).suffix(" °"))
+                ui.add(uare_ui::number::Slider::new(angle, -90.0..=90.0).suffix(" °"))
             });
             widgets::prop_row(ui, tr("Округлость"), |ui| {
-                ui.add(egui::Slider::new(roundness, 0.05..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)))
+                ui.add(uare_ui::number::Slider::new(roundness, 0.05..=1.0).percent())
             });
         }
         BrushKind::Stamp { image, spacing, rotate, tint } => {
             let name = doc.image(*image).map_or("", |a| a.name.as_str());
             widgets::prop_row(ui, tr("Картинка"), |ui| ui.label(name));
             widgets::prop_row(ui, tr("Интервал"), |ui| {
-                ui.add(
-                    egui::Slider::new(spacing, 0.05..=4.0)
-                        .logarithmic(true)
-                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
-                )
+                ui.add(uare_ui::number::Slider::new(spacing, 0.05..=4.0).logarithmic(true).percent())
             });
             widgets::prop_row(ui, tr("По направлению"), |ui| {
                 ui.add(uare_ui::controls::Switch::new(rotate, "")).on_hover_text(tr("Поворачивать штамп вдоль пути"))

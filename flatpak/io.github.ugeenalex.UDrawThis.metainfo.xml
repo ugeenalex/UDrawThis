@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.16" date="2026-12-20">
+      <description>
+        <p>Shared number fields and sliders: only digits inside the field, axis letters and units outside; wider Properties panel.</p>
+      </description>
+    </release>
     <release version="0.14.15" date="2026-12-20">
       <description>
         <p>Segmented controls instead of drop-down lists for gradient type, color model and color library; alignment and project settings match UKeyAnimate.</p>

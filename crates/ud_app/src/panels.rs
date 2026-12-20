@@ -287,7 +287,7 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                         widgets::prop_row(ui, tr("Сглаживание"), |ui| {
                             let mut percent = app.settings.smoothing * 100.0;
                             let slider = ui
-                                .add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix(" %").fixed_decimals(0))
+                                .add(uare_ui::number::Slider::new(&mut percent, 0.0..=100.0).suffix(" %").fixed_decimals(0))
                                 .on_hover_text(tr(
                                     "Линия идёт за пером на «поводке» и не повторяет дрожь руки. Больше — плавнее и меньше узлов",
                                 ));
@@ -355,7 +355,7 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     widgets::prop_row(ui, tr("Толщина"), |ui| {
         // Толщина вне диапазона ползунка не подрезается при показе: иначе пустая правка каждый кадр.
-        let slider = egui::Slider::new(&mut edit.width, 0.5..=100.0).clamping(egui::SliderClamping::Edits);
+        let slider = uare_ui::number::Slider::new(&mut edit.width, 0.5..=100.0).clamping(egui::SliderClamping::Edits);
         ui.add(slider.logarithmic(true).suffix(" px").max_decimals(1));
     });
     if app.selection.is_empty() {
@@ -368,8 +368,8 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
 fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let doc = &app.doc.doc;
     let Some(bounds) = selection_bounds(doc, &app.selection) else { return };
-    fn field<'a>(v: &'a mut f64, prefix: &str) -> egui::DragValue<'a> {
-        egui::DragValue::new(v).prefix(prefix).suffix(" px").max_decimals(1)
+    fn field<'a>(v: &'a mut f64, prefix: &str) -> uare_ui::number::Number<'a> {
+        uare_ui::number::Number::new(v).prefix(prefix).suffix(" px").max_decimals(1)
     }
     // Команда — только по правке поля пользователем. Сравнение пересобранного
     // прямоугольника с исходным давало ложные «изменения» и пустой шаг истории каждый кадр.
@@ -392,7 +392,8 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let before_angle = angle;
     let mut quick = None;
     let rotated = widgets::prop_row(ui, tr("Поворот"), |ui| {
-        let changed = ui.add(egui::DragValue::new(&mut angle).suffix(" °").max_decimals(1).speed(0.5)).changed();
+        let changed =
+            ui.add(uare_ui::number::Number::new(&mut angle).suffix(" °").max_decimals(1).speed(0.5)).changed();
         let buttons: [(egui::ImageSource<'static>, &str, &'static str, Affine); 4] = [
             (icons::ROTATE_CCW, "Повернуть на 90° против часовой", "поворот", Affine::rotate(-FRAC_PI_2)),
             (icons::ROTATE_CW, "Повернуть на 90° по часовой", "поворот", Affine::rotate(FRAC_PI_2)),
@@ -497,8 +498,8 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let canvas = app.doc.doc.canvas;
     let (mut w, mut h) = app.layers_panel.canvas_edit.unwrap_or((canvas.width, canvas.height));
     widgets::prop_row(ui, tr("Размер"), |ui| {
-        ui.add(egui::DragValue::new(&mut w).range(1..=8192).prefix("W ").suffix(" px"));
-        ui.add(egui::DragValue::new(&mut h).range(1..=8192).prefix("H ").suffix(" px"));
+        ui.add(uare_ui::number::Number::new(&mut w).range(1..=8192).prefix("W ").suffix(" px"));
+        ui.add(uare_ui::number::Number::new(&mut h).range(1..=8192).prefix("H ").suffix(" px"));
     });
     app.layers_panel.canvas_edit = Some((w, h));
     let changed = (w, h) != (canvas.width, canvas.height);

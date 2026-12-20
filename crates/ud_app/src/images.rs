@@ -148,7 +148,7 @@ pub fn texture_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 ui.add(widgets::value_field(&mut rotation, -180.0..=180.0).suffix(" °").max_decimals(1)).changed()
             }),
             widgets::prop_row(ui, tr("Непрозрачность"), |ui| {
-                ui.add(egui::Slider::new(&mut opacity, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed()
+                ui.add(uare_ui::number::Slider::new(&mut opacity, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed()
             }),
         ];
         if changed.contains(&true) {

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.14.15"
+version = "0.14.16"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -41,7 +41,7 @@ rfd = "0.18"
 # Под Wayland окно открывается через XWayland: winit 0.30 не понимает протокол планшетов.
 winit = { version = "0.30", default-features = false }
 # Нажим пера: события XInput2 своего окна (чистый Rust, без libxcb).
-uare-ui = { git = "https://github.com/ugeenalex/uare-ui", rev = "7f88bf53d32ab5c57583b6316fa37aea9c3fb364" }
+uare-ui = { git = "https://github.com/ugeenalex/uare-ui", rev = "864dda67cd92bd73d6fb7b8ee2a751745cfe9c1e" }
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
 log = "0.4"

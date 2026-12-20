@@ -324,7 +324,8 @@ impl ColorPicker {
                 ColorModel::Hsb => self.hsb_fields(ui, value_width),
             }
             let mut percent = self.alpha * 100.0;
-            let field = egui::DragValue::new(&mut percent).range(0.0..=100.0).suffix(" %").max_decimals(0).speed(0.5);
+            let field =
+                uare_ui::number::Number::new(&mut percent).range(0.0..=100.0).suffix(" %").max_decimals(0).speed(0.5);
             if ui.add_sized([ALPHA_WIDTH, theme::FIELD_HEIGHT], field).on_hover_text(tr("Непрозрачность")).changed()
             {
                 self.alpha = percent / 100.0;
@@ -358,7 +359,7 @@ impl ColorPicker {
         let mut changed = false;
         let cell = (width - 2.0 * ui.spacing().item_spacing.x) / 3.0;
         for (channel, name) in rgb.iter_mut().zip(["R", "G", "B"]) {
-            let field = egui::DragValue::new(channel).range(0..=255);
+            let field = uare_ui::number::Number::new(channel).range(0..=255);
             changed |= ui.add_sized([cell, theme::FIELD_HEIGHT], field).on_hover_text(name).changed();
         }
         if changed {
@@ -370,7 +371,7 @@ impl ColorPicker {
         let cell = (width - 2.0 * ui.spacing().item_spacing.x) / 3.0;
         let field = |ui: &mut egui::Ui, v: &mut f32, max: f32, k: f32, suffix: &str, tip: &str| {
             let mut shown = *v * k;
-            let drag = egui::DragValue::new(&mut shown).range(0.0..=max * k).suffix(suffix).max_decimals(0);
+            let drag = uare_ui::number::Number::new(&mut shown).range(0.0..=max * k).suffix(suffix).max_decimals(0);
             if ui.add_sized([cell, theme::FIELD_HEIGHT], drag).on_hover_text(tr(tip)).changed() {
                 *v = shown / k;
             }

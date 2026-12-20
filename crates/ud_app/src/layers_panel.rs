@@ -610,7 +610,7 @@ fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Co
             let field_width = 72.0;
             let combo_width = (ui.available_width() - field_width - 6.0).max(80.0);
             let mut blend = props.blend;
-            egui::ComboBox::from_id_salt("blend")
+            egui::ComboBox::from_id_salt("blend") // uare-ui: исключение — режимов наложения много
                 .width(combo_width)
                 .selected_text(tr(blend.label()))
                 .show_ui(ui, |ui| {

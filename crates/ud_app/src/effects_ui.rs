@@ -231,8 +231,8 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
     }
 }
 
-fn slider<'a>(value: &'a mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> egui::Slider<'a> {
-    egui::Slider::new(value, range).suffix(suffix).fixed_decimals(0).clamping(egui::SliderClamping::Edits)
+fn slider<'a>(value: &'a mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> uare_ui::number::Slider<'a> {
+    uare_ui::number::Slider::new(value, range).suffix(suffix).fixed_decimals(0).clamping(egui::SliderClamping::Edits)
 }
 
 /// Поля параметров эффекта.

@@ -135,14 +135,14 @@ fn defaults(app: &mut UDrawApp, ui: &mut egui::Ui, kind: ToolKind) {
 fn polygon_rows(ui: &mut egui::Ui, sides: u8, pinch: f64, edit: &mut ShapeEdit) {
     widgets::prop_row(ui, tr("Углы"), |ui| {
         let mut value = sides;
-        let slider = egui::Slider::new(&mut value, 3..=MAX_SIDES).clamping(egui::SliderClamping::Edits);
+        let slider = uare_ui::number::Slider::new(&mut value, 3..=MAX_SIDES).clamping(egui::SliderClamping::Edits);
         if ui.add(slider).on_hover_text(tr("Число углов многоугольника")).changed() {
             edit.sides = Some(value);
         }
     });
     widgets::prop_row(ui, tr("Свести в центр"), |ui| {
         let mut percent = pinch * 100.0;
-        let slider = egui::Slider::new(&mut percent, 0.0..=MAX_PINCH * 100.0)
+        let slider = uare_ui::number::Slider::new(&mut percent, 0.0..=MAX_PINCH * 100.0)
             .clamping(egui::SliderClamping::Edits)
             .suffix(" %")
             .fixed_decimals(0);
@@ -158,7 +158,7 @@ fn polygon_rows(ui: &mut egui::Ui, sides: u8, pinch: f64, edit: &mut ShapeEdit) 
 fn radius_row(ui: &mut egui::Ui, label: &str, tip: &str, radius: f64, max: f64) -> Option<f64> {
     widgets::prop_row(ui, label, |ui| {
         let mut value = radius;
-        let slider = egui::Slider::new(&mut value, 0.0..=max.max(0.1))
+        let slider = uare_ui::number::Slider::new(&mut value, 0.0..=max.max(0.1))
             .clamping(egui::SliderClamping::Edits)
             .suffix(" px")
             .max_decimals(1);

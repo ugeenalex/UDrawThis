@@ -8,8 +8,8 @@ use std::ops::RangeInclusive;
 /// значение вне диапазона (плоская фигура, мелкая текстура) показывается как есть.
 /// Подрезка при показе меняла бы значение без участия пользователя, поле каждый
 /// кадр сообщало бы об изменении, и в истории копились бы пустые шаги отмены.
-pub fn value_field<N: emath::Numeric>(value: &mut N, range: RangeInclusive<N>) -> egui::DragValue<'_> {
-    egui::DragValue::new(value).range(range).clamp_existing_to_range(false)
+pub fn value_field<N: emath::Numeric>(value: &mut N, range: RangeInclusive<N>) -> uare_ui::number::Number<'_> {
+    uare_ui::number::Number::new(value).range(range).clamp_existing_to_range(false)
 }
 
 /// Отступ содержимого панели слева и справа.
@@ -93,8 +93,7 @@ pub fn section(
     uare_ui::controls::card(ui, id, title, buttons, body);
 }
 
-/// Строка свойства: подпись в колонке 104 (`text_weak`), справа содержимое; ползунки в ней
-/// заливаются цветом акцента.
+/// Строка свойства: подпись в колонке 104 (`text_weak`), справа содержимое.
 pub fn prop_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let p = theme::palette(ui.ctx());
     ui.allocate_ui_with_layout(
@@ -109,8 +108,6 @@ pub fn prop_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::U
                     ui.label(egui::RichText::new(label).color(p.text_weak));
                 },
             );
-            // ползунки в строке — с заливкой цвета акцента, как в UKeyAnimate
-            uare_ui::controls::slider_style(ui);
             add(ui)
         },
     )
@@ -142,4 +139,33 @@ pub fn list_row(ui: &mut egui::Ui) -> (Rect, egui::Response) {
 pub fn hint(ui: &mut egui::Ui, text: &str) {
     let p = theme::palette(ui.ctx());
     ui.label(egui::RichText::new(text).color(p.text_weak));
+}
+
+#[cfg(test)]
+mod controls_tests {
+    /// Элементы управления — только из `uare-ui` (поля, ползунки, тумблеры, сегменты), чтобы обе
+    /// программы выглядели одинаково и их не приходилось выискивать по интерфейсу.
+    #[test]
+    fn no_raw_egui_controls() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let mut bad = Vec::new();
+        for f in files {
+            let src = std::fs::read_to_string(&f).unwrap();
+            for (line, text) in uare_ui::number::raw_egui_controls(&src) {
+                bad.push(format!("{}:{line}: {text}", f.display()));
+            }
+        }
+        assert!(bad.is_empty(), "raw egui controls, use uare-ui:\n{}", bad.join("\n"));
+    }
 }

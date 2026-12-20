@@ -55,7 +55,7 @@ pub struct Panels {
 
 impl Default for Panels {
     fn default() -> Self {
-        Self { left: PanelState { open: true, size: 280.0 }, right: PanelState { open: true, size: 330.0 } }
+        Self { left: PanelState { open: true, size: 280.0 }, right: PanelState { open: true, size: 380.0 } }
     }
 }
 
