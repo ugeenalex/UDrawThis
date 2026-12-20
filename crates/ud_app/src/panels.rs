@@ -431,13 +431,14 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
 fn align(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let count = ud_tools::align::units(&app.doc.doc, &app.selection, app.merged_selection).len();
     let mut to = app.settings.align_to;
-    widgets::prop_row(ui, tr("Относительно"), |ui| {
-        uare_ui::controls::segmented(
-            ui,
-            &mut to,
-            &[(AlignTo::Selection, tr("Выделенного")), (AlignTo::Canvas, tr("Холста"))],
-        );
-    });
+    // как в UKeyAnimate: подпись, под ней сегменты во всю ширину
+    uare_ui::widgets::caption(ui, tr("Относительно"));
+    uare_ui::controls::segmented_full(
+        ui,
+        &mut to,
+        &[(AlignTo::Selection, tr("Выделенного")), (AlignTo::Canvas, tr("Холста"))],
+    );
+    ui.add_space(4.0);
     app.settings.align_to = to;
     type Row = (&'static str, [(Align, egui::ImageSource<'static>, &'static str); 4]);
     let rows: [Row; 2] = [
@@ -501,15 +502,19 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
     });
     app.layers_panel.canvas_edit = Some((w, h));
     let changed = (w, h) != (canvas.width, canvas.height);
+    if changed {
+        widgets::prop_row(ui, "", |ui| {
+            if ui.button(tr("Применить размер")).clicked() {
+                app.execute(Box::new(SetCanvas::new(Canvas { width: w, height: h, ..canvas })));
+                app.canvas.fit_requested = true;
+            }
+        });
+    }
     widgets::prop_row(ui, tr("Фон"), |ui| {
         let mut transparent = canvas.background.is_none();
         if ui.add(uare_ui::controls::Switch::new(&mut transparent, tr("прозрачный"))).changed() {
             let background = (!transparent).then_some(Rgba::WHITE);
             app.execute(Box::new(SetCanvas::new(Canvas { background, ..canvas })));
-        }
-        if changed && ui.button(tr("Применить")).clicked() {
-            app.execute(Box::new(SetCanvas::new(Canvas { width: w, height: h, ..canvas })));
-            app.canvas.fit_requested = true;
         }
     });
 }

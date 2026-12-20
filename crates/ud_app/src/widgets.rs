@@ -60,14 +60,7 @@ pub fn framed_icon_button(
     enabled: bool,
     tooltip: &str,
 ) -> egui::Response {
-    let p = theme::palette(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(36.0, 26.0), Sense::click());
-    let fill = if enabled && response.hovered() { p.button_hover } else { p.button };
-    ui.painter().rect_filled(rect, CornerRadius::same(uare_ui::theme::RADIUS), fill);
-    let tint = if enabled { p.text } else { p.text_weak.gamma_multiply(0.5) };
-    egui::Image::new(source).tint(tint).paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(ICON_SIZE)));
-    let response = response.on_hover_text(tooltip);
-    if enabled { response } else { response.on_hover_cursor(egui::CursorIcon::NotAllowed) }
+    uare_ui::controls::icon_cell(ui, source, enabled, tooltip)
 }
 
 /// Кнопка-иконка панели инструментов без рамки; выбранная — значок цвета акцента на `selection`.

@@ -312,13 +312,11 @@ impl ColorPicker {
     /// Модель (HEX/RGB/HSB), значение и процент непрозрачности в одну строку.
     fn fields(&mut self, ui: &mut egui::Ui, model: &mut ColorModel) {
         const ALPHA_WIDTH: f32 = 56.0;
+        // модель — сегментами над полями, вместо выпадающего списка
+        let opts = ColorModel::ALL.map(|m| (m, m.label()));
+        uare_ui::controls::segmented(ui, model, &opts);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            egui::ComboBox::from_id_salt("color-model").width(64.0).selected_text(model.label()).show_ui(ui, |ui| {
-                for m in ColorModel::ALL {
-                    ui.selectable_value(model, m, m.label());
-                }
-            });
             let value_width = ui.available_width() - ALPHA_WIDTH - ui.spacing().item_spacing.x;
             match model {
                 ColorModel::Hex => self.hex_field(ui, value_width),
@@ -385,11 +383,8 @@ impl ColorPicker {
     /// Цвета документа или образцы: выбор списка, «+» и сетка.
     fn library(&mut self, ui: &mut egui::Ui, env: &mut Env<'_>, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("color-library").selected_text(tr(env.library.label())).show_ui(ui, |ui| {
-                for l in Library::ALL {
-                    ui.selectable_value(env.library, l, tr(l.label()));
-                }
-            });
+            let opts = Library::ALL.map(|l| (l, tr(l.label())));
+            uare_ui::controls::segmented(ui, env.library, &opts);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::icon_button(ui, icons::PLUS, true, tr("Добавить цвет в образцы")).clicked()
                 {

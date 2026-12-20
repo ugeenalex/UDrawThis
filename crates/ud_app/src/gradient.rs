@@ -171,16 +171,14 @@ fn editor(
             action = set(Edit::Stops(g.stops), false);
         }
     });
-    widgets::prop_row(ui, tr("Тип"), |ui| {
-        let mut kind = gradient.kind;
-        egui::ComboBox::from_id_salt("gradient-kind").selected_text(tr(kind_name(kind))).show_ui(ui, |ui| {
-            for k in GradientKind::ALL {
-                if ui.selectable_value(&mut kind, k, tr(kind_name(k))).changed() {
-                    action = set(Edit::Kind(k), false);
-                }
-            }
-        });
-    });
+    // тип — сегментами под подписью, вместо выпадающего списка
+    uare_ui::widgets::caption(ui, tr("Тип"));
+    let mut kind = gradient.kind;
+    let opts = GradientKind::ALL.map(|k| (k, tr(kind_name(k))));
+    if uare_ui::controls::segmented_full(ui, &mut kind, &opts).changed() {
+        action = set(Edit::Kind(kind), false);
+    }
+    ui.add_space(4.0);
     widgets::prop_row(ui, tr("Угол"), |ui| {
         let mut angle = gradient.angle_deg();
         let dial = angle_dial(ui, &mut angle);
