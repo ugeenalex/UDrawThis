@@ -607,8 +607,10 @@ fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Co
         ids.iter().filter_map(|&id| doc.node(id).map(|n| (id, n.props()))).collect();
     widgets::panel_body(ui, |ui| {
         ui.horizontal(|ui| {
-            let field_width = 72.0;
-            let combo_width = (ui.available_width() - field_width - 6.0).max(80.0);
+            // колонка поля вместе со слотом «%»: всё вмещается в ширину панели, иначе строка
+            // расширяет содержимое и значки справа в списке слоёв уезжают за край
+            let field_column = 72.0;
+            let combo_width = (ui.available_width() - field_column - ui.spacing().item_spacing.x).max(80.0);
             let mut blend = props.blend;
             egui::ComboBox::from_id_salt("blend") // uare-ui: исключение — режимов наложения много
                 .width(combo_width)
@@ -624,8 +626,9 @@ fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Co
                 commands.extend(targets.iter().map(|(id, p)| set_props(*id, p, |p| p.blend = blend)));
             }
             let mut opacity = props.opacity * 100.0;
-            let field = widgets::value_field(&mut opacity, 0.0..=100.0).suffix(" %").max_decimals(0);
-            let response = ui.add_sized([field_width, theme::FIELD_HEIGHT], field).on_hover_text(tr("Непрозрачность"));
+            let field =
+                widgets::value_field(&mut opacity, 0.0..=100.0).suffix(" %").max_decimals(0).column(field_column);
+            let response = ui.add(field).on_hover_text(tr("Непрозрачность"));
             if response.changed() {
                 opacity_edit =
                     targets.iter().map(|(id, p)| set_props(*id, p, |p| p.opacity = opacity / 100.0)).collect();
