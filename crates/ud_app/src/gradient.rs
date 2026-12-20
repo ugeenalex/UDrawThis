@@ -9,7 +9,6 @@ use crate::i18n::tr;
 use crate::icons;
 use crate::picker::PickTarget;
 use crate::theme;
-use crate::toolbox::ToolKind;
 use crate::widgets;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use ud_model::command::SetStyle;
@@ -54,7 +53,6 @@ enum Action {
     /// `gesture` — правка перетаскиванием (один шаг истории до отпускания).
     Set { edit: Edit, gesture: bool },
     /// Включить инструмент «Градиент» для правки на холсте.
-    EditOnCanvas,
     /// Открыть окно цвета для точки.
     PickColor(usize),
 }
@@ -89,7 +87,6 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         current.as_ref().and_then(|g| app.tools.gradient().active_stop().map(|i| i.min(g.stops.len() - 1)));
     let mut action = None;
     let mut body_action = None;
-    let on_canvas = app.tools.kind() == ToolKind::Gradient;
     let picking = match app.color.picker.as_ref().map(|p| p.target) {
         Some(PickTarget::Stop { target: t, index }) if t == target => Some(index),
         _ => None,
@@ -104,27 +101,19 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 let opts = [ColorTarget::Fill, ColorTarget::Stroke].map(|t| (t, tr(t.label())));
                 uare_ui::controls::segmented_grid(ui, &mut target, &opts);
             });
-            // залить — кнопкой с подписью на месте подсказки; удалить — рядом, когда градиент есть
-            widgets::prop_row(ui, "", |ui| {
-                if current.is_none() {
-                    if ui
-                        .add(egui::Button::image_and_text(
-                            uare_ui::icons::image(icons::GRADIENT, ui),
-                            tr("Залить градиентом"),
-                        ))
-                        .clicked()
-                    {
+            match &current {
+                // кнопка по ширине сегментов над ней
+                None => widgets::prop_row(ui, "", |ui| {
+                    let button = egui::Button::image_and_text(
+                        uare_ui::icons::image(icons::GRADIENT, ui),
+                        tr("Залить градиентом"),
+                    );
+                    let size = Vec2::new(uare_ui::widgets::grid_span(ui), theme::FIELD_HEIGHT);
+                    if ui.add_sized(size, button).clicked() {
                         action = Some(Action::Apply);
                     }
-                } else if ui
-                    .add(egui::Button::image_and_text(uare_ui::icons::image(icons::TRASH, ui), tr("Удалить градиент")))
-                    .clicked()
-                {
-                    action = Some(Action::Remove);
-                }
-            });
-            if let Some(gradient) = &current {
-                body_action = editor(ui, gradient, &mut active, on_canvas, picking);
+                }),
+                Some(gradient) => body_action = editor(ui, gradient, &mut active, picking),
             }
         },
     );
@@ -133,7 +122,6 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         app.tools.gradient_mut().set_active_stop(active);
     }
     match action.or(body_action) {
-        Some(Action::EditOnCanvas) => app.set_tool(ToolKind::Gradient),
         Some(Action::PickColor(index)) => crate::picker::open_stop(app, app.color.target, index),
         Some(action) => apply(app, app.color.target, &action),
         None => {}
@@ -145,10 +133,20 @@ fn editor(
     ui: &mut egui::Ui,
     gradient: &Gradient,
     active: &mut Option<usize>,
-    on_canvas: bool,
     picking: Option<usize>,
 ) -> Option<Action> {
-    let mut action = ramp(ui, gradient, active);
+    // полоса и справа корзина «удалить градиент» — как корзина точки в строке «Цвет»
+    let mut action = None;
+    ui.horizontal_top(|ui| {
+        let width = ui.available_width() - uare_ui::widgets::TRAIL_W - ui.spacing().item_spacing.x;
+        action = ramp(ui, gradient, active, width);
+        ui.vertical(|ui| {
+            ui.add_space(((RAMP_HEIGHT - theme::ICON_BUTTON) / 2.0).max(0.0));
+            if widgets::icon_button(ui, icons::TRASH, true, tr("Удалить градиент")).clicked() {
+                action = Some(Action::Remove);
+            }
+        });
+    });
     let set = |edit, gesture| Some(Action::Set { edit, gesture });
     // Полоса могла добавить или удалить точку: поля ниже правят уже новые точки.
     let stops = match &action {
@@ -194,37 +192,43 @@ fn editor(
             action = set(Edit::Stops(g.stops), false);
         }
     });
-    // тип — сегментами под подписью, вместо выпадающего списка
-    uare_ui::widgets::caption(ui, tr("Тип"));
-    let mut kind = gradient.kind;
-    let opts = GradientKind::ALL.map(|k| (k, tr(kind_name(k))));
-    if uare_ui::controls::segmented_full(ui, &mut kind, &opts).changed() {
-        action = set(Edit::Kind(kind), false);
-    }
-    ui.add_space(4.0);
+    widgets::prop_row(ui, tr("Тип"), |ui| {
+        let mut kind = gradient.kind;
+        egui::ComboBox::from_id_salt("gradient-kind") // uare-ui: исключение — по просьбе: тип градиента списком
+            .width(uare_ui::widgets::grid_span(ui))
+            .selected_text(tr(kind_name(kind)))
+            .show_ui(ui, |ui| {
+                for k in GradientKind::ALL {
+                    ui.selectable_value(&mut kind, k, tr(kind_name(k)));
+                }
+            });
+        if kind != gradient.kind {
+            action = set(Edit::Kind(kind), false);
+        }
+    });
     widgets::prop_row(ui, tr("Угол"), |ui| {
         let mut angle = gradient.angle_deg();
         let dial = angle_dial(ui, &mut angle);
-        let field = ui.add(widgets::value_field(&mut angle, -180.0..=180.0).suffix(" °").max_decimals(1));
+        // круг — в первой колонке, поле — во второй, «развернуть» — в конце строки
+        let col = uare_ui::widgets::field_w(ui);
+        ui.add_space((col - DIAL).max(0.0));
+        let field = ui.add(widgets::value_field(&mut angle, -180.0..=180.0).suffix(" °").max_decimals(1).column(col));
         if dial.changed() || field.changed() {
             action = set(Edit::Angle(angle), true);
+        }
+        if widgets::icon_button(ui, icons::SWAP, true, tr("Развернуть")).clicked() {
+            *active = active.map(|i| gradient.stops.len() - 1 - i.min(gradient.stops.len() - 1));
+            action = set(Edit::Reverse, false);
         }
     });
     widgets::prop_row(ui, tr("Длина"), |ui| {
         let mut length = gradient.length();
-        let field = widgets::value_field(&mut length, 1.0..=100_000.0).suffix(" px").max_decimals(1);
+        let field = widgets::value_field(&mut length, 1.0..=100_000.0)
+            .suffix(" px")
+            .max_decimals(1)
+            .column(uare_ui::widgets::field_w(ui));
         if ui.add(field).changed() {
             action = set(Edit::Length(length), true);
-        }
-    });
-    ui.horizontal(|ui| {
-        if ui.button(tr("Развернуть")).clicked() {
-            *active = active.map(|i| gradient.stops.len() - 1 - i.min(gradient.stops.len() - 1));
-            action = set(Edit::Reverse, false);
-        }
-        let canvas = egui::Button::new(tr("Править на холсте")).selected(on_canvas);
-        if ui.add(canvas).on_hover_text(tr("Инструмент «Градиент» (G)")).clicked() {
-            action = Some(Action::EditOnCanvas);
         }
     });
     action
@@ -235,8 +239,8 @@ fn editor(
 struct RampDrag(usize);
 
 /// Полоса градиента с маркерами точек: выбор, перенос, добавление и удаление.
-fn ramp(ui: &mut egui::Ui, gradient: &Gradient, active: &mut Option<usize>) -> Option<Action> {
-    let size = Vec2::new(ui.available_width(), RAMP_HEIGHT + MARKER.y + 2.0);
+fn ramp(ui: &mut egui::Ui, gradient: &Gradient, active: &mut Option<usize>, width: f32) -> Option<Action> {
+    let size = Vec2::new(width, RAMP_HEIGHT + MARKER.y + 2.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     // Маркеры на краях не должны вылезать за панель.
     let bar =
@@ -428,7 +432,7 @@ fn edited(paint: Option<&Paint>, bounds: ud_model::kurbo::Rect, action: &Action,
             };
             Some(Paint::Gradient(gradient))
         }
-        Action::EditOnCanvas | Action::PickColor(_) => None,
+        Action::PickColor(_) => None,
     }
 }
 

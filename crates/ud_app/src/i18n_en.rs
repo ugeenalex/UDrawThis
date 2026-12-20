@@ -342,8 +342,6 @@ const PAIRS: &[(&str, &str)] = &[
     ("Цвет", "Color"),
     ("Положение", "Location"),
     ("Длина", "Length"),
-    ("Править на холсте", "Edit on canvas"),
-    ("Инструмент «Градиент» (G)", "Gradient tool (G)"),
     ("Щелчок — новая точка, точку тяните вдоль полосы или вниз, чтобы удалить", "Click to add a stop, drag a stop along the bar or down to remove it"),
     ("Угол оси (Shift — шаг 15°)", "Axis angle (Shift snaps to 15°)"),
     ("В градиенте должно быть не меньше двух точек", "A gradient needs at least two stops"),

@@ -3605,7 +3605,7 @@ dependencies = [
 
 [[package]]
 name = "ud_brush"
-version = "0.14.18"
+version = "0.14.19"
 dependencies = [
  "kurbo 0.13.1",
  "ud_model",
@@ -3613,7 +3613,7 @@ dependencies = [
 
 [[package]]
 name = "ud_export"
-version = "0.14.18"
+version = "0.14.19"
 dependencies = [
  "kurbo 0.13.1",
  "serde",
@@ -3628,7 +3628,7 @@ dependencies = [
 
 [[package]]
 name = "ud_geom"
-version = "0.14.18"
+version = "0.14.19"
 dependencies = [
  "i_overlay",
  "kurbo 0.13.1",
@@ -3636,7 +3636,7 @@ dependencies = [
 
 [[package]]
 name = "ud_io"
-version = "0.14.18"
+version = "0.14.19"
 dependencies = [
  "image",
  "kurbo 0.13.1",
@@ -3650,7 +3650,7 @@ dependencies = [
 
 [[package]]
 name = "ud_model"
-version = "0.14.18"
+version = "0.14.19"
 dependencies = [
  "kurbo 0.13.1",
  "ron",
@@ -3660,7 +3660,7 @@ dependencies = [
 
 [[package]]
 name = "ud_render_cpu"
-version = "0.14.18"
+version = "0.14.19"
 dependencies = [
  "kurbo 0.13.1",
  "tiny-skia 0.12.0",
@@ -3670,7 +3670,7 @@ dependencies = [
 
 [[package]]
 name = "ud_render_vello"
-version = "0.14.18"
+version = "0.14.19"
 dependencies = [
  "kurbo 0.13.1",
  "log",
@@ -3683,7 +3683,7 @@ dependencies = [
 
 [[package]]
 name = "ud_scene"
-version = "0.14.18"
+version = "0.14.19"
 dependencies = [
  "kurbo 0.13.1",
  "ud_brush",
@@ -3692,7 +3692,7 @@ dependencies = [
 
 [[package]]
 name = "ud_tools"
-version = "0.14.18"
+version = "0.14.19"
 dependencies = [
  "kurbo 0.13.1",
  "ud_geom",
@@ -3701,7 +3701,7 @@ dependencies = [
 
 [[package]]
 name = "udrawthis"
-version = "0.14.18"
+version = "0.14.19"
 dependencies = [
  "eframe",
  "egui",
@@ -3738,7 +3738,7 @@ dependencies = [
 
 [[package]]
 name = "ukey_format"
-version = "0.14.18"
+version = "0.14.19"
 dependencies = [
  "serde",
  "serde_json",

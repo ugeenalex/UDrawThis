@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.19" date="2026-12-20">
+      <description>
+        <p>Gradient section: full-width Apply button, Remove as a trash icon next to the ramp, Reverse as an icon in the Angle row, type as a list.</p>
+      </description>
+    </release>
     <release version="0.14.18" date="2026-12-20">
       <description>
         <p>Shift keeps Pencil, Bezier and B-spline points at 0/45/90 degrees from the previous one. Gradient section with Apply and Remove buttons, color picker no longer covers the side strip, all fields share one height and grid.</p>
