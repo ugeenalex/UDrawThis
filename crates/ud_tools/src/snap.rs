@@ -171,9 +171,34 @@ impl Snapper {
     }
 }
 
+/// Shift у карандаша, Безье и B-spline: точка на ближайшем луче из `from` с шагом 45°
+/// (горизонталь, вертикаль, диагонали). Длина — проекция курсора на луч, чтобы точка
+/// оставалась под рукой.
+#[must_use]
+pub fn constrain_45(from: kurbo::Point, to: kurbo::Point) -> kurbo::Point {
+    let v = to - from;
+    if v.hypot() < 1e-9 {
+        return to;
+    }
+    let step = std::f64::consts::FRAC_PI_4;
+    let dir = kurbo::Vec2::from_angle((v.angle() / step).round() * step);
+    from + dir * v.dot(dir).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constrain_45_snaps_to_axes_and_diagonals() {
+        let o = kurbo::Point::ZERO;
+        let near = |a: kurbo::Point, b: kurbo::Point| a.distance(b) < 1e-9;
+        assert!(near(constrain_45(o, kurbo::Point::new(10.0, 2.0)), kurbo::Point::new(10.0, 0.0)));
+        assert!(near(constrain_45(o, kurbo::Point::new(-1.0, 9.0)), kurbo::Point::new(0.0, 9.0)));
+        let d = constrain_45(o, kurbo::Point::new(10.0, 9.0));
+        assert!((d.x - d.y).abs() < 1e-9 && d.x > 9.0);
+        assert!(near(constrain_45(o, o), o));
+    }
 
     fn snapper() -> Snapper {
         let mut s = Snapper::new(1.0);

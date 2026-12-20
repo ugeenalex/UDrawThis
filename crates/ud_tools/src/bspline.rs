@@ -74,10 +74,13 @@ impl Tool for BSplineTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Клик — контрольная точка. Клик по первой точке замыкает, Enter — готово, Esc — отмена, Backspace — убрать точку. Alt над контуром — добавить точку, над узлом — удалить."
+        "Клик — контрольная точка (Shift — под 45°/90° от предыдущей). Клик по первой точке замыкает, Enter — готово, Esc — отмена, Backspace — убрать точку. Alt над контуром — добавить точку, над узлом — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
+        // Shift — следующая точка под 0/45/90° от предыдущей
+        let last = self.draft.as_ref().and_then(|(_, s)| s.ctrl.last().copied());
+        let ev = &crate::input::constrained_45(ev, last);
         match ev {
             InputEvent::Down(p) => {
                 self.hover = Some(p.pos);

@@ -255,10 +255,14 @@ fn params(ui: &mut egui::Ui, kind: &mut EffectKind) {
             widgets::prop_row(ui, tr("Количество"), |ui| ui.add(slider(amount, 0.0..=100.0, " %")));
             widgets::prop_row(ui, tr("Распределение"), |ui| {
                 let opts = NoiseDistribution::ALL.map(|d| (d, tr(d.label())));
-                uare_ui::controls::segmented(ui, distribution, &opts);
+                uare_ui::controls::segmented_grid(ui, distribution, &opts);
             });
             widgets::prop_row(ui, tr("Цвет"), |ui| {
-                uare_ui::controls::segmented(ui, monochromatic, &[(false, tr("Цветной")), (true, tr("Монохромный"))]);
+                uare_ui::controls::segmented_grid(
+                    ui,
+                    monochromatic,
+                    &[(false, tr("Цветной")), (true, tr("Монохромный"))],
+                );
             });
         }
     }

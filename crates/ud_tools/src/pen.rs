@@ -92,10 +92,13 @@ impl Tool for PenTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Клик — угол, протяжка — гладкий узел (Alt — излом). Клик по первому узлу замыкает, Enter — готово, Esc — отмена, Backspace — убрать узел. Alt над контуром — добавить точку, над узлом — удалить."
+        "Клик — угол, протяжка — гладкий узел (Alt — излом, Shift — под 45°/90° от предыдущего). Клик по первому узлу замыкает, Enter — готово, Esc — отмена, Backspace — убрать узел. Alt над контуром — добавить точку, над узлом — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
+        // Shift — узел (и ручка при протяжке) под 0/45/90° от предыдущего узла
+        let last = self.draft.as_ref().and_then(|d| d.path.nodes.last()).map(|n| n.pos);
+        let ev = &crate::input::constrained_45(ev, last);
         match ev {
             InputEvent::Down(p) => {
                 self.hover = Some(p.pos);

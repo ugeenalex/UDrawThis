@@ -34,7 +34,7 @@ pub const LAYER_COLORS: [Color32; 8] = [
 /// Размеры из §3–4 гайда.
 pub const TEXT_SIZE: f32 = uare_ui::theme::BODY_SIZE;
 pub const ROW_HEIGHT: f32 = uare_ui::theme::ROW_H;
-pub const FIELD_HEIGHT: f32 = 28.0;
+pub const FIELD_HEIGHT: f32 = uare_ui::theme::FIELD_H;
 pub const LABEL_WIDTH: f32 = uare_ui::theme::LABEL_W;
 pub const LIST_ROW_HEIGHT: f32 = uare_ui::theme::LAYER_H;
 pub const HEADER_HEIGHT: f32 = 32.0;

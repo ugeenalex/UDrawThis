@@ -203,7 +203,7 @@ fn percent(v: &mut f32, max: f32) -> uare_ui::number::Slider<'_> {
 
 fn brush_editor(ui: &mut egui::Ui, doc: &Document, def: &mut BrushDef) {
     widgets::prop_row(ui, tr("Имя"), |ui| {
-        ui.add(egui::TextEdit::singleline(&mut def.name).desired_width(f32::INFINITY));
+        uare_ui::widgets::text(ui, &mut def.name, "");
     });
 
     match &mut def.kind {

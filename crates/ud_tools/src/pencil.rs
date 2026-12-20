@@ -16,6 +16,8 @@ struct Stroke {
     smoother: StrokeSmoother,
     samples: Vec<StrokeSample>,
     start_time: f64,
+    /// Начало прямого отрезка, пока зажат Shift.
+    anchor: Option<Point>,
 }
 
 impl Stroke {
@@ -23,8 +25,16 @@ impl Stroke {
         // Допустимое сужение: время штриха в секундах помещается в f32.
         #[allow(clippy::cast_possible_truncation)]
         let t = (ev.time - self.start_time) as f32;
-        self.samples.push(StrokeSample { pos: ev.pos, pressure: ev.pressure, t });
-        self.smoother.push(ev.pos);
+        // Shift — прямая под 0/45/90° от точки, где его зажали
+        let pos = if ev.mods.shift {
+            let last = self.samples.last().map_or(ev.pos, |s| s.pos);
+            crate::snap::constrain_45(*self.anchor.get_or_insert(last), ev.pos)
+        } else {
+            self.anchor = None;
+            ev.pos
+        };
+        self.samples.push(StrokeSample { pos, pressure: ev.pressure, t });
+        self.smoother.push(pos);
     }
 }
 
@@ -62,7 +72,7 @@ impl Tool for PencilTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Ведите с зажатой кнопкой. Сглаживание — в панели «Свойства». Alt над контуром — добавить точку, над узлом — удалить."
+        "Ведите с зажатой кнопкой, Shift — прямая под 45°/90°. Сглаживание — в панели «Свойства». Alt над контуром — добавить точку, над узлом — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
@@ -74,6 +84,7 @@ impl Tool for PencilTool {
                         smoother: StrokeSmoother::new(ctx.smoothing, ctx.screen_px(1.0)),
                         samples: Vec::new(),
                         start_time: p.time,
+                        anchor: None,
                     };
                     stroke.record(p);
                     self.stroke = Some(stroke);
@@ -88,10 +99,10 @@ impl Tool for PencilTool {
                 ToolOutput::default()
             }
             InputEvent::Up(p) => {
-                if let Some(stroke) = &mut self.stroke {
-                    stroke.record(p);
-                }
-                self.commit(p.pos, ctx)
+                let Some(stroke) = &mut self.stroke else { return ToolOutput::default() };
+                stroke.record(p);
+                let last = stroke.samples.last().map_or(p.pos, |s| s.pos);
+                self.commit(last, ctx)
             }
             InputEvent::Key(crate::ToolKey::Escape) => {
                 self.cancel();

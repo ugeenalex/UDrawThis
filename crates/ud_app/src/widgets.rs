@@ -53,16 +53,6 @@ pub fn paint_icon_button(
     egui::Image::new(source).tint(tint).paint_at(ui, icon);
 }
 
-/// Кнопка-иконка на подложке для ряда действий (выравнивание): 36×26, фон `button`.
-pub fn framed_icon_button(
-    ui: &mut egui::Ui,
-    source: ImageSource<'static>,
-    enabled: bool,
-    tooltip: &str,
-) -> egui::Response {
-    uare_ui::controls::icon_cell(ui, source, enabled, tooltip)
-}
-
 /// Кнопка-иконка панели инструментов без рамки; выбранная — значок цвета акцента на `selection`.
 pub fn tool_button(ui: &mut egui::Ui, source: ImageSource<'static>, selected: bool, tooltip: &str) -> egui::Response {
     let p = theme::palette(ui.ctx());

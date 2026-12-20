@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.18" date="2026-12-20">
+      <description>
+        <p>Shift keeps Pencil, Bezier and B-spline points at 0/45/90 degrees from the previous one. Gradient section with Apply and Remove buttons, color picker no longer covers the side strip, all fields share one height and grid.</p>
+      </description>
+    </release>
     <release version="0.14.17" date="2026-12-20">
       <description>
         <p>Shorter labels; long labels are cut with an ellipsis and shown in full on hover. Properties rows follow one grid: axis letters and units sit right of the fields.</p>

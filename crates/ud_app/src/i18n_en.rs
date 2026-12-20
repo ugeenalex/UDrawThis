@@ -70,6 +70,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("прозрачный", "transparent"),
     ("Применить", "Apply"),
     ("Применить размер", "Apply size"),
+    ("Выделение", "Selection"),
     ("Холст", "Canvas"),
     ("Объекты", "Objects"),
     ("Пиксели", "Pixels"),
@@ -123,16 +124,16 @@ const PAIRS: &[(&str, &str)] = &[
         "Drag nodes and handles (Alt breaks, Ctrl turns snapping off). Drag a marquee over empty space to select several nodes, they move together; arrow keys nudge by 1 px (Shift: 10). Alt+click on the path inserts a node, Alt+click on a node removes it, Ctrl+click toggles corner/smooth, Shift+click adds a node to the selection, Delete removes the selected, C splits at the node, Ctrl+J joins two nodes. On a rectangle or polygon, click a corner point to get a circle that rounds that corner.",
     ),
     (
-        "Ведите с зажатой кнопкой. Сглаживание — в панели «Свойства». Alt над контуром — добавить точку, над узлом — удалить.",
-        "Drag with the button held. Smoothing is in the Properties panel. Alt over a path adds a point, over a node removes it.",
+        "Ведите с зажатой кнопкой, Shift — прямая под 45°/90°. Сглаживание — в панели «Свойства». Alt над контуром — добавить точку, над узлом — удалить.",
+        "Drag with the button held, Shift draws a 45°/90° line. Smoothing is in the Properties panel. Alt over a path adds a point, over a node removes it.",
     ),
     (
-        "Клик — угол, протяжка — гладкий узел (Alt — излом). Клик по первому узлу замыкает, Enter — готово, Esc — отмена, Backspace — убрать узел. Alt над контуром — добавить точку, над узлом — удалить.",
-        "Click for a corner, drag for a smooth node (Alt breaks). Click the first node to close, Enter finishes, Esc cancels, Backspace removes a node. Alt over a path adds a point, over a node removes it.",
+        "Клик — угол, протяжка — гладкий узел (Alt — излом, Shift — под 45°/90° от предыдущего). Клик по первому узлу замыкает, Enter — готово, Esc — отмена, Backspace — убрать узел. Alt над контуром — добавить точку, над узлом — удалить.",
+        "Click for a corner, drag for a smooth node (Alt breaks, Shift keeps 45°/90° from the previous one). Click the first node to close, Enter finishes, Esc cancels, Backspace removes a node. Alt over a path adds a point, over a node removes it.",
     ),
     (
-        "Клик — контрольная точка. Клик по первой точке замыкает, Enter — готово, Esc — отмена, Backspace — убрать точку. Alt над контуром — добавить точку, над узлом — удалить.",
-        "Click to add a control point. Click the first point to close, Enter finishes, Esc cancels, Backspace removes a point. Alt over a path adds a point, over a node removes it.",
+        "Клик — контрольная точка (Shift — под 45°/90° от предыдущей). Клик по первой точке замыкает, Enter — готово, Esc — отмена, Backspace — убрать точку. Alt над контуром — добавить точку, над узлом — удалить.",
+        "Click to add a control point (Shift keeps 45°/90° from the previous one). Click the first point to close, Enter finishes, Esc cancels, Backspace removes a point. Alt over a path adds a point, over a node removes it.",
     ),
     (
         "Протяжка задаёт размер. Shift — равные стороны, Alt — от центра, Esc — отмена. Alt над контуром — добавить точку, над узлом — удалить.",
@@ -328,10 +329,9 @@ const PAIRS: &[(&str, &str)] = &[
     ("Текстура", "Texture"),
     // Градиент
     ("Градиент", "Gradient"),
-    ("Убрать градиент", "Remove gradient"),
+    ("Удалить градиент", "Remove gradient"),
     ("Залить градиентом", "Apply gradient"),
     ("Применить к", "Apply to"),
-    ("Градиент: кнопка справа в заголовке", "Gradient: button on the right of the header"),
     ("Тип", "Type"),
     ("Угол", "Angle"),
     ("Линейный", "Linear"),

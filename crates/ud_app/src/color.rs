@@ -310,7 +310,7 @@ pub fn swatches_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
         let mut t = target;
         let opts = [ColorTarget::Fill, ColorTarget::Stroke].map(|t| (t, tr(t.label())));
-        if uare_ui::controls::segmented(ui, &mut t, &opts).changed() {
+        if uare_ui::controls::segmented_full(ui, &mut t, &opts).changed() {
             app.color.target = t;
         }
         ui.horizontal_wrapped(|ui| {

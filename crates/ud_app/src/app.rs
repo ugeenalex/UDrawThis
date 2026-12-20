@@ -40,7 +40,7 @@ pub enum Focus {
 }
 
 /// Ширина всплывающего раздела у полосы слева от «Свойств».
-const DOCK_POPOVER_W: f32 = 300.0;
+const DOCK_POPOVER_W: f32 = 340.0;
 /// Самая узкая панель «Свойств» — как в UKeyAnimate.
 const RIGHT_MIN: f32 = 380.0;
 

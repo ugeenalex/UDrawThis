@@ -332,7 +332,10 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut edit = before;
     for target in [ColorTarget::Fill, ColorTarget::Stroke] {
         widgets::prop_row(ui, tr(target.label()), |ui| {
-            let (rect, response) = ui.allocate_exact_size(Vec2::new(44.0, 22.0), egui::Sense::click());
+            let (rect, response) = ui.allocate_exact_size(
+                Vec2::new(uare_ui::widgets::field_box_w(ui), theme::FIELD_HEIGHT),
+                egui::Sense::click(),
+            );
             color::paint_swatch(ui.painter(), rect, edit.color(target), 4.0);
             let p = theme::palette(ui.ctx());
             // Текстурную заливку видно по значку: цвет под ним — тот, что вернётся при выборе цвета.
@@ -346,6 +349,8 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if response.on_hover_text(tr("Выбрать цвет…")).clicked() {
                 crate::picker::open(app, target);
             }
+            // тумблер — в начале второй колонки сетки
+            ui.add_space(uare_ui::number::SLOT + 4.0);
             let mut on = edit.color(target).is_some();
             if ui.add(uare_ui::controls::Switch::new(&mut on, "")).on_hover_text(tr("Включить или выключить")).changed()
             {
@@ -438,7 +443,7 @@ fn align(app: &mut UDrawApp, ui: &mut egui::Ui) {
     uare_ui::controls::segmented_full(
         ui,
         &mut to,
-        &[(AlignTo::Selection, tr("Выделенного")), (AlignTo::Canvas, tr("Холста"))],
+        &[(AlignTo::Canvas, tr("Холст")), (AlignTo::Selection, tr("Выделение"))],
     );
     ui.add_space(4.0);
     app.settings.align_to = to;
@@ -466,11 +471,11 @@ fn align(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut clicked = None;
     for (label, buttons) in rows {
         widgets::prop_row(ui, tr(label), |ui| {
-            for (op, icon, tip) in buttons {
-                let enabled = ud_tools::align::applicable(op, to, count);
-                if widgets::framed_icon_button(ui, icon, enabled, tr(tip)).clicked() && enabled {
-                    clicked = Some(op);
-                }
+            // кнопки во всю ширину строки, правый край вровень с сегментами выше
+            let items =
+                buttons.clone().map(|(op, icon, tip)| (icon, ud_tools::align::applicable(op, to, count), tr(tip)));
+            if let Some(i) = uare_ui::controls::icon_cells(ui, &items) {
+                clicked = Some(buttons[i].0);
             }
         });
     }

@@ -46,3 +46,19 @@ pub enum InputEvent {
     Up(PointerEvent),
     Key(ToolKey),
 }
+
+/// Событие с позицией под 0/45/90° от `anchor`, если зажат Shift (для инструментов,
+/// ставящих точки по одной). Клавиши и события без якоря — как есть.
+#[must_use]
+pub(crate) fn constrained_45(ev: &InputEvent, anchor: Option<kurbo::Point>) -> InputEvent {
+    let fix = |p: &PointerEvent| match anchor {
+        Some(a) if p.mods.shift => PointerEvent { pos: crate::snap::constrain_45(a, p.pos), ..*p },
+        _ => *p,
+    };
+    match ev {
+        InputEvent::Down(p) => InputEvent::Down(fix(p)),
+        InputEvent::Up(p) => InputEvent::Up(fix(p)),
+        InputEvent::Move { ev, pressed } => InputEvent::Move { ev: fix(ev), pressed: *pressed },
+        InputEvent::Key(k) => InputEvent::Key(*k),
+    }
+}

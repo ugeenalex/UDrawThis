@@ -88,31 +88,46 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut active =
         current.as_ref().and_then(|g| app.tools.gradient().active_stop().map(|i| i.min(g.stops.len() - 1)));
     let mut action = None;
-    let buttons = |ui: &mut egui::Ui| {
-        if current.is_some() && widgets::icon_button(ui, icons::TRASH, true, tr("Убрать градиент")).clicked()
-        {
-            action = Some(Action::Remove);
-        }
-        if widgets::icon_button(ui, icons::GRADIENT, true, tr("Залить градиентом")).clicked() {
-            action = Some(Action::Apply);
-        }
-    };
     let mut body_action = None;
     let on_canvas = app.tools.kind() == ToolKind::Gradient;
     let picking = match app.color.picker.as_ref().map(|p| p.target) {
         Some(PickTarget::Stop { target: t, index }) if t == target => Some(index),
         _ => None,
     };
-    widgets::section(ui, "gradient", tr("Градиент"), buttons, |ui| {
-        widgets::prop_row(ui, tr("Применить к"), |ui| {
-            let opts = [ColorTarget::Fill, ColorTarget::Stroke].map(|t| (t, tr(t.label())));
-            uare_ui::controls::segmented(ui, &mut target, &opts);
-        });
-        match &current {
-            Some(gradient) => body_action = editor(ui, gradient, &mut active, on_canvas, picking),
-            None => widgets::hint(ui, tr("Градиент: кнопка справа в заголовке")),
-        }
-    });
+    widgets::section(
+        ui,
+        "gradient",
+        tr("Градиент"),
+        |_| {},
+        |ui| {
+            widgets::prop_row(ui, tr("Применить к"), |ui| {
+                let opts = [ColorTarget::Fill, ColorTarget::Stroke].map(|t| (t, tr(t.label())));
+                uare_ui::controls::segmented_grid(ui, &mut target, &opts);
+            });
+            // залить — кнопкой с подписью на месте подсказки; удалить — рядом, когда градиент есть
+            widgets::prop_row(ui, "", |ui| {
+                if current.is_none() {
+                    if ui
+                        .add(egui::Button::image_and_text(
+                            uare_ui::icons::image(icons::GRADIENT, ui),
+                            tr("Залить градиентом"),
+                        ))
+                        .clicked()
+                    {
+                        action = Some(Action::Apply);
+                    }
+                } else if ui
+                    .add(egui::Button::image_and_text(uare_ui::icons::image(icons::TRASH, ui), tr("Удалить градиент")))
+                    .clicked()
+                {
+                    action = Some(Action::Remove);
+                }
+            });
+            if let Some(gradient) = &current {
+                body_action = editor(ui, gradient, &mut active, on_canvas, picking);
+            }
+        },
+    );
     app.color.target = target;
     if current.is_some() {
         app.tools.gradient_mut().set_active_stop(active);
@@ -144,7 +159,9 @@ fn editor(
     let stop = stops[index];
     widgets::prop_row(ui, tr("Цвет"), |ui| {
         // Цвет точки правится в общем окне цвета: HEX/RGB, вставка, пипетка, образцы.
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(44.0, 22.0), Sense::click());
+        // образец — во всю первую колонку сетки, положение — во второй
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(uare_ui::widgets::field_box_w(ui), theme::FIELD_HEIGHT), Sense::click());
         let c = stop.color;
         crate::color::paint_swatch(ui.painter(), rect, Some([c.r, c.g, c.b, c.a]), 4.0);
         let p = theme::palette(ui.ctx());
@@ -155,7 +172,13 @@ fn editor(
             action = Some(Action::PickColor(index));
         }
         let mut percent = f64::from(stop.offset) * 100.0;
-        let field = widgets::value_field(&mut percent, 0.0..=100.0).suffix(" %").max_decimals(1).speed(0.5);
+        // пробел между образцом и полем — как между колонками сетки
+        ui.add_space(uare_ui::number::SLOT + 4.0);
+        let field = widgets::value_field(&mut percent, 0.0..=100.0)
+            .suffix(" %")
+            .max_decimals(1)
+            .speed(0.5)
+            .column(uare_ui::widgets::field_w(ui));
         if ui.add(field).on_hover_text(tr("Положение")).changed() {
             let mut g = Gradient { stops: stops.clone(), ..gradient.clone() };
             #[allow(clippy::cast_possible_truncation)]

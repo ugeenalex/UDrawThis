@@ -311,29 +311,32 @@ impl ColorPicker {
 
     /// Модель (HEX/RGB/HSB), значение и процент непрозрачности в одну строку.
     fn fields(&mut self, ui: &mut egui::Ui, model: &mut ColorModel) {
-        const ALPHA_WIDTH: f32 = 56.0;
-        // модель — сегментами над полями, вместо выпадающего списка
+        // поле непрозрачности вместе со знаком «%» справа
+        const ALPHA_COLUMN: f32 = 72.0;
+        // модель — сегментами во всю ширину, вместо выпадающего списка
         let opts = ColorModel::ALL.map(|m| (m, m.label()));
-        uare_ui::controls::segmented(ui, model, &opts);
+        uare_ui::controls::segmented_full(ui, model, &opts);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let value_width = ui.available_width() - ALPHA_WIDTH - ui.spacing().item_spacing.x;
+            let value_width = ui.available_width() - ALPHA_COLUMN - ui.spacing().item_spacing.x;
             match model {
                 ColorModel::Hex => self.hex_field(ui, value_width),
                 ColorModel::Rgb => self.rgb_fields(ui, value_width),
                 ColorModel::Hsb => self.hsb_fields(ui, value_width),
             }
             let mut percent = self.alpha * 100.0;
-            let field =
-                uare_ui::number::Number::new(&mut percent).range(0.0..=100.0).suffix(" %").max_decimals(0).speed(0.5);
-            if ui.add_sized([ALPHA_WIDTH, theme::FIELD_HEIGHT], field).on_hover_text(tr("Непрозрачность")).changed()
-            {
+            let field = uare_ui::number::Number::new(&mut percent)
+                .range(0.0..=100.0)
+                .suffix("%")
+                .max_decimals(0)
+                .speed(0.5)
+                .column(ALPHA_COLUMN);
+            if ui.add(field).on_hover_text(tr("Непрозрачность")).changed() {
                 self.alpha = percent / 100.0;
             }
         });
     }
 
-    /// Редактируемое поле: принимает ввод и вставку `#hex` или `rgb()`.
     fn hex_field(&mut self, ui: &mut egui::Ui, width: f32) {
         let edit = egui::TextEdit::singleline(&mut self.text).font(egui::TextStyle::Monospace).hint_text("#RRGGBB");
         let response = ui
@@ -359,8 +362,8 @@ impl ColorPicker {
         let mut changed = false;
         let cell = (width - 2.0 * ui.spacing().item_spacing.x) / 3.0;
         for (channel, name) in rgb.iter_mut().zip(["R", "G", "B"]) {
-            let field = uare_ui::number::Number::new(channel).range(0..=255);
-            changed |= ui.add_sized([cell, theme::FIELD_HEIGHT], field).on_hover_text(name).changed();
+            let field = uare_ui::number::Number::new(channel).range(0..=255).prefix(name).column(cell);
+            changed |= ui.add(field).on_hover_text(name).changed();
         }
         if changed {
             self.set_rgb8([rgb[0], rgb[1], rgb[2]]);
@@ -371,8 +374,12 @@ impl ColorPicker {
         let cell = (width - 2.0 * ui.spacing().item_spacing.x) / 3.0;
         let field = |ui: &mut egui::Ui, v: &mut f32, max: f32, k: f32, suffix: &str, tip: &str| {
             let mut shown = *v * k;
-            let drag = uare_ui::number::Number::new(&mut shown).range(0.0..=max * k).suffix(suffix).max_decimals(0);
-            if ui.add_sized([cell, theme::FIELD_HEIGHT], drag).on_hover_text(tr(tip)).changed() {
+            let drag = uare_ui::number::Number::new(&mut shown)
+                .range(0.0..=max * k)
+                .suffix(suffix)
+                .max_decimals(0)
+                .column(cell);
+            if ui.add(drag).on_hover_text(tr(tip)).changed() {
                 *v = shown / k;
             }
         };
@@ -557,6 +564,9 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
         doc_colors: &doc_colors,
     };
     let anchor = ctx.content_rect();
+    let props = app.config.panels.right;
+    let props_w = if props.open { props.size.max(380.0) } else { uare_ui::float::ICON };
+    let right_inset = uare_ui::float::GAP * 3.0 + props_w + uare_ui::float::STRIP_W;
     let outer_width = WIDTH + egui::Frame::window(&ctx.global_style()).total_margin().sum().x;
     egui::Window::new(tr("Цвет"))
         .id(egui::Id::unique("color-picker"))
@@ -569,7 +579,8 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
         .min_width(outer_width)
         .max_width(outer_width)
         .pivot(egui::Align2::RIGHT_TOP)
-        .default_pos(Pos2::new(anchor.right() - 340.0, anchor.top() + 80.0))
+        // слева от «Свойств» и полосы разделов, не поверх них
+        .default_pos(Pos2::new(anchor.right() - right_inset, anchor.top() + 80.0))
         .show(ctx, |ui| actions = picker.ui(ui, &mut env));
     let change = picker.take_change();
     let rgba8 = picker.rgba8();
