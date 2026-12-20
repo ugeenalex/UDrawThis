@@ -156,11 +156,11 @@ pub fn snap_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         |ui| {
             ui.add_enabled_ui(on, |ui| {
                 use uare_ui::controls::switch_row;
-                switch_row(ui, tr("К направляющим"), &mut view.snap_guides);
-                switch_row(ui, tr("К холсту"), &mut view.snap_canvas).on_hover_text(tr("К краям и центру холста"));
-                switch_row(ui, tr("К объектам"), &mut view.snap_objects)
+                switch_row(ui, tr("Направляющие"), &mut view.snap_guides);
+                switch_row(ui, tr("Холст"), &mut view.snap_canvas).on_hover_text(tr("К краям и центру холста"));
+                switch_row(ui, tr("Объекты"), &mut view.snap_objects)
                     .on_hover_text(tr("К краям, центрам и узлам других объектов"));
-                switch_row(ui, tr("К пикселям"), &mut view.snap_pixels)
+                switch_row(ui, tr("Пиксели"), &mut view.snap_pixels)
                     .on_hover_text(tr("Перемещаемое встаёт на целые пиксели, если рядом нет другой цели"));
             });
         },
@@ -400,10 +400,11 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
             (icons::FLIP_H, "Отразить по горизонтали", "отражение", Affine::FLIP_X),
             (icons::FLIP_V, "Отразить по вертикали", "отражение", Affine::FLIP_Y),
         ];
-        for (icon, tip, label, a) in buttons {
-            if widgets::icon_button(ui, icon, true, tr(tip)).clicked() {
-                quick = Some((label, a));
-            }
+        // ряд значков ровно во вторую колонку сетки, как в UKeyAnimate
+        let items = buttons.clone().map(|(icon, tip, _, _)| (icon, tr(tip)));
+        if let Some(i) = uare_ui::controls::icon_row(ui, &items) {
+            let (_, _, label, a) = buttons[i].clone();
+            quick = Some((label, a));
         }
         changed
     });
