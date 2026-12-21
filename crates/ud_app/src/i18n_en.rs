@@ -23,6 +23,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("Прозрачная рамка вокруг рисунка", "Transparent margin around the drawing"),
     ("Экспорт…", "Export…"),
     ("Импорт…", "Import…"),
+    ("Сила", "Strength"),
     ("По холсту", "Canvas bounds"),
     ("Обрезка", "Crop"),
     ("Видимые", "Visible only"),

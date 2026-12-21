@@ -143,7 +143,7 @@ fn params(ui: &mut egui::Ui, kind: &mut EffectKind) {
                     *color = ud_model::Rgba::from_rgba8(rgba);
                 }
             });
-            widgets::prop_row(ui, tr("Непрозрачность"), |ui| ui.add(slider(opacity, 0.0..=100.0, " %")));
+            widgets::prop_row(ui, tr("Сила"), |ui| ui.add(slider(opacity, 0.0..=100.0, " %")));
             widgets::prop_row(ui, tr("Угол"), |ui| ui.add(slider(angle, -180.0..=180.0, " °")));
             widgets::prop_row(ui, tr("Смещение"), |ui| ui.add(slider(distance, 0.0..=100.0, " px")));
             widgets::prop_row(ui, tr("Размытие"), |ui| ui.add(slider(blur, 0.0..=100.0, " px")));

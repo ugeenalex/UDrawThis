@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.17.3" date="2026-12-22">
+      <description>
+        <p>Effect settings are nested rows in the Effects card, aligned with the other controls.</p>
+      </description>
+    </release>
     <release version="0.17.2" date="2026-12-21">
       <description>
         <p>Layer effects are baked once at native size and shown pixelated when zoomed in, so layers no longer disappear at high zoom. Settings of an enabled effect sit in a nested card under its switch.</p>
