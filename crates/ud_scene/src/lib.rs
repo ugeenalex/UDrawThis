@@ -191,6 +191,28 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
     }
 }
 
+/// Область обводки фигуры (как она рисуется: с кистью и нажимом пера) — для «Обводку
+/// в объект». `None` — нет обводки, нулевая толщина или кисть из штампов-картинок.
+#[must_use]
+pub fn stroke_area(doc: &Document, id: NodeId) -> Option<BezPath> {
+    let (geometry, style) = doc.shape(id)?;
+    let stroke = style.stroke.as_ref().filter(|s| s.width > 0.0)?;
+    let path = geometry.to_bezpath();
+    let brush = stroke.brush.and_then(|b| doc.brush(b)).map(|b| &b.kind);
+    let pressure = match geometry {
+        ud_model::Geometry::Freehand { samples, .. } => ud_brush::PressureProfile::from_samples(samples),
+        _ => None,
+    };
+    Some(match (brush, pressure) {
+        (Some(BrushKind::Stamp { .. }), _) => return None,
+        (Some(kind), p) => ud_brush::outline_with_pressure(&path, stroke.width, kind, p.as_ref(), STROKE_TOLERANCE),
+        (None, Some(p)) => {
+            ud_brush::outline_with_pressure(&path, stroke.width, &PLAIN_PRESSURE_STROKE, Some(&p), STROKE_TOLERANCE)
+        }
+        (None, None) => stroke_outline(&path, stroke),
+    })
+}
+
 /// Операции для одной фигуры: заливка, затем обводка (простая или кистью).
 pub fn push_shape(
     path: &BezPath,

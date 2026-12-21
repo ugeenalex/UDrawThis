@@ -31,6 +31,8 @@ const PAIRS: &[(&str, &str)] = &[
     ("Каждый отдельным файлом", "Each as a separate file"),
     ("Экспорт…", "Export…"),
     ("Импорт…", "Import…"),
+    ("Обводку в объект", "Outline stroke"),
+    ("Выделите фигуру с обводкой", "Select a shape with a stroke"),
     ("Импортировано слоёв: {}", "Layers imported: {}"),
     ("Не удалось импортировать {}: {}", "Could not import {}: {}"),
     ("Отпустите, чтобы импортировать", "Drop to import"),

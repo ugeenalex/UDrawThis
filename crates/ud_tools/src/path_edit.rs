@@ -347,6 +347,36 @@ pub fn remove_nodes(geometry: &Geometry, indices: &[usize]) -> Result<Geometry, 
             Ok(Geometry::BSpline(spline))
         }
         Geometry::Bezier(_) | Geometry::BSpline(_) => Err(PathEditError::TooFewNodes),
+        // составной контур: номера сквозные по контурам; контур, где узлов не осталось
+        // на фигуру, убирается целиком, но хотя бы один контур остаётся
+        Geometry::Compound(paths) => {
+            let mut out = Vec::new();
+            let mut base = 0;
+            for mut path in paths {
+                let n = path.nodes.len();
+                let mine: Vec<usize> =
+                    doomed.iter().filter(|&&i| i >= base && i < base + n).map(|&i| i - base).collect();
+                base += n;
+                if n - mine.len() < min_nodes(path.closed) {
+                    if mine.is_empty() {
+                        out.push(path);
+                    }
+                    continue;
+                }
+                for &i in mine.iter().rev() {
+                    path.nodes.remove(i);
+                }
+                out.push(path);
+            }
+            if doomed.last().is_none_or(|&i| i >= base) {
+                return Err(PathEditError::NoNode);
+            }
+            match out.len() {
+                0 => Err(PathEditError::TooFewNodes),
+                1 => Ok(Geometry::Bezier(out.remove(0))),
+                _ => Ok(Geometry::Compound(out)),
+            }
+        }
         _ => Err(PathEditError::NoNode),
     }
 }
@@ -375,6 +405,25 @@ mod tests {
     fn nodes(g: &Geometry) -> Vec<(f64, f64)> {
         let Geometry::Bezier(path) = g else { panic!("контур Безье") };
         path.nodes.iter().map(|n| (n.pos.x, n.pos.y)).collect()
+    }
+
+    #[test]
+    fn remove_nodes_in_compound_uses_global_indices() {
+        let bez = |g: Geometry| match g {
+            Geometry::Bezier(p) => p,
+            _ => unreachable!(),
+        };
+        let outer = bez(line(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], true));
+        let hole = bez(line(&[(2.0, 2.0), (4.0, 2.0), (4.0, 4.0)], true));
+        let compound = Geometry::Compound(vec![outer, hole]);
+        // узел 5 — второй узел дырки; у неё остаётся 2 узла — меньше замкнутого минимума,
+        // поэтому дырка уходит целиком, остаётся один контур
+        let g = remove_nodes(&compound, &[5]).unwrap();
+        assert_eq!(nodes(&g), [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        // узел 1 — из внешнего контура: оба контура остаются
+        let Geometry::Compound(paths) = remove_nodes(&compound, &[1]).unwrap() else { panic!("составной") };
+        assert_eq!((paths[0].nodes.len(), paths[1].nodes.len()), (3, 3));
+        assert!(remove_nodes(&compound, &[99]).is_err());
     }
 
     #[test]

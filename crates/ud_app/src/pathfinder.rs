@@ -7,7 +7,8 @@ use crate::icons;
 use crate::toolbox::ToolKind;
 use crate::widgets;
 use eframe::egui::{self, ImageSource};
-use ud_model::NodeId;
+use ud_model::command::{AddNode, RemoveNode, SetStyle};
+use ud_model::{Node, NodeId, Style};
 use ud_tools::{BoolOp, InputEvent, PathEditError, PathfinderError, ToolKey};
 
 /// Значок и подпись операции.
@@ -69,6 +70,52 @@ impl UDrawApp {
         self.select(added);
     }
 
+    /// Есть ли среди выделенных фигур с обводкой, которую можно превратить в объект.
+    fn outline_ready(&self) -> bool {
+        self.selected_shapes()
+            .iter()
+            .any(|&id| self.doc.doc.is_editable(id) && ud_scene::stroke_area(&self.doc.doc, id).is_some())
+    }
+
+    /// «Обводку в объект»: обводка каждой выделенной фигуры становится отдельной фигурой
+    /// с заливкой цветом обводки прямо над ней. Фигура с заливкой остаётся без обводки,
+    /// линия без заливки заменяется объектом.
+    pub(crate) fn outline_stroke(&mut self) {
+        let doc = &self.doc.doc;
+        let mut commands: Vec<Box<dyn ud_model::Command>> = Vec::new();
+        for id in self.selected_shapes() {
+            let (Some((_, style)), true) = (doc.shape(id), doc.is_editable(id)) else { continue };
+            let Some(stroke) = style.stroke.clone() else { continue };
+            let Some((geometry, fill_rule)) =
+                ud_scene::stroke_area(doc, id).and_then(|a| ud_tools::pathfinder::clean_area(&a))
+            else {
+                continue;
+            };
+            let Some((parent, index)) = doc.position_of(id) else { continue };
+            let name = doc.node(id).map_or_else(String::new, |n| n.name.clone());
+            let outlined = Style { fill: Some(stroke.paint), fill_rule, stroke: None };
+            commands.push(Box::new(AddNode::new(
+                "обводка в объект",
+                Node::shape(name, geometry, outlined),
+                parent,
+                Some(index + 1),
+            )));
+            if style.fill.is_some() {
+                commands.push(Box::new(SetStyle::new(id, Style { stroke: None, ..style.clone() })));
+            } else {
+                commands.push(Box::new(RemoveNode::new(id)));
+            }
+        }
+        if commands.is_empty() {
+            self.error(tr("Выделите фигуру с обводкой"));
+            return;
+        }
+        let before = self.all_shapes();
+        self.execute_all(commands, None);
+        let added = self.all_shapes().into_iter().filter(|id| !before.contains(id)).collect();
+        self.select(added);
+    }
+
     fn all_shapes(&self) -> Vec<NodeId> {
         let doc = &self.doc.doc;
         doc.layers().iter().flat_map(|&l| doc.shapes_in(l)).collect()
@@ -87,6 +134,10 @@ pub fn menu_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
         .clicked()
     {
         app.join_paths();
+        ui.close();
+    }
+    if ui.add_enabled(app.outline_ready(), egui::Button::new(tr("Обводку в объект"))).clicked() {
+        app.outline_stroke();
         ui.close();
     }
     ui.add_enabled_ui(app.pathfinder_ready(), |ui| {

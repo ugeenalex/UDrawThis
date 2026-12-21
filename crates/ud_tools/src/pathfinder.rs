@@ -68,6 +68,22 @@ pub fn pathfinder(doc: &Document, selection: &[NodeId], op: BoolOp) -> Result<Ve
     Ok(commands)
 }
 
+/// Область (контур обводки) — чистые замкнутые контуры без самопересечений: объединение
+/// с самой собой. Несколько контуров (с дырками) — составной контур с чётностью.
+#[must_use]
+pub fn clean_area(area: &kurbo::BezPath) -> Option<(Geometry, FillRule)> {
+    // `region` уже сводит самоналожения (стыки и петли обводки) по ненулевому правилу
+    let mut contours: Vec<BezierPath> = fit_region(&region(area, false, FLATTEN_TOLERANCE), FIT_TOLERANCE)
+        .iter()
+        .map(|c| BezierPath::closed_from_cubics(c))
+        .collect();
+    match contours.len() {
+        0 => None,
+        1 => Some((Geometry::Bezier(contours.pop().expect("один контур")), FillRule::NonZero)),
+        _ => Some((Geometry::Compound(contours), FillRule::EvenOdd)),
+    }
+}
+
 /// Подпись шага истории.
 #[must_use]
 pub const fn label(op: BoolOp) -> &'static str {
@@ -91,6 +107,19 @@ mod tests {
         let node = Node::shape("r", Geometry::Primitive(Primitive::rect(rect)), style);
         history.execute(doc, Box::new(AddNode::new("", node, Some(layer), None))).unwrap();
         *doc.children_of(Some(layer)).last().unwrap()
+    }
+
+    #[test]
+    fn clean_area_of_closed_stroke_has_a_hole() {
+        // обводка квадрата 100×100 толщиной 10: кольцо — внешний контур и дырка
+        let square = Rect::new(0.0, 0.0, 100.0, 100.0).to_path(0.1);
+        let area = kurbo::stroke(square.iter(), &kurbo::Stroke::new(10.0), &kurbo::StrokeOpts::default(), 0.01);
+        let (geometry, rule) = clean_area(&area).unwrap();
+        assert_eq!(rule, FillRule::EvenOdd);
+        let Geometry::Compound(paths) = &geometry else { panic!("кольцо") };
+        assert_eq!(paths.len(), 2);
+        let b = geometry.to_bezpath().bounding_box();
+        assert!((b.x0 + 5.0).abs() < 0.5 && (b.x1 - 105.0).abs() < 0.5, "{b:?}");
     }
 
     #[test]

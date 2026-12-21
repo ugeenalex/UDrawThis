@@ -135,11 +135,11 @@ impl NodeTool {
     fn grab_at(&self, geometry: &Geometry, pos: Point, radius: f64) -> Option<Grab> {
         let near = |p: Point| p.distance(pos) <= radius;
         match geometry {
-            Geometry::Bezier(path) => {
+            Geometry::Bezier(_) | Geometry::Compound(_) => {
                 // Ручки видны у выбранного узла и соседей — их проверяем первыми.
-                let handles = self.visible_handle_nodes(path);
+                let handles = self.visible_handle_nodes(geometry);
                 let handle = handles.iter().find_map(|&i| {
-                    let n = &path.nodes[i];
+                    let n = node_at(geometry, i)?;
                     if n.handle_out != Vec2::ZERO && near(n.out_point()) {
                         Some(Grab::HandleOut(i))
                     } else if n.handle_in != Vec2::ZERO && near(n.in_point()) {
@@ -148,15 +148,18 @@ impl NodeTool {
                         None
                     }
                 });
-                handle.or_else(|| path.nodes.iter().rposition(|n| near(n.pos)).map(Grab::Node))
+                handle.or_else(|| all_nodes(geometry).iter().rposition(|n| near(n.pos)).map(Grab::Node))
             }
             Geometry::BSpline(spline) => spline.ctrl.iter().rposition(|&p| near(p)).map(Grab::Node),
-            Geometry::Freehand { .. } | Geometry::Primitive(_) | Geometry::Compound(_) => None,
+            Geometry::Freehand { .. } | Geometry::Primitive(_) => None,
         }
     }
 
-    fn visible_handle_nodes(&self, path: &BezierPath) -> Vec<usize> {
-        let Some(i) = self.primary().filter(|&i| i < path.nodes.len()) else { return Vec::new() };
+    /// Узлы с видимыми ручками: основной выбранный и его соседи по его контуру.
+    fn visible_handle_nodes(&self, geometry: &Geometry) -> Vec<usize> {
+        let Some(paths) = contours(geometry) else { return Vec::new() };
+        let Some((c, i)) = self.primary().and_then(|i| locate(paths, i)) else { return Vec::new() };
+        let (path, base) = (&paths[c], first_index(paths, c));
         let n = path.nodes.len();
         let mut out = vec![i];
         if i > 0 || path.closed {
@@ -166,7 +169,7 @@ impl NodeTool {
             out.push((i + 1) % n);
         }
         out.dedup();
-        out
+        out.into_iter().map(|k| base + k).collect()
     }
 
     fn on_down(&mut self, p: &PointerEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
@@ -262,10 +265,10 @@ impl NodeTool {
         };
         self.target = Some(id);
         let Some((geometry, _)) = ctx.doc.shape(id) else { return out };
-        let points: Vec<Point> = match geometry.to_editable() {
-            Geometry::Bezier(path) => path.nodes.iter().map(|n| n.pos).collect(),
-            Geometry::BSpline(spline) => spline.ctrl,
-            _ => Vec::new(),
+        let editable = geometry.to_editable();
+        let points: Vec<Point> = match &editable {
+            Geometry::BSpline(spline) => spline.ctrl.clone(),
+            other => all_nodes(other).iter().map(|n| n.pos).collect(),
         };
         for (i, p) in points.into_iter().enumerate() {
             if rect.contains(p) && !self.selected.contains(&i) {
@@ -277,8 +280,8 @@ impl NodeTool {
 
     /// Выбран ли узел контура в этой точке (вершина живого примитива).
     fn selected_at(&self, ctx: &ToolCtx<'_>, pos: Point) -> bool {
-        let Some((_, Geometry::Bezier(path))) = self.target(ctx) else { return false };
-        self.selected.iter().any(|&i| path.nodes.get(i).is_some_and(|n| n.pos.distance(pos) < 1e-6))
+        let Some((_, geometry)) = self.target(ctx) else { return false };
+        self.selected.iter().any(|&i| node_at(&geometry, i).is_some_and(|n| n.pos.distance(pos) < 1e-6))
     }
 
     /// Узлы для сдвига: все выбранные, если среди них захваченный.
@@ -351,13 +354,13 @@ impl NodeTool {
         }
         let Some(drag) = self.drag.take() else { return ToolOutput::default() };
         match (drag.moved, drag.toggle_on_click, drag.grab, self.target) {
-            (false, true, Grab::Node(i), Some(id)) => match drag.origin {
-                Geometry::Bezier(mut path) => {
-                    toggle_node_type(&mut path, i);
-                    ToolOutput::command(SetGeometry::new(id, Geometry::Bezier(path)))
-                }
-                _ => ToolOutput::default(),
-            },
+            (false, true, Grab::Node(i), Some(id)) => {
+                let mut geometry = drag.origin;
+                let Some(paths) = contours_mut(&mut geometry) else { return ToolOutput::default() };
+                let Some((c, k)) = locate(paths, i) else { return ToolOutput::default() };
+                toggle_node_type(&mut paths[c], k);
+                ToolOutput::command(SetGeometry::new(id, geometry))
+            }
             _ => ToolOutput::default(),
         }
     }
@@ -410,27 +413,77 @@ impl NodeTool {
     }
 }
 
+/// Контуры Безье для правки: у `Bezier` — один, у составного (после Pathfinder) — все.
+/// Узлы нумеруются подряд по контурам, поэтому выбор, рамка и сдвиг работают одинаково.
+fn contours(geometry: &Geometry) -> Option<&[BezierPath]> {
+    match geometry {
+        Geometry::Bezier(path) => Some(std::slice::from_ref(path)),
+        Geometry::Compound(paths) => Some(paths),
+        _ => None,
+    }
+}
+
+fn contours_mut(geometry: &mut Geometry) -> Option<&mut [BezierPath]> {
+    match geometry {
+        Geometry::Bezier(path) => Some(std::slice::from_mut(path)),
+        Geometry::Compound(paths) => Some(paths),
+        _ => None,
+    }
+}
+
+/// Сквозной номер узла → (контур, узел в нём).
+fn locate(paths: &[BezierPath], mut i: usize) -> Option<(usize, usize)> {
+    for (c, path) in paths.iter().enumerate() {
+        if i < path.nodes.len() {
+            return Some((c, i));
+        }
+        i -= path.nodes.len();
+    }
+    None
+}
+
+/// Первый сквозной номер узлов контура `c`.
+fn first_index(paths: &[BezierPath], c: usize) -> usize {
+    paths[..c].iter().map(|p| p.nodes.len()).sum()
+}
+
+fn node_at(geometry: &Geometry, i: usize) -> Option<&BezierNode> {
+    let paths = contours(geometry)?;
+    let (c, k) = locate(paths, i)?;
+    paths[c].nodes.get(k)
+}
+
+fn node_at_mut(geometry: &mut Geometry, i: usize) -> Option<&mut BezierNode> {
+    let paths = contours_mut(geometry)?;
+    let (c, k) = locate(paths, i)?;
+    paths[c].nodes.get_mut(k)
+}
+
+/// Все узлы контуров подряд.
+fn all_nodes(geometry: &Geometry) -> Vec<&BezierNode> {
+    contours(geometry).map(|paths| paths.iter().flat_map(|p| &p.nodes).collect()).unwrap_or_default()
+}
+
 /// Положение захваченного узла или ручки.
 fn grab_point(geometry: &Geometry, grab: Grab) -> Option<Point> {
     match (geometry, grab) {
-        (Geometry::Bezier(path), Grab::Node(i)) => path.nodes.get(i).map(|n| n.pos),
-        (Geometry::Bezier(path), Grab::HandleOut(i)) => path.nodes.get(i).map(BezierNode::out_point),
-        (Geometry::Bezier(path), Grab::HandleIn(i)) => path.nodes.get(i).map(BezierNode::in_point),
         (Geometry::BSpline(spline), Grab::Node(i)) => spline.ctrl.get(i).copied(),
-        _ => None,
+        (_, Grab::Node(i)) => node_at(geometry, i).map(|n| n.pos),
+        (_, Grab::HandleOut(i)) => node_at(geometry, i).map(BezierNode::out_point),
+        (_, Grab::HandleIn(i)) => node_at(geometry, i).map(BezierNode::in_point),
     }
 }
 
 /// Сдвигает узлы `nodes` на `delta` (ручки едут вместе с узлами).
 fn move_nodes(geometry: Geometry, nodes: &[usize], delta: Vec2) -> Geometry {
     match geometry {
-        Geometry::Bezier(mut path) => {
+        mut g @ (Geometry::Bezier(_) | Geometry::Compound(_)) => {
             for &i in nodes {
-                if let Some(n) = path.nodes.get_mut(i) {
+                if let Some(n) = node_at_mut(&mut g, i) {
                     n.pos += delta;
                 }
             }
-            Geometry::Bezier(path)
+            g
         }
         Geometry::BSpline(mut spline) => {
             for &i in nodes {
@@ -448,15 +501,13 @@ fn move_nodes(geometry: Geometry, nodes: &[usize], delta: Vec2) -> Geometry {
 /// за собой все `nodes`, ручка двигается одна.
 fn moved(geometry: Geometry, grab: Grab, nodes: &[usize], delta: Vec2, alt: bool) -> Geometry {
     match (geometry, grab) {
-        (Geometry::Bezier(mut path), Grab::HandleOut(i)) => {
-            move_handle(&mut path.nodes[i], true, delta, alt);
-            Geometry::Bezier(path)
+        (mut g, Grab::HandleOut(i) | Grab::HandleIn(i)) => {
+            if let Some(node) = node_at_mut(&mut g, i) {
+                move_handle(node, matches!(grab, Grab::HandleOut(_)), delta, alt);
+            }
+            g
         }
-        (Geometry::Bezier(mut path), Grab::HandleIn(i)) => {
-            move_handle(&mut path.nodes[i], false, delta, alt);
-            Geometry::Bezier(path)
-        }
-        (geometry, _) => move_nodes(geometry, nodes, delta),
+        (geometry, Grab::Node(_)) => move_nodes(geometry, nodes, delta),
     }
 }
 
@@ -555,9 +606,9 @@ impl Tool for NodeTool {
         let Some((_, geometry)) = self.target(ctx) else { return Overlay { marquee, ..Overlay::default() } };
         let mut overlay = Overlay { outlines: vec![geometry.to_bezpath()], marquee, snaps, ..Overlay::default() };
         match &geometry {
-            Geometry::Bezier(path) => {
-                for i in self.visible_handle_nodes(path) {
-                    let node = &path.nodes[i];
+            Geometry::Bezier(_) | Geometry::Compound(_) => {
+                for i in self.visible_handle_nodes(&geometry) {
+                    let Some(node) = node_at(&geometry, i) else { continue };
                     for handle in [node.handle_in, node.handle_out] {
                         if handle != Vec2::ZERO {
                             overlay.handles.push(OverlayHandle::Handle { anchor: node.pos, pos: node.pos + handle });
@@ -565,7 +616,7 @@ impl Tool for NodeTool {
                     }
                 }
                 overlay.handles.extend(
-                    path.nodes
+                    all_nodes(&geometry)
                         .iter()
                         .enumerate()
                         .map(|(i, n)| OverlayHandle::Node { pos: n.pos, highlighted: self.selected.contains(&i) }),
@@ -588,7 +639,7 @@ impl Tool for NodeTool {
                         .map(|(i, &pos)| OverlayHandle::Control { pos, highlighted: self.selected.contains(&i) }),
                 );
             }
-            Geometry::Freehand { .. } | Geometry::Primitive(_) | Geometry::Compound(_) => {}
+            Geometry::Freehand { .. } | Geometry::Primitive(_) => {}
         }
         overlay
     }
