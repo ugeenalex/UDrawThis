@@ -71,8 +71,8 @@ impl EffectType {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::HueSaturation => "Цветовой тон / Насыщенность",
-            Self::BrightnessContrast => "Яркость / Контраст",
+            Self::HueSaturation => "Цвет",
+            Self::BrightnessContrast => "Свет",
             Self::Noise => "Шум",
             Self::Blur => "Размытие",
             Self::Shadow => "Тень",

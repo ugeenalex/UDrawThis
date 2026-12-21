@@ -331,7 +331,6 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 widgets::section(ui, "transform", tr("Трансформация"), |_| {}, |ui| transform(app, ui));
             }
 
-            crate::effects_ui::section(app, ui);
             crate::shape_props::section(app, ui);
             widgets::section(
                 ui,
@@ -344,6 +343,8 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
             );
             crate::gradient::section(app, ui);
             crate::pathfinder::section(app, ui);
+            // эффекты выбранного слоя — последней карточкой
+            crate::effects_ui::section(app, ui);
         });
     });
 }

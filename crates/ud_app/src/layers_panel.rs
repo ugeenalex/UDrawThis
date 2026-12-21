@@ -13,7 +13,7 @@
 //! строками под слоем (см. [`crate::effects_ui`]).
 
 use crate::app::{Focus, UDrawApp};
-use crate::effects_ui::{self, EffectAction, EffectRef};
+use crate::effects_ui::{self, EffectAction};
 use crate::i18n::tr;
 use crate::icons;
 use crate::theme::{self, LIST_ROW_HEIGHT};
@@ -106,8 +106,6 @@ pub struct LayersPanel {
     dragging: Option<NodeId>,
     thumbs: HashMap<NodeId, (u64, TextureHandle)>,
     thumbs_time: f64,
-    /// Эффект, открытый в окне настройки.
-    pub(crate) effect_editor: Option<EffectRef>,
 }
 
 impl std::fmt::Debug for LayersPanel {
@@ -388,10 +386,12 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 x += 18.0;
                 let folder_rect = Rect::from_center_size(Pos2::new(x + 10.0, rect.center().y), Vec2::splat(16.0));
                 egui::Image::new(icons::FOLDER).tint(palette.text).paint_at(ui, folder_rect);
+                paint_effects_badge(ui, folder_rect.expand(3.0), node);
                 x += 26.0;
             } else {
                 let thumb_rect = Rect::from_min_size(Pos2::new(x, rect.center().y - THUMB.y / 2.0), THUMB);
                 panel.paint_thumb(ui, thumb_rect, doc, id);
+                paint_effects_badge(ui, thumb_rect, node);
                 x += THUMB.x + 8.0;
             }
             if node.is_reference() {
@@ -496,9 +496,6 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                     ui.close();
                 }
             });
-            #[allow(clippy::cast_precision_loss)]
-            let indent = row.depth as f32 * INDENT;
-            effects_ui::effect_rows(ui, doc, id, indent, EYE_COLUMN, panel.effect_editor, &mut effect_actions);
         }
     });
     let clear = background.clicked();
@@ -519,9 +516,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
         panel.selected = selected;
         panel.seen_active = Some(active);
         app.active_layer = Some(active);
-        panel.effect_editor = None;
     } else if clear {
-        panel.effect_editor = None;
         panel.selected.clear();
         app.selection.clear();
         app.isolation = None;
@@ -537,34 +532,6 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
         }
     }
     for action in effect_actions {
-        match action {
-            EffectAction::Open(r) => {
-                // эффект — часть слоя: выбирается слой, настройки — в «Свойствах»
-                panel.selected = vec![r.node];
-                panel.anchor = Some(r.node);
-                app.selection = objects_of_layers(doc, &order, &[r.node]);
-                app.merged_selection = true;
-                app.isolation = None;
-                panel.seen_selection.clone_from(&app.selection);
-                panel.effect_editor = Some(r);
-            }
-            EffectAction::Add(id, _) => {
-                let index = doc.node(id).map_or(0, |n| n.effects().len());
-                panel.effect_editor = Some(EffectRef { node: id, index });
-            }
-            EffectAction::Remove(r) => {
-                panel.effect_editor = match panel.effect_editor {
-                    Some(e) if e == r => None,
-                    // Окно следит за своим эффектом, когда удалили стоящий выше.
-                    Some(e) if e.node == r.node && e.index > r.index => Some(EffectRef { index: e.index - 1, ..e }),
-                    other => other,
-                };
-            }
-            EffectAction::RemoveAll(id) if panel.effect_editor.is_some_and(|e| e.node == id) => {
-                panel.effect_editor = None;
-            }
-            EffectAction::Toggle(_) | EffectAction::RemoveAll(_) => {}
-        }
         commands.extend(effects_ui::command(doc, action));
     }
     for (id, flag) in flags {
@@ -594,6 +561,19 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     if let Some(nodes) = export {
         app.open_export(Some(crate::export_dialog::ExportKind::Selection), nodes);
     }
+}
+
+/// Значок эффектов в левом нижнем углу миниатюры: у слоя есть включённые эффекты —
+/// один значок, сколько бы их ни было.
+fn paint_effects_badge(ui: &egui::Ui, thumb: Rect, node: &ud_model::Node) {
+    if !node.effects().iter().any(|e| e.enabled) {
+        return;
+    }
+    let p = theme::palette(ui.ctx());
+    let badge = Rect::from_center_size(thumb.left_bottom() + Vec2::new(3.0, -3.0), Vec2::splat(16.0));
+    ui.painter().circle_filled(badge.center(), 8.5, p.panel);
+    ui.painter().circle_filled(badge.center(), 7.0, p.accent);
+    egui::Image::new(icons::EFFECTS).tint(egui::Color32::WHITE).paint_at(ui, badge.shrink(3.5));
 }
 
 fn paint_drop_marker(ui: &egui::Ui, rect: Rect, target: DropTarget, accent: Color32) {

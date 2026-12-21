@@ -15,7 +15,6 @@ pub enum Theme {
 
 /// Размеры из §3–4 гайда.
 pub const TEXT_SIZE: f32 = uare_ui::theme::BODY_SIZE;
-pub const ROW_HEIGHT: f32 = uare_ui::theme::ROW_H;
 pub const FIELD_HEIGHT: f32 = uare_ui::theme::FIELD_H;
 pub const LIST_ROW_HEIGHT: f32 = uare_ui::theme::LAYER_H;
 pub const HEADER_HEIGHT: f32 = 32.0;

@@ -482,8 +482,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("непонятная версия «{}»", "unrecognized version “{}”"),
     // Эффекты слоёв
     ("Добавить эффект", "Add effect"),
-    ("Цветовой тон / Насыщенность", "Hue / Saturation"),
-    ("Яркость / Контраст", "Brightness / Contrast"),
+    ("Свет", "Light"),
     ("Шум", "Noise"),
     ("Удалить все эффекты", "Remove all effects"),
     ("Включить или выключить эффект", "Turn the effect on or off"),

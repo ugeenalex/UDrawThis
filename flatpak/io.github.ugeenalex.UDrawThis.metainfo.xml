@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.17.1" date="2026-12-21">
+      <description>
+        <p>Zooming and panning with layer effects no longer lag or make layers disappear: effects are baked once per zoom step. Effects are switched on and set up in one Effects card at the bottom of Properties; layers with effects get a badge on the thumbnail instead of extra rows.</p>
+      </description>
+    </release>
     <release version="0.17.0" date="2026-12-21">
       <description>
         <p>Layer effects are set up in the Properties panel instead of a floating window. The color picker pops up next to the swatch and closes on a click elsewhere. Blur and Shadow render several times faster. Shorter labels across the interface.</p>

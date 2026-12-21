@@ -61,6 +61,8 @@ enum Gpu {
 pub struct CanvasRenderer {
     gpu: Gpu,
     cpu_texture: Option<TextureHandle>,
+    /// Эффекты и на CPU — готовыми картинками: зум и сдвиг их не пересчитывают.
+    cpu_baker: EffectBaker,
     shown: Option<TextureId>,
     active: BackendKind,
 }
@@ -72,6 +74,7 @@ impl Default for CanvasRenderer {
         Self {
             gpu: if force_cpu { Gpu::Failed } else { Gpu::Untried },
             cpu_texture: None,
+            cpu_baker: EffectBaker::default(),
             shown: None,
             active: BackendKind::Cpu,
         }
@@ -171,7 +174,8 @@ impl CanvasRenderer {
     }
 
     fn render_cpu(&mut self, ctx: &egui::Context, ops: &[DrawOp], view: Affine, size: [u32; 2]) {
-        let Some(pixmap) = render_to_pixmap(ops, size[0], size[1], view) else { return };
+        let ops = self.cpu_baker.bake(ops, view, size);
+        let Some(pixmap) = render_to_pixmap(&ops, size[0], size[1], view) else { return };
         let dims = [pixmap.width() as usize, pixmap.height() as usize];
         let image = egui::ColorImage::from_rgba_premultiplied(dims, pixmap.data());
         let texture = match &mut self.cpu_texture {
