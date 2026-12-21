@@ -91,6 +91,8 @@ pub struct ColorPicker {
     paste_requested: bool,
     /// Цвет изменён в окне, пипеткой или вставкой и ждёт применения.
     dirty: bool,
+    /// Где щёлкнули, открывая окно: оно всплывает рядом.
+    anchor: Option<Pos2>,
 }
 
 /// Что окно просит сделать, кроме смены цвета.
@@ -123,6 +125,7 @@ impl ColorPicker {
             eyedropper: false,
             paste_requested: false,
             dirty: false,
+            anchor: None,
         };
         picker.load(shown.unwrap_or(fallback));
         picker
@@ -482,15 +485,21 @@ pub fn open(app: &mut UDrawApp, target: ColorTarget) {
     let shown = appearance::current(app);
     app.color.target = target;
     let eyedropper = app.color.picker.as_ref().is_some_and(|p| p.eyedropper);
+    let anchor = app.color.picker.as_ref().and_then(|p| p.anchor);
     let mut picker = ColorPicker::new(PickTarget::Paint(target), shown.color(target), shown.raw_color(target));
     picker.eyedropper = eyedropper;
+    // сменили цель внутри окна — окно остаётся на месте
+    picker.anchor = anchor;
     app.color.picker = Some(picker);
 }
 
 /// Открывает окно для опорной точки градиента.
 pub fn open_stop(app: &mut UDrawApp, target: ColorTarget, index: usize) {
     let Some(color) = crate::gradient::stop_color(app, target, index) else { return };
-    app.color.picker = Some(ColorPicker::new(PickTarget::Stop { target, index }, Some(color), color));
+    let anchor = app.color.picker.as_ref().and_then(|p| p.anchor);
+    let mut picker = ColorPicker::new(PickTarget::Stop { target, index }, Some(color), color);
+    picker.anchor = anchor;
+    app.color.picker = Some(picker);
 }
 
 /// Вставка из буфера обмена, пока окно открыто: цвет уходит в окно.
@@ -562,25 +571,43 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
         swatches: &color_ui.swatches.colors,
         doc_colors: &doc_colors,
     };
-    let anchor = ctx.content_rect();
-    let props = app.config.panels.right;
-    let props_w = if props.open { props.size.max(380.0) } else { uare_ui::float::ICON };
-    let right_inset = uare_ui::float::GAP * 3.0 + props_w + uare_ui::float::STRIP_W;
-    let outer_width = WIDTH + egui::Frame::window(&ctx.global_style()).total_margin().sum().x;
-    egui::Window::new(tr("Цвет"))
-        .id(egui::Id::unique("color-picker"))
-        .open(&mut visible)
-        .collapsible(false)
-        .resizable(false)
-        // Ширина строго по содержимому: строки с выравниванием вправо иначе
-        // растягивают окно до ширины по умолчанию. Ширина окна — внешняя, с полями
-        // и рамкой, иначе заголовок оказывается уже содержимого.
-        .min_width(outer_width)
-        .max_width(outer_width)
-        .pivot(egui::Align2::RIGHT_TOP)
-        // слева от «Свойств» и полосы разделов, не поверх них
-        .default_pos(Pos2::new(anchor.right() - right_inset, anchor.top() + 80.0))
-        .show(ctx, |ui| actions = picker.ui(ui, &mut env));
+    // всплывает рядом с тем, где щёлкнули, и закрывается щелчком в любом другом месте
+    let screen = ctx.content_rect();
+    let at = *picker.anchor.get_or_insert_with(|| ctx.input(|i| i.pointer.interact_pos()).unwrap_or(screen.center()));
+    let (pivot, pos) = if at.x > screen.center().x {
+        (egui::Align2::RIGHT_TOP, Pos2::new(at.x - 18.0, at.y - 24.0))
+    } else {
+        (egui::Align2::LEFT_TOP, Pos2::new(at.x + 18.0, at.y - 24.0))
+    };
+    let frame = egui::Frame::popup(&ctx.global_style())
+        .inner_margin(egui::Margin::same(uare_ui::theme::EDGE as i8))
+        .corner_radius(egui::CornerRadius::same(uare_ui::theme::WINDOW_RADIUS));
+    let shown_area = egui::Area::new(egui::Id::unique("color-picker"))
+        .order(egui::Order::Foreground)
+        .pivot(pivot)
+        .fixed_pos(pos)
+        .constrain(true)
+        .show(ctx, |ui| {
+            frame.show(ui, |ui| {
+                ui.set_width(WIDTH);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(tr("Цвет")).font(uare_ui::theme::title()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if uare_ui::icons::button(ui, uare_ui::icons::CLOSE, tr("Закрыть (Esc)")).clicked() {
+                            visible = false;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                actions = picker.ui(ui, &mut env);
+            });
+        });
+    let outside = ctx.input(|i| {
+        i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !shown_area.response.rect.contains(p))
+    });
+    if !picker.eyedropper && (outside || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+        visible = false;
+    }
     let change = picker.take_change();
     let rgba8 = picker.rgba8();
 

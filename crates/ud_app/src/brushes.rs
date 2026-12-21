@@ -68,7 +68,12 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
 
     let buttons = |ui: &mut egui::Ui| {
         // «?» — крайним справа
-        uare_ui::controls::help(ui, tr("Выберите кисть, чтобы настроить её. Ширина мазка — «Толщина» обводки."));
+        uare_ui::controls::help(
+            ui,
+            tr(
+                "Выберите кисть, чтобы настроить её. Ширина мазка — «Толщина» обводки. «Начало» и «Конец» — сужение мазка, «Кончики» — ширина на концах. У штампа «Поворот» — вдоль пути, «Цвет» — красить картинку цветом обводки (её альфа — маска).",
+            ),
+        );
         if let Some(id) = current
             && let Some(def) = doc.brush(id)
         {
@@ -202,12 +207,12 @@ fn brush_editor(ui: &mut egui::Ui, doc: &Document, def: &mut BrushDef) {
 
     match &mut def.kind {
         BrushKind::Profile { taper_start, taper_end, taper_min } => {
-            widgets::prop_row(ui, tr("Сужение в начале"), |ui| ui.add(percent(taper_start, 0.5)));
-            widgets::prop_row(ui, tr("Сужение в конце"), |ui| ui.add(percent(taper_end, 0.5)));
-            widgets::prop_row(ui, tr("Ширина на концах"), |ui| ui.add(percent(taper_min, 1.0)));
+            widgets::prop_row(ui, tr("Начало"), |ui| ui.add(percent(taper_start, 0.5)));
+            widgets::prop_row(ui, tr("Конец"), |ui| ui.add(percent(taper_end, 0.5)));
+            widgets::prop_row(ui, tr("Кончики"), |ui| ui.add(percent(taper_min, 1.0)));
         }
         BrushKind::Calligraphic { angle, roundness } => {
-            widgets::prop_row(ui, tr("Угол пера"), |ui| {
+            widgets::prop_row(ui, tr("Угол"), |ui| {
                 ui.add(uare_ui::number::Slider::new(angle, -90.0..=90.0).suffix(" °"))
             });
             widgets::prop_row(ui, tr("Округлость"), |ui| {
@@ -220,13 +225,8 @@ fn brush_editor(ui: &mut egui::Ui, doc: &Document, def: &mut BrushDef) {
             widgets::prop_row(ui, tr("Интервал"), |ui| {
                 ui.add(uare_ui::number::Slider::new(spacing, 0.05..=4.0).logarithmic(true).percent())
             });
-            widgets::prop_row(ui, tr("По направлению"), |ui| {
-                ui.add(uare_ui::controls::Switch::new(rotate, "")).on_hover_text(tr("Поворачивать штамп вдоль пути"))
-            });
-            widgets::prop_row(ui, tr("Цвет обводки"), |ui| {
-                ui.add(uare_ui::controls::Switch::new(tint, ""))
-                    .on_hover_text(tr("Красить картинку цветом обводки, её альфа служит маской"))
-            });
+            widgets::prop_row(ui, tr("Поворот"), |ui| ui.add(uare_ui::controls::Switch::new(rotate, "")));
+            widgets::prop_row(ui, tr("Цвет"), |ui| ui.add(uare_ui::controls::Switch::new(tint, "")));
         }
     }
 }

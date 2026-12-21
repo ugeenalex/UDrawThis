@@ -93,7 +93,7 @@ struct Rename {
 pub struct LayersPanel {
     renaming: Option<Rename>,
     /// Выделенные слои и папки; активный слой всегда среди них.
-    selected: Vec<NodeId>,
+    pub(crate) selected: Vec<NodeId>,
     /// Опора диапазона для Shift+щелчка.
     anchor: Option<NodeId>,
     /// Выделение на холсте, с которым панель уже согласована.
@@ -519,7 +519,9 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
         panel.selected = selected;
         panel.seen_active = Some(active);
         app.active_layer = Some(active);
+        panel.effect_editor = None;
     } else if clear {
+        panel.effect_editor = None;
         panel.selected.clear();
         app.selection.clear();
         app.isolation = None;
@@ -536,7 +538,16 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     for action in effect_actions {
         match action {
-            EffectAction::Open(r) => panel.effect_editor = Some(r),
+            EffectAction::Open(r) => {
+                // эффект — часть слоя: выбирается слой, настройки — в «Свойствах»
+                panel.selected = vec![r.node];
+                panel.anchor = Some(r.node);
+                app.selection = objects_of_layers(doc, &order, &[r.node]);
+                app.merged_selection = true;
+                app.isolation = None;
+                panel.seen_selection.clone_from(&app.selection);
+                panel.effect_editor = Some(r);
+            }
             EffectAction::Add(id, _) => {
                 let index = doc.node(id).map_or(0, |n| n.effects().len());
                 panel.effect_editor = Some(EffectRef { node: id, index });

@@ -10,7 +10,7 @@ use crate::i18n::{tr, tr_ctx};
 use crate::icons;
 use crate::theme::{self, ROW_HEIGHT};
 use crate::widgets;
-use eframe::egui::{self, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Pos2, Rect, Sense, Vec2};
 use ud_model::command::SetEffects;
 use ud_model::{Command, Document, Effect, EffectKind, EffectType, NodeId, NoiseDistribution};
 
@@ -96,15 +96,8 @@ pub fn effect_rows(
         let r = EffectRef { node: id, index };
         let size = Vec2::new(ui.available_width(), ROW_HEIGHT - 4.0);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-        let fill = if open == Some(r) {
-            palette.selection
-        } else if response.hovered() {
-            palette.row_hover
-        } else {
-            palette.panel
-        };
-        ui.painter().rect_filled(rect, 0.0, fill);
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, palette.bg));
+        // как строки слоёв: «таблетка» выделения и наведения, без линий
+        widgets::paint_row(ui, rect, response.hovered(), open == Some(r));
 
         let eye_rect =
             Rect::from_center_size(rect.left_center() + Vec2::new(eye_column / 2.0 + 2.0, 0.0), Vec2::splat(22.0));
@@ -114,7 +107,6 @@ pub fn effect_rows(
         if eye.on_hover_text(tr("Включить или выключить эффект")).clicked() {
             actions.push(EffectAction::Toggle(r));
         }
-        ui.painter().vline(rect.left() + eye_column + 4.0, rect.y_range(), Stroke::new(1.0, palette.bg));
 
         // Чуть правее имени слоя: эффект читается как его часть, а не как вложенный слой.
         let x = rect.left() + eye_column + 18.0 + indent;
@@ -144,14 +136,10 @@ pub fn effect_rows(
             color,
         );
 
-        let response = response.on_hover_text(tr("Щелчок — настроить эффект"));
         if response.clicked() {
             actions.push(EffectAction::Open(r));
         }
         response.context_menu(|ui| {
-            if ui.button(tr("Настроить…")).clicked() {
-                actions.push(EffectAction::Open(r));
-            }
             let toggle = if fx.enabled { tr("Выключить") } else { tr("Включить") };
             if ui.button(toggle).clicked() {
                 actions.push(EffectAction::Toggle(r));
@@ -163,70 +151,68 @@ pub fn effect_rows(
     }
 }
 
-/// Окно настройки открытого эффекта. Пока тянут ползунок — один шаг истории.
-pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
-    let Some(r) = app.layers_panel.effect_editor else { return };
+/// Слой, чьи эффекты показываются в «Свойствах»: выбранный эффект, иначе единственный
+/// выбранный в «Слоях» слой с эффектами.
+fn shown_node(app: &UDrawApp) -> Option<NodeId> {
     let doc = &app.doc.doc;
-    let Some((node_name, effect)) =
-        doc.node(r.node).and_then(|n| n.effects().get(r.index).map(|fx| (n.name.clone(), *fx)))
-    else {
-        // Эффект удалили или отменили его добавление: окно закрывается.
-        app.layers_panel.effect_editor = None;
-        return;
+    let focus = app.layers_panel.effect_editor.map(|r| r.node).filter(|&id| doc.node(id).is_some());
+    let single = match app.layers_panel.selected.as_slice() {
+        [id] => Some(*id),
+        _ => None,
     };
+    focus.or(single).filter(|&id| doc.node(id).is_some_and(|n| !n.effects().is_empty()))
+}
 
-    let mut open = true;
-    let mut edited = effect;
-    let mut remove = false;
-    let anchor = ctx.content_rect();
-    // слой — в заголовке окна, не отдельной строкой
-    egui::Window::new(format!("{} — {node_name}", tr(effect.kind.effect_type().label())))
-        .id(egui::Id::unique("effect-editor"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .min_width(320.0)
-        .pivot(egui::Align2::RIGHT_TOP)
-        .default_pos(Pos2::new(anchor.right() - 340.0, anchor.top() + 80.0))
-        .show(ctx, |ui| {
-            ui.spacing_mut().slider_width = 150.0;
-            params(ui, &mut edited.kind);
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add(uare_ui::controls::Switch::new(&mut edited.enabled, tr("Включён")));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tr("Удалить")).clicked() {
-                        remove = true;
-                    }
-                    if ui.button(tr("Сбросить")).on_hover_text(tr("Вернуть значения по умолчанию")).clicked()
-                    {
-                        let seed = match effect.kind {
-                            EffectKind::Noise { seed, .. } => seed,
-                            _ => 0,
-                        };
-                        edited.kind = effect.kind.effect_type().default_kind(seed);
-                    }
-                });
-            });
-        });
-
-    if remove {
-        if let Some(cmd) = command(&app.doc.doc, EffectAction::Remove(r)) {
+/// Карточки эффектов выбранного слоя в «Свойствах»: по карточке на эффект, в заголовке —
+/// тумблер, «сбросить» и «удалить». Пока тянут ползунок — один шаг истории.
+pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    let Some(node) = shown_node(app) else { return };
+    let Some(effects) = app.doc.doc.node(node).map(|n| n.effects().to_vec()) else { return };
+    let mut edited = effects.clone();
+    let mut remove = None;
+    for (index, effect) in effects.iter().enumerate() {
+        let mut enabled = effect.enabled;
+        let mut reset = false;
+        let mut kind = effect.kind;
+        let title = tr(effect.kind.effect_type().label());
+        let id = format!("effect-{node:?}-{index}");
+        uare_ui::controls::card(
+            ui,
+            &id,
+            title,
+            |ui| {
+                if widgets::icon_button(ui, icons::TRASH, true, tr("Удалить эффект")).clicked() {
+                    remove = Some(index);
+                }
+                if widgets::icon_button(ui, icons::ROTATE_CCW, true, tr("Вернуть значения по умолчанию")).clicked()
+                {
+                    reset = true;
+                }
+                uare_ui::controls::switch(ui, &mut enabled).on_hover_text(tr("Включить или выключить эффект"));
+            },
+            |ui| params(ui, &mut kind),
+        );
+        if reset {
+            let seed = match effect.kind {
+                EffectKind::Noise { seed, .. } => seed,
+                _ => 0,
+            };
+            kind = effect.kind.effect_type().default_kind(seed);
+        }
+        edited[index] = Effect { enabled, kind };
+    }
+    if let Some(index) = remove {
+        if let Some(cmd) = command(&app.doc.doc, EffectAction::Remove(EffectRef { node, index })) {
             app.execute_all(vec![cmd], None);
         }
         app.layers_panel.effect_editor = None;
         return;
     }
-    edited.kind = edited.kind.clamped();
-    if edited != effect {
-        let mut effects = app.doc.doc.node(r.node).map(|n| n.effects().to_vec()).unwrap_or_default();
-        if let Some(slot) = effects.get_mut(r.index) {
-            *slot = edited;
-            app.execute_ui_edit(vec![Box::new(SetEffects::new("эффект", r.node, effects))]);
-        }
+    for e in &mut edited {
+        e.kind = e.kind.clamped();
     }
-    if !open {
-        app.layers_panel.effect_editor = None;
+    if edited != effects {
+        app.execute_ui_edit(vec![Box::new(SetEffects::new("эффект", node, edited))]);
     }
 }
 
@@ -238,7 +224,7 @@ fn slider<'a>(value: &'a mut f32, range: std::ops::RangeInclusive<f32>, suffix: 
 fn params(ui: &mut egui::Ui, kind: &mut EffectKind) {
     match kind {
         EffectKind::HueSaturation { hue, saturation, lightness } => {
-            widgets::prop_row(ui, tr("Цветовой тон"), |ui| ui.add(slider(hue, -180.0..=180.0, " °")));
+            widgets::prop_row(ui, tr("Тон"), |ui| ui.add(slider(hue, -180.0..=180.0, " °")));
             widgets::prop_row(ui, tr("Насыщенность"), |ui| {
                 ui.add(slider(saturation, -100.0..=100.0, " %"))
             });

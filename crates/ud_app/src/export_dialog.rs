@@ -44,7 +44,7 @@ impl ExportKind {
         match self {
             Self::Artboard => "Одна картинка размером с рабочую область",
             Self::Layers => {
-                "Каждый слой отдельным файлом в папку, с манифестом layers.json. «Обрезать по объектам» выкл. — каждый слой размером с рабочую область"
+                "Каждый слой отдельным файлом в папку, с манифестом layers.json. «Обрезка» выкл. — каждый слой размером с рабочую область"
             }
             Self::Selection => {
                 "По границам объектов, рабочая область не учитывается. Несколько слоёв — по файлу на слой с его именем"
@@ -354,20 +354,20 @@ fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool) 
     match dialog.kind {
         ExportKind::Artboard => {
             ui.add_enabled_ui(has_background, |ui| {
-                setting_switch(ui, tr("Фон холста"), &mut dialog.options.background);
+                setting_switch(ui, tr("Фон"), &mut dialog.options.background);
             });
         }
         ExportKind::Layers => {
-            setting_switch(ui, tr("Обрезать по объектам"), &mut dialog.options.crop);
+            setting_switch(ui, tr("Обрезка"), &mut dialog.options.crop);
             if dialog.options.crop {
                 padding(ui, &mut dialog.options);
             }
-            setting_switch(ui, tr("Только видимые"), &mut dialog.options.visible_only);
+            setting_switch(ui, tr("Видимые"), &mut dialog.options.visible_only);
         }
         ExportKind::Selection => {
             padding(ui, &mut dialog.options);
             if dialog.nodes.len() > 1 {
-                setting_switch(ui, tr("Отдельными файлами"), &mut dialog.separate);
+                setting_switch(ui, tr("Раздельно"), &mut dialog.separate);
             }
         }
         ExportKind::Ukey => {}

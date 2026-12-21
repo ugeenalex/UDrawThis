@@ -104,7 +104,7 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
             );
         },
         |ui| {
-            widgets::prop_row(ui, tr("Применить к"), |ui| {
+            widgets::prop_row(ui, tr("Применить"), |ui| {
                 let opts = [ColorTarget::Fill, ColorTarget::Stroke].map(|t| (t, tr(t.label())));
                 uare_ui::controls::segmented_grid(ui, &mut target, &opts);
             });

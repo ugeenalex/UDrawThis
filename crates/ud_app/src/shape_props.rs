@@ -36,14 +36,14 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
             uare_ui::controls::help(
                 ui,
                 tr(
-                    "Один угол: «Редактор точек» (A), щелчок по вершине и её кружок. Углы скруглены по-разному — «Скругление» показывает первый. «Свести в центр» больше нуля — звезда.",
+                    "Один угол: «Редактор точек» (A), щелчок по вершине и её кружок. Углы скруглены по-разному — «Скругление» показывает первый. «Сжатие» больше нуля — звезда.",
                 ),
             );
         };
         widgets::section(ui, "shape", tr("Фигура"), help, |ui| selected(app, ui, id, &prim));
     } else if matches!(kind, ToolKind::Rectangle | ToolKind::Triangle) {
         let help = |ui: &mut egui::Ui| {
-            uare_ui::controls::help(ui, tr("Параметры новых фигур. «Свести в центр» больше нуля — звезда."));
+            uare_ui::controls::help(ui, tr("Параметры новых фигур. «Сжатие» больше нуля — звезда."));
         };
         widgets::section(ui, "shape", tr("Фигура"), help, |ui| defaults(app, ui, kind));
     }
@@ -136,7 +136,7 @@ fn defaults(app: &mut UDrawApp, ui: &mut egui::Ui, kind: ToolKind) {
     }
 }
 
-/// «Углы» и «Свести в центр».
+/// «Углы» и «Сжатие».
 fn polygon_rows(ui: &mut egui::Ui, sides: u8, pinch: f64, edit: &mut ShapeEdit) {
     widgets::prop_row(ui, tr("Углы"), |ui| {
         let mut value = sides;
@@ -145,7 +145,7 @@ fn polygon_rows(ui: &mut egui::Ui, sides: u8, pinch: f64, edit: &mut ShapeEdit) 
             edit.sides = Some(value);
         }
     });
-    widgets::prop_row(ui, tr("Свести в центр"), |ui| {
+    widgets::prop_row(ui, tr("Сжатие"), |ui| {
         let mut percent = pinch * 100.0;
         let slider = uare_ui::number::Slider::new(&mut percent, 0.0..=MAX_PINCH * 100.0)
             .clamping(egui::SliderClamping::Edits)

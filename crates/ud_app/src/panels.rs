@@ -318,7 +318,7 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                                 app.update_config(&ctx, |c| c.pencil_smoothing = smoothing);
                             }
                         });
-                        ui.add(uare_ui::controls::Switch::new(&mut app.settings.pressure, tr("Нажим пера")));
+                        widgets::prop_row(ui, tr("Нажим"), |ui| ui.add(uare_ui::controls::Switch::new(&mut app.settings.pressure, "")));
                     },
                 );
             }
@@ -331,6 +331,7 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 widgets::section(ui, "transform", tr("Трансформация"), |_| {}, |ui| transform(app, ui));
             }
 
+            crate::effects_ui::section(app, ui);
             crate::shape_props::section(app, ui);
             widgets::section(
                 ui,
@@ -564,9 +565,9 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
         }
     });
     // как в UKeyAnimate: «Рабочая область» экспортируется холстом или по границам рисунка
-    widgets::prop_row(ui, tr("Экспорт"), |ui| {
+    widgets::prop_row(ui, tr("По холсту"), |ui| {
         let mut on = canvas.export_canvas;
-        if ui.add(uare_ui::controls::Switch::new(&mut on, tr("по холсту"))).changed() {
+        if ui.add(uare_ui::controls::Switch::new(&mut on, "")).changed() {
             app.execute(Box::new(SetCanvas::new(Canvas { export_canvas: on, ..canvas })));
         }
     });

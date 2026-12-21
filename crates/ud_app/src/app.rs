@@ -984,7 +984,6 @@ impl eframe::App for UDrawApp {
         }
 
         crate::picker::window(self, &ctx);
-        crate::effects_ui::window(self, &ctx);
         self.about.ui(&ctx);
         if let Some(v) = self.about.take_announcement() {
             self.info(crate::i18n::tf("Доступна версия {}", &[&v]));
