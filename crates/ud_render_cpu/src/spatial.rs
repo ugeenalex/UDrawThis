@@ -135,8 +135,8 @@ fn alpha_bounds(data: &[u8], w: usize, h: usize) -> Option<Area> {
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
     for y in 0..h {
         let row = &data[y * w * 4..(y + 1) * w * 4];
-        let Some(first) = row.chunks_exact(4).position(|p| p[3] != 0) else { continue };
-        let last = row.chunks_exact(4).rposition(|p| p[3] != 0).unwrap_or(first);
+        let Some(first) = row.as_chunks::<4>().0.iter().position(|p| p[3] != 0) else { continue };
+        let last = row.as_chunks::<4>().0.iter().rposition(|p| p[3] != 0).unwrap_or(first);
         x0 = x0.min(first);
         x1 = x1.max(last + 1);
         y0 = y0.min(y);
