@@ -946,12 +946,8 @@ impl eframe::App for UDrawApp {
                             egui::Color32::from_white_alpha(26)
                         },
                     ))
-                    .shadow(egui::Shadow {
-                        offset: [0, 10],
-                        blur: 30,
-                        spread: 0,
-                        color: egui::Color32::from_black_alpha(110),
-                    })
+                    // та же лёгкая тень, что у плавающих панелей
+                    .shadow(uare_ui::theme::panel_shadow())
                     .inner_margin(egui::Margin::symmetric(8, 8))
                     .show(ui, |ui| {
                         ui.set_width(strip_w - 16.0);
