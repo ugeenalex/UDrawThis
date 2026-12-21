@@ -7,6 +7,7 @@ use crate::doc_state::DocState;
 use crate::edit::Arrange;
 use crate::file_actions::PendingAction;
 use crate::i18n::{self, tr};
+use crate::icons;
 use crate::layers_panel::{self, LayersPanel};
 use crate::panels;
 use crate::settings::ToolSettings;
@@ -873,9 +874,11 @@ impl eframe::App for UDrawApp {
                 panels::properties(self, ui);
             },
         );
-        // разделы у полосы слева от «Свойств»: выравнивание, текстура, привязка, проект
+        // разделы у полосы слева от «Свойств»: образцы, кисти, выравнивание, текстура, привязка, проект
         let editable = self.selection.iter().any(|&id| self.doc.doc.is_editable(id));
         let items = [
+            fl::DockItem { icon: icons::PALETTE, title: tr("Образцы"), enabled: true },
+            fl::DockItem { icon: icons::BRUSH, title: tr("Кисти"), enabled: true },
             fl::DockItem {
                 icon: uare_ui::icons::ALIGN, title: tr("Выравнивание"), enabled: panels::can_align(self)
             },
@@ -888,9 +891,11 @@ impl eframe::App for UDrawApp {
         let docks = fl::strip(&ctx, "udraw-docks", docks_pos, &items, &mut self.dock_open);
         if let Some(i) = self.dock_open {
             fl::popover(&ctx, "udraw-dock-pop", i, docks, DOCK_POPOVER_W, inner.bottom() - fl::GAP, |ui| match i {
-                0 => panels::align_section(self, ui),
-                1 => crate::images::texture_section(self, ui),
-                2 => panels::snap_section(self, ui),
+                0 => crate::color::swatches_section(self, ui),
+                1 => crate::brushes::section(self, ui),
+                2 => panels::align_section(self, ui),
+                3 => crate::images::texture_section(self, ui),
+                4 => panels::snap_section(self, ui),
                 _ => panels::project_section(self, ui),
             });
         }

@@ -81,6 +81,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("Скрыть сообщение", "Hide message"),
     // Кисти
     ("Кисти", "Brushes"),
+    ("Пропорционально", "Keep proportions"),
     ("Простая обводка", "Basic stroke"),
     ("Новая профильная кисть", "New profile brush"),
     ("Новая каллиграфическая кисть", "New calligraphic brush"),
