@@ -82,6 +82,9 @@ fn file_doc_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
         app.save_as();
     }
     ui.separator();
+    if menu::action(ui, true, tr("Импорт…"), &sc::IMPORT).clicked() {
+        app.pick_import();
+    }
     if menu::action(ui, true, tr("Экспорт…"), &sc::EXPORT).clicked() {
         app.open_export(None, app.selection.clone());
     }

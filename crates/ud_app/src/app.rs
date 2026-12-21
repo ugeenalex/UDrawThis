@@ -483,6 +483,9 @@ impl UDrawApp {
         if on(&sc::EXPORT) {
             self.open_export(None, self.selection.clone());
         }
+        if on(&sc::IMPORT) && self.start.is_none() {
+            self.pick_import();
+        }
         if !typing && pressed(cmd(Key::J)) {
             self.join_paths();
         }
@@ -571,9 +574,14 @@ impl UDrawApp {
         let cmd_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
         let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
         // egui отдаёт Ctrl+C/X/V событиями буфера обмена, а не нажатиями клавиш.
-        let (copy, cut, paste) = ctx.input_mut(|i| {
-            let mut found: (bool, bool, Option<String>) = (false, false, None);
+        let (copy, cut, paste, image) = ctx.input_mut(|i| {
+            let mut found: (bool, bool, Option<String>, Option<uare_ui::image::RgbaImage>) = (false, false, None, None);
             i.events.retain(|e| match e {
+                // картинка из буфера (скриншот, «Копировать изображение») — новым слоем
+                egui::Event::PasteImage(img) => {
+                    found.3 = Some(uare_ui::import::pasted_image(img));
+                    false
+                }
                 egui::Event::Copy => {
                     found.0 = true;
                     false
@@ -590,6 +598,9 @@ impl UDrawApp {
             });
             found
         });
+        if let Some(img) = image {
+            self.import_pasted(&img);
+        }
         if copy {
             self.copy();
         }
@@ -815,6 +826,7 @@ impl eframe::App for UDrawApp {
         self.handle_close_request(&ctx);
         self.tools.gradient_mut().set_target(self.color.target);
         self.handle_shortcuts(&ctx);
+        self.handle_drop(&ctx);
         if let Some(note) = self.clipboard_note.take() {
             ctx.copy_text(note);
         }

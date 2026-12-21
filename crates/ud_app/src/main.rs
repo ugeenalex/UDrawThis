@@ -20,6 +20,7 @@ mod guides;
 mod i18n;
 mod icons;
 mod images;
+mod import;
 mod layers_panel;
 mod panels;
 mod pathfinder;

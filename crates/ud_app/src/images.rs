@@ -12,18 +12,27 @@ use ud_model::command::{AddNode, SetStyle};
 use ud_model::kurbo::{Rect, Shape};
 use ud_model::{Command, Geometry, ImageId, Node, NodeId, Paint, Primitive, Style, Texture};
 
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg"];
 /// Большая сторона штампа текстурной кисти: штампов на мазке сотни, крупнее не нужно.
 pub const STAMP_MAX_SIDE: u32 = 512;
 
 impl UDrawApp {
     /// Диалог выбора PNG/JPEG; картинка добавляется в документ (уменьшенной до `max_side`).
     pub(crate) fn import_image(&mut self, max_side: u32) -> Option<ImageId> {
-        let path = rfd::FileDialog::new().add_filter(tr("Картинка PNG или JPEG"), IMAGE_EXTENSIONS).pick_file()?;
+        let path = rfd::FileDialog::new().add_filter(tr("Картинки"), uare_ui::import::RASTER).pick_file()?;
         let name = path.file_stem().map_or_else(|| tr("Картинка").to_owned(), |s| s.to_string_lossy().into_owned());
-        let asset = std::fs::read(&path)
-            .map_err(ud_io::IoError::from)
-            .and_then(|bytes| ud_io::decode_image(&name, bytes, max_side));
+        // PNG и JPEG — как есть, остальные растровые форматы (общий импорт) — через PNG
+        let asset = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| {
+            let bytes = match uare_ui::import::extension(&path).as_deref() {
+                Some("png" | "jpg" | "jpeg") => bytes,
+                _ => {
+                    let img = uare_ui::import::decode_raster(&bytes).map_err(|e| tr(e.message()).to_owned())?;
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    img.write_to(&mut png, uare_ui::image::ImageFormat::Png).map_err(|e| e.to_string())?;
+                    png.into_inner()
+                }
+            };
+            ud_io::decode_image(&name, bytes, max_side).map_err(|e| e.to_string())
+        });
         match asset {
             Ok(asset) => Some(self.doc.doc.add_image(asset)),
             Err(err) => {
@@ -72,7 +81,7 @@ impl UDrawApp {
 }
 
 /// Прямоугольник с картинкой, вписанный в холст `width × height` по центру (без увеличения).
-fn picture_node(image: ImageId, name: String, (w, h): (u32, u32), width: u32, height: u32) -> Node {
+pub(crate) fn picture_node(image: ImageId, name: String, (w, h): (u32, u32), width: u32, height: u32) -> Node {
     let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
     let canvas = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
     let scale = (canvas.width() / w).min(canvas.height() / h).min(1.0);
