@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.18.2" date="2026-12-22">
+      <description>
+        <p>Selecting an object expands its folders in Layers and scrolls to it. The color picker is shared with UKeyAnimate; the canvas background color uses it too. New app icon.</p>
+      </description>
+    </release>
     <release version="0.18.1" date="2026-12-22">
       <description>
         <p>Number fields accept only digits. Side popovers close on a click anywhere else.</p>

@@ -9,7 +9,7 @@ use crate::picker::{ColorModel, ColorPicker, Library};
 use crate::swatches::Swatches;
 use crate::theme;
 use crate::widgets;
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Rect, Sense, Stroke, Vec2};
 use ud_model::{Document, Paint, Rgba};
 
 /// Состояние цвета в интерфейсе.
@@ -37,126 +37,7 @@ impl Default for ColorUi {
     }
 }
 
-/// HSB: тон 0..360, насыщенность и яркость 0..1 — над каналами sRGB.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Hsb {
-    pub h: f32,
-    pub s: f32,
-    pub b: f32,
-}
-
-impl Hsb {
-    #[must_use]
-    pub fn from_rgb([r, g, b]: [f32; 3]) -> Self {
-        let max = r.max(g).max(b);
-        let min = r.min(g).min(b);
-        let delta = max - min;
-        let h = if delta <= f32::EPSILON {
-            0.0
-        } else if (max - r).abs() <= f32::EPSILON {
-            60.0 * ((g - b) / delta).rem_euclid(6.0)
-        } else if (max - g).abs() <= f32::EPSILON {
-            60.0 * ((b - r) / delta + 2.0)
-        } else {
-            60.0 * ((r - g) / delta + 4.0)
-        };
-        let s = if max <= f32::EPSILON { 0.0 } else { delta / max };
-        Self { h, s, b: max }
-    }
-
-    #[must_use]
-    pub fn to_rgb(self) -> [f32; 3] {
-        let h = self.h.rem_euclid(360.0) / 60.0;
-        let c = self.b * self.s;
-        let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
-        let m = self.b - c;
-        // Сектор тона 0..5; `h` уже в 0..6.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let [r, g, b] = match h as u32 {
-            0 => [c, x, 0.0],
-            1 => [x, c, 0.0],
-            2 => [0.0, c, x],
-            3 => [0.0, x, c],
-            4 => [x, 0.0, c],
-            _ => [c, 0.0, x],
-        };
-        [r + m, g + m, b + m]
-    }
-}
-
-pub(crate) fn color32([r, g, b, a]: [f32; 4]) -> Color32 {
-    let [r, g, b, a] = ud_model::Rgba::new(r, g, b, a).to_rgba8();
-    Color32::from_rgba_unmultiplied(r, g, b, a)
-}
-
-pub(crate) fn from_rgba8([r, g, b, a]: [u8; 4]) -> [f32; 4] {
-    let c = ud_model::Rgba::from_rgba8([r, g, b, a]);
-    [c.r, c.g, c.b, c.a]
-}
-
-pub(crate) fn to_rgba8([r, g, b, a]: [f32; 4]) -> [u8; 4] {
-    ud_model::Rgba::new(r, g, b, a).to_rgba8()
-}
-
-pub(crate) fn color32_rgb([r, g, b]: [f32; 3]) -> Color32 {
-    color32([r, g, b, 1.0])
-}
-
-/// Сетка вершин с цветом `f(u, v)`: градиенты квадрата и полос.
-pub(crate) fn paint_grid(painter: &egui::Painter, rect: Rect, nx: u32, ny: u32, f: impl Fn(f32, f32) -> Color32) {
-    let mut mesh = egui::Mesh::default();
-    #[allow(clippy::cast_precision_loss)]
-    for j in 0..=ny {
-        for i in 0..=nx {
-            let (u, v) = (i as f32 / nx as f32, j as f32 / ny as f32);
-            mesh.colored_vertex(rect.min + Vec2::new(u, v) * rect.size(), f(u, v));
-        }
-    }
-    let row = nx + 1;
-    for j in 0..ny {
-        for i in 0..nx {
-            let a = j * row + i;
-            mesh.add_triangle(a, a + 1, a + row);
-            mesh.add_triangle(a + 1, a + row + 1, a + row);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-/// Шахматка под прозрачным цветом.
-pub(crate) fn paint_checker(painter: &egui::Painter, rect: Rect) {
-    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    painter.rect_filled(rect, 0.0, Color32::from_gray(255));
-    let cell = 5.0;
-    let mut y = rect.top();
-    let mut row = 0;
-    while y < rect.bottom() {
-        let mut x = rect.left() + if row % 2 == 0 { 0.0 } else { cell };
-        while x < rect.right() {
-            painter.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::splat(cell)), 0.0, Color32::from_gray(204));
-            x += cell * 2.0;
-        }
-        y += cell;
-        row += 1;
-    }
-}
-
-/// Образец цвета; `None` — «без цвета»: белый с красной диагональю.
-pub fn paint_swatch(painter: &egui::Painter, rect: Rect, color: Option<[f32; 4]>, rounding: f32) {
-    match color {
-        Some(c) => {
-            if c[3] < 1.0 {
-                paint_checker(painter, rect);
-            }
-            painter.rect_filled(rect, rounding, color32(c));
-        }
-        None => {
-            painter.rect_filled(rect, rounding, Color32::WHITE);
-            let clip = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-            clip.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(2.0, Color32::from_rgb(220, 40, 40)));
-        }
-    }
-}
+pub use uare_ui::color::{from_rgba8, paint_checker, paint_grid, paint_swatch, to_rgba8};
 
 /// Добавляет цвет в образцы и сохраняет их.
 pub(crate) fn add_swatch(app: &mut UDrawApp, color: [u8; 4]) {
@@ -372,17 +253,5 @@ mod tests {
         // Красная заливка, чёрная обводка по умолчанию, полупрозрачная синяя.
         assert_eq!(document_colors(&doc, 10), vec![[255, 0, 0, 255], [0, 0, 0, 255], [0, 0, 255, 128]]);
         assert_eq!(document_colors(&doc, 2).len(), 2);
-    }
-
-    #[test]
-    fn hsb_roundtrip() {
-        for rgb in [[1.0, 0.0, 0.0], [0.2, 0.6, 0.4], [0.5, 0.5, 0.5], [0.0, 0.0, 1.0], [0.9, 0.1, 0.7]] {
-            let back = Hsb::from_rgb(rgb).to_rgb();
-            for (a, b) in rgb.iter().zip(back) {
-                assert!((a - b).abs() < 1e-5, "{rgb:?} → {back:?}");
-            }
-        }
-        let red = Hsb::from_rgb([0.82, 0.227, 0.227]);
-        assert!(red.h.abs() < 0.5 && (red.s - 0.72).abs() < 0.01);
     }
 }

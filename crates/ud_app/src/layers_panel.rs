@@ -103,6 +103,8 @@ pub struct LayersPanel {
     seen_active: Option<NodeId>,
     pub(crate) canvas_edit: Option<(u32, u32)>,
     collapsed: HashSet<NodeId>,
+    /// Выбрали на холсте — список прокручивается к выбранному слою.
+    reveal: bool,
     dragging: Option<NodeId>,
     thumbs: HashMap<NodeId, (u64, TextureHandle)>,
     thumbs_time: f64,
@@ -357,6 +359,10 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             let selected = panel.selected.contains(&id);
             // без цветной полосы слоя; выделение и наведение — скруглённой «таблеткой»
             widgets::paint_row(ui, rect, response.hovered(), selected);
+            if selected && panel.reveal {
+                response.scroll_to_me(Some(egui::Align::Center));
+                panel.reveal = false;
+            }
             let painter = ui.painter_at(rect);
 
             // Видимость — своя колонка с разделителем.
@@ -699,6 +705,15 @@ fn sync_with_canvas(app: &mut UDrawApp) {
     if app.selection != panel.seen_selection {
         panel.seen_selection.clone_from(&app.selection);
         let layers = layers_of_shapes(doc, &app.selection);
+        // выбрали на холсте — папки с выбранным раскрываются, чтобы было видно, где оно
+        panel.reveal = !layers.is_empty();
+        for &layer in &layers {
+            let mut up = doc.node(layer).and_then(|n| n.parent);
+            while let Some(id) = up {
+                panel.collapsed.remove(&id);
+                up = doc.node(id).and_then(|n| n.parent);
+            }
+        }
         if let Some(&last) = layers.last() {
             let active = app.active_layer.filter(|a| layers.contains(a)).unwrap_or(last);
             app.active_layer = Some(active);
