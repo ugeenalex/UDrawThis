@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.16.2" date="2026-12-21">
+      <description>
+        <p>Properties sections in inspector style: titles above cards, rows divided by lines. Switches sit next to their labels. Export settings line up with the preview.</p>
+      </description>
+    </release>
     <release version="0.16.1" date="2026-12-21">
       <description>
         <p>Reworked export window layout. More room along the edges of panels and windows. Ctrl+E exports the layers selected in the Layers panel.</p>

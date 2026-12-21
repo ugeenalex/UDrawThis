@@ -1,6 +1,6 @@
 //! Компоненты интерфейса из §6 гайда UKeyAnimate.
 
-use crate::theme::{self, ICON_BUTTON, ICON_SIZE, LABEL_WIDTH, LIST_ROW_HEIGHT, ROW_HEIGHT};
+use crate::theme::{self, ICON_BUTTON, ICON_SIZE, LIST_ROW_HEIGHT};
 use eframe::egui::{self, Color32, CornerRadius, ImageSource, Rect, Sense, Vec2, emath};
 use std::ops::RangeInclusive;
 
@@ -83,25 +83,9 @@ pub fn section(
     uare_ui::controls::card(ui, id, title, buttons, body);
 }
 
-/// Строка свойства: подпись в колонке 104 (`text_weak`), справа содержимое.
+/// Строка свойства (`uare_ui::widgets::row`): подпись в колонке 104, справа содержимое.
 pub fn prop_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let p = theme::palette(ui.ctx());
-    ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), ROW_HEIGHT),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(LABEL_WIDTH, ROW_HEIGHT),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.set_min_width(LABEL_WIDTH);
-                    ui.label(egui::RichText::new(label).color(p.text_weak));
-                },
-            );
-            add(ui)
-        },
-    )
-    .inner
+    uare_ui::widgets::row(ui, label, add)
 }
 
 /// Фон строки списка — общий с UKeyAnimate (`uare_ui::widgets::paint_row`): без полосы
