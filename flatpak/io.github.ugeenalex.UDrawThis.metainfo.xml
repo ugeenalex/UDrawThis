@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.18.1" date="2026-12-22">
+      <description>
+        <p>Number fields accept only digits. Side popovers close on a click anywhere else.</p>
+      </description>
+    </release>
     <release version="0.18.0" date="2026-12-22">
       <description>
         <p>New Background blur layer effect, like CSS backdrop-filter. The shadow color opens the regular color picker. Switches no longer animate when other effects are toggled. Fields line up to the right edge of cards; nested effect settings have dimmer labels. All hints are translated in the English interface.</p>
