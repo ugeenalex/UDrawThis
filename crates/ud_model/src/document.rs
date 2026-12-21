@@ -11,11 +11,19 @@ pub struct Canvas {
     pub height: u32,
     /// Фон холста. В экспорт слоёв не попадает.
     pub background: Option<Rgba>,
+    /// Экспорт «Рабочей области»: `true` — по холсту, `false` — по границам рисунка
+    /// (как «Экспорт по холсту» в UKeyAnimate).
+    #[serde(default = "export_canvas_default")]
+    pub export_canvas: bool,
+}
+
+const fn export_canvas_default() -> bool {
+    true
 }
 
 impl Default for Canvas {
     fn default() -> Self {
-        Self { width: 512, height: 512, background: Some(Rgba::WHITE) }
+        Self { width: 512, height: 512, background: Some(Rgba::WHITE), export_canvas: true }
     }
 }
 

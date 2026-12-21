@@ -111,6 +111,9 @@ pub fn render_artboard(doc: &Document, opts: &ImageOptions) -> Result<RasterImag
 }
 
 fn artboard(doc: &Document, background: bool, px: Px) -> Result<RasterImage, ExportError> {
+    if !doc.canvas.export_canvas {
+        return artboard_trimmed(doc, background, px);
+    }
     let (w, h) = scaled_canvas(doc, px.scale)?;
     let ops = build_document(
         doc,
@@ -118,6 +121,26 @@ fn artboard(doc: &Document, background: bool, px: Px) -> Result<RasterImage, Exp
     );
     let pixmap = render_to_pixmap(&ops, w, h, Affine::scale(px.scale)).ok_or(ExportError::TooLarge(w, h))?;
     Ok(RasterImage { pixmap, offset: [0, 0] })
+}
+
+/// «Экспорт по холсту» выключен: рисунок всех видимых слоёв, обрезанный по его границам
+/// (с полями), под ним — фон холста, если он задан и включён.
+fn artboard_trimmed(doc: &Document, background: bool, px: Px) -> Result<RasterImage, ExportError> {
+    let ops = build_document(
+        doc,
+        SceneOptions { background: false, hidden_layers: false, layer_effects: true, focus: None, references: false },
+    );
+    let mut image = render_cropped(&ops, px)?.ok_or(ExportError::Empty)?;
+    if let Some(bg) = doc.canvas.background.filter(|_| background) {
+        let (w, h) = (image.pixmap.width(), image.pixmap.height());
+        let mut out = Pixmap::new(w, h).ok_or(ExportError::TooLarge(w, h))?;
+        let c = ud_render_cpu::tiny_skia::Color::from_rgba(bg.r, bg.g, bg.b, bg.a)
+            .unwrap_or(ud_render_cpu::tiny_skia::Color::WHITE);
+        out.fill(c);
+        out.draw_pixmap(0, 0, image.pixmap.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        image.pixmap = out;
+    }
+    Ok(image)
 }
 
 /// Узлы одной картинкой, обрезанной по рисунку; `None` — рисовать нечего.

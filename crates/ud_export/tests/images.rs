@@ -25,7 +25,7 @@ const BLUE: Rgba = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
 
 /// Холст 100×100; красный квадрат 10..30 внутри, синий 80..150 вылезает за край.
 fn sample() -> (Document, NodeId, NodeId, NodeId) {
-    let mut doc = Document::new(Canvas { width: 100, height: 100, background: Some(Rgba::WHITE) });
+    let mut doc = Document::new(Canvas { width: 100, height: 100, background: Some(Rgba::WHITE), export_canvas: true });
     let layer = doc.layers()[0];
     let red = rect(&mut doc, layer, "Красный", kurbo::Rect::new(10.0, 10.0, 30.0, 30.0), RED);
     let blue = rect(&mut doc, layer, "Синий", kurbo::Rect::new(80.0, 80.0, 150.0, 150.0), BLUE);
@@ -119,7 +119,7 @@ fn artboard_is_canvas_sized_with_background() {
 
 #[test]
 fn artboard_skips_reference_layers() {
-    let mut doc = Document::new(Canvas { width: 50, height: 50, background: None });
+    let mut doc = Document::new(Canvas { width: 50, height: 50, background: None, export_canvas: true });
     let layer = add(&mut doc, Node::reference("Референс"), None);
     rect(&mut doc, layer, "фон", kurbo::Rect::new(0.0, 0.0, 50.0, 50.0), RED);
     let image = render_artboard(&doc, &ImageOptions::default()).unwrap();
@@ -206,4 +206,18 @@ fn plan_matches_export_and_preview_shrinks() {
     assert!(hw.abs_diff(w / 2) <= 2 && hh.abs_diff(h / 2) <= 2, "{w}×{h} → {hw}×{hh}");
     let art = ud_export::plan(&doc, &ImageTarget::Artboard, &opts, 0.5).unwrap();
     assert_eq!(art.images[0].image.size(), [50, 50]);
+}
+
+#[test]
+fn artboard_without_export_canvas_is_trimmed_over_background() {
+    let (mut doc, ..) = sample();
+    doc.canvas.export_canvas = false;
+    let image = render_artboard(&doc, &ImageOptions::default()).unwrap();
+    // от красного 10..30 до синего 80..150, за краем холста — тоже
+    assert_eq!(image.size(), [140, 140]);
+    // пустой угол между квадратами залит фоном холста
+    let p = image.pixmap.pixel(0, 139).unwrap();
+    assert_eq!((p.red(), p.green(), p.blue(), p.alpha()), (255, 255, 255, 255));
+    let p = image.pixmap.pixel(5, 5).unwrap();
+    assert_eq!((p.red(), p.green(), p.blue(), p.alpha()), (255, 0, 0, 255));
 }

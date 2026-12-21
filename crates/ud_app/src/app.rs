@@ -648,6 +648,34 @@ impl UDrawApp {
         }
     }
 
+    /// «Вписать холст» и «?» с управлением мышью — в правом верхнем углу свободной части
+    /// холста, как в UKeyAnimate.
+    fn viewport_buttons(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let free = self.canvas.free.map_or(rect, |f| f.intersect(rect));
+        let ruler = if self.config.view.rulers { crate::guides::RULER } else { 0.0 };
+        let top = free.top().max(rect.top() + ruler) + 10.0;
+        let btn = egui::Rect::from_min_size(egui::pos2(free.right() - 40.0, top), egui::vec2(30.0, 28.0));
+        let fit = ui
+            .put(btn, egui::Button::image(uare_ui::icons::image(icons::FIT, ui)))
+            .on_hover_text(tr("Вписать холст (Ctrl+0)"));
+        if fit.clicked() {
+            self.canvas.fit_requested = true;
+        }
+        let help = egui::Rect::from_min_size(egui::pos2(btn.left() - 36.0, top), egui::vec2(30.0, 28.0));
+        self.canvas.buttons = vec![btn, help];
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(help)
+                .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
+        );
+        uare_ui::controls::help(
+            &mut child,
+            tr(
+                "Колесо — масштаб вокруг курсора, Shift+колесо — сдвиг по горизонтали; средняя кнопка или пробел — рука; из линейки — направляющая; Ctrl при перетаскивании — без привязки",
+            ),
+        );
+    }
+
     fn canvas_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         let kind = self.tools.kind();
         let pan_only = kind == ToolKind::Pan;
@@ -733,6 +761,8 @@ impl UDrawApp {
         };
         let (cursor, badge) =
             if eyedropper { (egui::CursorIcon::Crosshair, Some(crate::icons::EYEDROPPER)) } else { (cursor, badge) };
+        // кнопки — после холста, иначе он рисуется поверх них
+        self.viewport_buttons(ui, rect);
         self.canvas.paint_tool_cursor(ui, rect, cursor, badge);
     }
 }

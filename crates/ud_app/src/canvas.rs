@@ -122,6 +122,9 @@ pub struct CanvasView {
     pixels_per_point: f32,
     /// Часть холста, не закрытая плавающими панелями: в неё вписывается документ.
     pub free: Option<egui::Rect>,
+    /// Кнопки поверх холста («?», «Вписать холст») с прошлого кадра: нажатие на них не
+    /// уходит инструменту.
+    pub buttons: Vec<egui::Rect>,
 }
 
 impl Default for CanvasView {
@@ -130,6 +133,7 @@ impl Default for CanvasView {
             view: View::default(),
             fit_requested: true,
             free: None,
+            buttons: Vec::new(),
             renderer: CanvasRenderer::default(),
             cache_key: None,
             drawing: false,
@@ -184,7 +188,9 @@ impl CanvasView {
         // Колесо — масштаб вокруг курсора, Shift+колесо — сдвиг (общее с UKeyAnimate, `uare-ui`).
         let (zoom_delta, scroll) = (uare_ui::camera::wheel_zoom(ui.ctx()), uare_ui::camera::wheel_pan(ui.ctx()));
         let pan_mode = pan_only || space_down;
-        let hovered = response.contains_pointer();
+        let over_button =
+            ui.ctx().pointer_hover_pos().is_some_and(|p| self.buttons.iter().any(|b| b.contains(p)));
+        let hovered = response.contains_pointer() && !over_button;
 
         let mut out = Vec::new();
         for event in events {

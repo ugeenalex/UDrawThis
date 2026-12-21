@@ -38,6 +38,7 @@ pub const GRADIENT: ImageSource<'static> = include_image!("../../../assets/icons
 pub const TEXTURE: ImageSource<'static> = include_image!("../../../assets/icons/texture.svg");
 pub const PALETTE: ImageSource<'static> = include_image!("../../../assets/icons/palette.svg");
 pub const BRUSH: ImageSource<'static> = include_image!("../../../assets/icons/brush.svg");
+pub const FIT: ImageSource<'static> = include_image!("../../../assets/icons/focus-centered.svg");
 pub const UNION: ImageSource<'static> = include_image!("../../../assets/icons/layers-union.svg");
 pub const SUBTRACT: ImageSource<'static> = include_image!("../../../assets/icons/layers-subtract.svg");
 pub const INTERSECT: ImageSource<'static> = include_image!("../../../assets/icons/layers-intersect.svg");

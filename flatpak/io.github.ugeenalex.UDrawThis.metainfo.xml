@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.24" date="2026-12-21">
+      <description>
+        <p>Project settings: canvas background color, Export to canvas option (off trims the artboard export to the drawing). Fit canvas and mouse help buttons in the viewport corner.</p>
+      </description>
+    </release>
     <release version="0.14.23" date="2026-12-21">
       <description>
         <p>Brushes list uses the same rounded selection as Layers.</p>

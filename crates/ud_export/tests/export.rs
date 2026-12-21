@@ -7,7 +7,7 @@ use ud_model::command::{AddNode, SetNodeProps};
 use ud_model::{BezierNode, BezierPath, Canvas, Document, Geometry, History, Node, Style};
 
 fn sample_doc() -> (Document, History) {
-    let mut doc = Document::new(Canvas { width: 200, height: 100, background: None });
+    let mut doc = Document::new(Canvas { width: 200, height: 100, background: None, export_canvas: true });
     let mut history = History::default();
     let body = doc.layers()[0];
     let line = |a: (f64, f64), b: (f64, f64)| {
@@ -329,7 +329,7 @@ fn layer_and_folder_effects_are_baked_into_sprite() {
     use ud_model::command::SetEffects;
     use ud_model::{Effect, EffectKind, Paint, Rgba};
 
-    let mut doc = Document::new(Canvas { width: 40, height: 40, background: None });
+    let mut doc = Document::new(Canvas { width: 40, height: 40, background: None, export_canvas: true });
     let mut history = History::default();
     let add = |doc: &mut Document, node: Node, parent| {
         let mut cmd = AddNode::new("", node, parent, None);

@@ -258,7 +258,12 @@ pub fn project_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         "project",
         tr("Настройки проекта"),
         |ui| {
-            uare_ui::controls::help(ui, tr("Размер холста = размер рабочей области при экспорте PNG"));
+            uare_ui::controls::help(
+                ui,
+                tr(
+                    "Размер холста = размер рабочей области при экспорте PNG. «Экспорт по холсту» выкл. — рабочая область обрезается по рисунку",
+                ),
+            );
         },
         |ui| project_settings(app, ui),
     );
@@ -542,10 +547,24 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
         });
     }
     widgets::prop_row(ui, tr("Фон"), |ui| {
+        // образец цвета — в первой колонке, «прозрачный» — во второй
+        let mut rgba = canvas.background.unwrap_or(Rgba::WHITE).to_rgba8();
         let mut transparent = canvas.background.is_none();
+        if uare_ui::controls::color_swatch(ui, &mut rgba, !transparent).changed() {
+            let background = Some(Rgba::from_rgba8(rgba));
+            app.execute_ui_edit(vec![Box::new(SetCanvas::new(Canvas { background, ..canvas }))]);
+        }
+        ui.add_space(uare_ui::number::SLOT + 4.0);
         if ui.add(uare_ui::controls::Switch::new(&mut transparent, tr("прозрачный"))).changed() {
             let background = (!transparent).then_some(Rgba::WHITE);
             app.execute(Box::new(SetCanvas::new(Canvas { background, ..canvas })));
+        }
+    });
+    // как в UKeyAnimate: «Рабочая область» экспортируется холстом или по границам рисунка
+    widgets::prop_row(ui, tr("Экспорт"), |ui| {
+        let mut on = canvas.export_canvas;
+        if ui.add(uare_ui::controls::Switch::new(&mut on, tr("по холсту"))).changed() {
+            app.execute(Box::new(SetCanvas::new(Canvas { export_canvas: on, ..canvas })));
         }
     });
 }
