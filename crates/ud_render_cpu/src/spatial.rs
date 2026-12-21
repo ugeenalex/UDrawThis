@@ -51,7 +51,7 @@ pub fn apply(kind: EffectKind, data: &mut [u8], width: u32, to_doc: Affine) {
             let [cr, cg, cb, ca] = color.to_rgba8();
             let k = f32::from(ca) / 255.0 * opacity / 100.0;
             // тень под слоем: результат = слой поверх тени
-            for (px, &sa) in data.chunks_exact_mut(4).zip(&alpha) {
+            for (px, &sa) in data.as_chunks_mut::<4>().0.iter_mut().zip(&alpha) {
                 let s = f32::from(sa) / 255.0 * k;
                 if s <= 0.0 {
                     continue;
