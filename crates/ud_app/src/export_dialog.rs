@@ -6,7 +6,7 @@
 //! на холсте и по слою; Ctrl+Shift+E повторяет последний экспорт без окна.
 
 use crate::app::UDrawApp;
-use crate::i18n::{tf, tr};
+use crate::i18n::tr;
 use crate::widgets;
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -46,7 +46,9 @@ impl ExportKind {
             Self::Layers => {
                 "Каждый слой отдельным файлом в папку, с манифестом layers.json. «Обрезать по объектам» выкл. — каждый слой размером с рабочую область"
             }
-            Self::Selection => "По границам объектов, рабочая область не учитывается",
+            Self::Selection => {
+                "По границам объектов, рабочая область не учитывается. Несколько слоёв — по файлу на слой с его именем"
+            }
             Self::Ukey => {
                 "Слои — части персонажа: файл .ukey и папка картинок. Анимация в существующем файле сохраняется"
             }
@@ -268,19 +270,20 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
     let dialog = &mut app.export_dialog;
     dialog.request_preview(doc, uid, &doc_name);
     let has_background = doc.canvas.background.is_some();
-    let labels = ExportKind::ALL.map(|k| tr(k.label()));
     let tabs: Vec<Tab<'_>> = ExportKind::ALL
         .iter()
-        .zip(labels)
-        .map(|(&k, label)| Tab { label, enabled: k != ExportKind::Selection || !dialog.nodes.is_empty() })
+        .map(|&k| Tab {
+            label: tr(k.label()),
+            enabled: k != ExportKind::Selection || !dialog.nodes.is_empty(),
+            help: tr(k.hint()),
+        })
         .collect();
     let mut tab = dialog.kind.index();
     let kind = dialog.dest_kind();
     let mut preview = std::mem::take(&mut dialog.preview);
-    let files = (!preview.busy()).then(|| preview.count());
     let mut dest = std::mem::take(&mut dialog.dest[tab]);
     let action = uare_ui::export::window(ctx, &tabs, &mut tab, &mut dest, kind, &mut preview, |ui, _| {
-        settings(ui, dialog, has_background, files);
+        settings(ui, dialog, has_background);
     });
     dialog.dest[dialog.kind.index()] = dest;
     dialog.preview = preview;
@@ -320,20 +323,16 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
     }
 }
 
-/// Колонка настроек вкладки: подсказка, масштаб, поля и флажки, что будет записано.
-fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, files: Option<usize>) {
-    // что делает вкладка — в «?», не строкой
-    // строка фиксированной высоты: `with_layout` в окне занимал бы всю высоту экрана
-    let row = egui::vec2(ui.available_width(), 22.0);
-    ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        uare_ui::controls::help(ui, tr(dialog.kind.hint()));
-    });
+/// Колонка настроек вкладки: формат, масштаб, поля и тумблеры. Что делает вкладка — в «?»
+/// заголовка окна, сколько файлов — на ленте предпросмотра.
+fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool) {
+    use uare_ui::export::{setting, setting_switch, setting_wide};
     if dialog.kind != ExportKind::Ukey {
         // формат — сегментами; расширение в «Куда» следует за ним
         let before = dialog.options.format;
-        widgets::prop_row(ui, tr("Формат"), |ui| {
+        setting_wide(ui, tr("Формат"), |ui| {
             let opts = FileFormat::ALL.map(|f| (f, f.label()));
-            uare_ui::controls::segmented_grid(ui, &mut dialog.options.format, &opts);
+            uare_ui::controls::segmented(ui, &mut dialog.options.format, &opts);
         });
         if dialog.options.format != before && dialog.dest_kind() == Dest::File {
             let slot = &mut dialog.dest[dialog.kind.index()];
@@ -341,48 +340,38 @@ fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, 
         }
         let mut percent = dialog.options.scale * 100.0;
         let range = SCALE_RANGE.start() * 100.0..=SCALE_RANGE.end() * 100.0;
-        widgets::prop_row(ui, tr("Масштаб"), |ui| {
+        setting(ui, tr("Масштаб"), |ui| {
             if ui.add(widgets::value_field(&mut percent, range).speed(1.0).suffix(" %")).changed() {
                 dialog.options.scale = percent / 100.0;
             }
         });
     }
     let padding = |ui: &mut egui::Ui, options: &mut ImageOptions| {
-        widgets::prop_row(ui, tr("Поля"), |ui| {
-            ui.add(widgets::value_field(&mut options.padding, 0..=MAX_PADDING).suffix(" px"))
-                .on_hover_text(tr("Прозрачная рамка вокруг рисунка"));
+        setting(ui, tr("Поля"), |ui| {
+            ui.add(widgets::value_field(&mut options.padding, 0..=MAX_PADDING).suffix(" px"));
         });
     };
     match dialog.kind {
         ExportKind::Artboard => {
             ui.add_enabled_ui(has_background, |ui| {
-                uare_ui::controls::switch_row(ui, tr("Фон холста"), &mut dialog.options.background);
+                setting_switch(ui, tr("Фон холста"), &mut dialog.options.background);
             });
         }
         ExportKind::Layers => {
-            uare_ui::controls::switch_row(ui, tr("Обрезать по объектам"), &mut dialog.options.crop);
-            uare_ui::controls::switch_row(ui, tr("Только видимые слои"), &mut dialog.options.visible_only);
+            setting_switch(ui, tr("Обрезать по объектам"), &mut dialog.options.crop);
             if dialog.options.crop {
                 padding(ui, &mut dialog.options);
             }
+            setting_switch(ui, tr("Только видимые"), &mut dialog.options.visible_only);
         }
         ExportKind::Selection => {
-            widgets::hint(ui, &tf("Выделено: {}", &[&dialog.nodes.len()]));
             padding(ui, &mut dialog.options);
             if dialog.nodes.len() > 1 {
-                uare_ui::controls::switch_row(ui, tr("Каждый отдельным файлом"), &mut dialog.separate);
+                setting_switch(ui, tr("Отдельными файлами"), &mut dialog.separate);
             }
         }
         ExportKind::Ukey => {}
     }
-    ui.add_space(4.0);
-    let Some(n) = files else { return };
-    let text = match dialog.kind {
-        ExportKind::Layers => tf("Будет записано: {} {} + layers.json", &[&n, &dialog.options.format.label()]),
-        ExportKind::Ukey => tf("Будет записано: .ukey + {} PNG частей", &[&n]),
-        _ => tf("Будет записано: {} {}", &[&n, &dialog.options.format.label()]),
-    };
-    widgets::hint(ui, &text);
 }
 
 impl UDrawApp {
@@ -426,7 +415,7 @@ impl UDrawApp {
                         LastRun { kind: ExportKind::Ukey, path, options: ImageOptions::default(), separate: false };
                     self.run_export(&run);
                 }
-                None => self.open_export(None, self.selection.clone()),
+                None => self.open_export(None, crate::layers_panel::export_nodes(self)),
             },
         }
     }

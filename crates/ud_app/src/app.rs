@@ -41,9 +41,9 @@ pub enum Focus {
 }
 
 /// Ширина всплывающего раздела у полосы слева от «Свойств».
-const DOCK_POPOVER_W: f32 = 340.0;
+const DOCK_POPOVER_W: f32 = 360.0;
 /// Самая узкая панель «Свойств» — как в UKeyAnimate.
-const RIGHT_MIN: f32 = 380.0;
+const RIGHT_MIN: f32 = 420.0;
 
 pub struct UDrawApp {
     pub(crate) doc: DocState,
@@ -481,7 +481,7 @@ impl UDrawApp {
             self.export_again();
         }
         if on(&sc::EXPORT) {
-            self.open_export(None, self.selection.clone());
+            self.open_export(None, crate::layers_panel::export_nodes(self));
         }
         if on(&sc::IMPORT) && self.start.is_none() {
             self.pick_import();
@@ -832,15 +832,15 @@ impl eframe::App for UDrawApp {
         }
         self.update_title(&ctx);
 
-        let bar = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(6, 2));
+        let bar = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(16, 3));
         egui::Panel::top("menu").frame(bar(palette.bg)).show(ui, |ui| panels::menu_bar(self, ui));
         // Вкладки — над всей рабочей областью (слои, холст, свойства), как в UKeyAnimate;
         // над стартовым экраном — только если есть открытые файлы.
         if self.start.is_none() || !self.blank {
             egui::Panel::top("tabs")
                 .frame(egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin {
-                    left: 4,
-                    right: 4,
+                    left: 12,
+                    right: 12,
                     top: 4,
                     bottom: 0,
                 }))

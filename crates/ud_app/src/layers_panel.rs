@@ -177,6 +177,14 @@ fn outermost(doc: &Document, order: &[NodeId], selected: &[NodeId]) -> Vec<NodeI
         .collect()
 }
 
+/// Что экспортировать по Ctrl+E: несколько выбранных в «Слоях» слоёв и папок (внешние, по
+/// порядку списка), иначе — выделенные объекты.
+pub(crate) fn export_nodes(app: &UDrawApp) -> Vec<NodeId> {
+    let doc = &app.doc.doc;
+    let picked: Vec<NodeId> = app.layers_panel.selected.iter().copied().filter(|&id| doc.node(id).is_some()).collect();
+    if picked.len() > 1 { outermost(doc, &all_rows(doc), &picked) } else { app.selection.clone() }
+}
+
 /// Слои, в которых лежат фигуры, в порядке фигур без повторов.
 fn layers_of_shapes(doc: &Document, shapes: &[NodeId]) -> Vec<NodeId> {
     let mut layers = Vec::new();

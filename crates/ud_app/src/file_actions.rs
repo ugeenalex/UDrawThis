@@ -152,7 +152,7 @@ impl UDrawApp {
         let Some(action) = self.pending else { return };
         let name = self.doc.display_name();
         let mut choice = None;
-        egui::Modal::new(egui::Id::unique("unsaved-changes")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("unsaved-changes")).frame(uare_ui::theme::modal_frame(ctx)).show(ctx, |ui| {
             ui.set_max_width(360.0);
             ui.heading(tr("Несохранённые изменения"));
             ui.label(tf("Сохранить изменения в «{}»?", &[&name]));

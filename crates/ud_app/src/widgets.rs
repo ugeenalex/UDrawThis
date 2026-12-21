@@ -115,12 +115,6 @@ pub fn list_row(ui: &mut egui::Ui) -> (Rect, egui::Response) {
     ui.allocate_exact_size(Vec2::new(ui.available_width(), LIST_ROW_HEIGHT), Sense::click())
 }
 
-/// Слабый поясняющий текст.
-pub fn hint(ui: &mut egui::Ui, text: &str) {
-    let p = theme::palette(ui.ctx());
-    ui.label(egui::RichText::new(text).color(p.text_weak));
-}
-
 #[cfg(test)]
 mod controls_tests {
     /// Элементы управления — только из `uare-ui` (поля, ползунки, тумблеры, сегменты), чтобы обе

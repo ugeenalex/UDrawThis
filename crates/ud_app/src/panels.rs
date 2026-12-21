@@ -86,7 +86,7 @@ fn file_doc_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
         app.pick_import();
     }
     if menu::action(ui, true, tr("Экспорт…"), &sc::EXPORT).clicked() {
-        app.open_export(None, app.selection.clone());
+        app.open_export(None, crate::layers_panel::export_nodes(app));
     }
     if menu::action(ui, true, tr("Повторить экспорт"), &sc::EXPORT_AGAIN).clicked() {
         app.export_again();

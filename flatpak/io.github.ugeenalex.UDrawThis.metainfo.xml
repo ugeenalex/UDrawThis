@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.16.1" date="2026-12-21">
+      <description>
+        <p>Reworked export window layout. More room along the edges of panels and windows. Ctrl+E exports the layers selected in the Layers panel.</p>
+      </description>
+    </release>
     <release version="0.16.0" date="2026-12-21">
       <description>
         <p>Export to JPEG, WebP and SVG besides PNG. Several selected layers export as separate files named after the layers. New Blur and Shadow layer effects. New app icon.</p>
