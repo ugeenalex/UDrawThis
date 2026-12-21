@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.17.2" date="2026-12-21">
+      <description>
+        <p>Layer effects are baked once at native size and shown pixelated when zoomed in, so layers no longer disappear at high zoom. Settings of an enabled effect sit in a nested card under its switch.</p>
+      </description>
+    </release>
     <release version="0.17.1" date="2026-12-21">
       <description>
         <p>Zooming and panning with layer effects no longer lag or make layers disappear: effects are baked once per zoom step. Effects are switched on and set up in one Effects card at the bottom of Properties; layers with effects get a badge on the thumbnail instead of extra rows.</p>

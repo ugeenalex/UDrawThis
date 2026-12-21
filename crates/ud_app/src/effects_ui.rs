@@ -86,7 +86,7 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                     edited = switched(layer, &edited, kind, on);
                 }
                 if let Some(e) = edited.iter_mut().find(|e| e.kind.effect_type() == kind && e.enabled) {
-                    params(ui, &mut e.kind);
+                    uare_ui::controls::sub_card(ui, |ui| params(ui, &mut e.kind));
                 }
             }
         },

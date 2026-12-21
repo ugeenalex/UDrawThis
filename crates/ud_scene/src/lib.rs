@@ -49,6 +49,8 @@ pub enum OpPaint {
         opacity: f32,
         /// Повторять по плоскости (текстура) или тянуть край (штамп кисти).
         repeat: bool,
+        /// Сглаживать при увеличении; `false` — пикселями (запечённые эффекты).
+        smooth: bool,
     },
     /// Градиент с прозрачностью точек, уже умноженной на прозрачность фигуры.
     /// Цилиндрический приходит линейным с отражёнными точками.
@@ -277,6 +279,7 @@ fn op_paint(paint: &Paint, opacity: f32, images: &impl ImageSource) -> Option<Op
             transform: t.transform,
             opacity: (t.opacity * opacity).clamp(0.0, 1.0),
             repeat: true,
+            smooth: true,
         }),
     }
 }
@@ -322,7 +325,7 @@ fn push_stamps(
         ops.push(DrawOp::Fill {
             path: transform * unit.to_path(0.1),
             rule: FillRule::NonZero,
-            paint: OpPaint::Image { pixels: pixels.clone(), transform, opacity: alpha, repeat: false },
+            paint: OpPaint::Image { pixels: pixels.clone(), transform, opacity: alpha, repeat: false, smooth: true },
         });
     }
 }

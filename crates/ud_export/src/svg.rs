@@ -167,7 +167,7 @@ impl Writer {
                 }
                 let _ = writeln!(self.body, "<path d=\"{d}\" fill=\"url(#{id})\"{rule}/>");
             }
-            OpPaint::Image { pixels, transform, opacity, repeat } => {
+            OpPaint::Image { pixels, transform, opacity, repeat, .. } => {
                 let Some(png) = png_data(pixels) else { return };
                 let (w, h) = (pixels.width(), pixels.height());
                 let href = format!("data:image/png;base64,{}", base64(&png));

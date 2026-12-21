@@ -2,9 +2,8 @@
 //!
 //! Слой с эффектами рисуется на CPU в картинку, к ней применяются эффекты, и в сцену
 //! вместо слоя попадает одна заливка этой картинкой. Режим наложения и прозрачность
-//! слоя остаются за GPU. Картинка — в координатах документа: масштаб округлён до
-//! степени двойки, область — плитками вокруг видимой части. Поэтому сдвиг холста не
-//! пересчитывает эффекты совсем, а зум — только при смене шага масштаба. Картинки
+//! слоя остаются за GPU. Картинка — в родном размере документа (1 px = 1 пиксель), при
+//! зуме увеличивается пикселями: зум и сдвиг холста эффекты не пересчитывают. Картинки
 //! кэшируются: правка другого слоя не пересчитывает эффект.
 
 use crate::{CpuBackend, apply_effects};
@@ -15,10 +14,14 @@ use ud_scene::{DrawOp, OpPaint, RenderBackend, bounds};
 
 /// Запас вокруг рисунка в пикселях: сглаживание краёв выходит за габариты путей.
 const MARGIN_PX: f64 = 2.0;
-/// Сторона плитки области запекания, пиксели картинки.
-const TILE_PX: f64 = 512.0;
 /// Наибольшая сторона картинки: крупнее — масштаб запекания уменьшается.
-const MAX_SIDE: f64 = 4096.0;
+const MAX_SIDE: f64 = 3072.0;
+/// Все картинки кадра вместе, пиксели. Vello кладёт картинки в одну текстуру не больше
+/// 8192×8192; не поместившиеся не рисуются, поэтому берём с запасом на раскладку.
+const BUDGET_PX: f64 = 16.0 * 1024.0 * 1024.0;
+
+/// Масштаб запекания и область документа.
+type Plan = (f64, Rect);
 
 #[derive(Default)]
 pub struct EffectBaker {
@@ -53,21 +56,41 @@ impl EffectBaker {
             return ops.to_vec();
         }
         self.cache.iter_mut().for_each(|e| e.used = false);
-        let mut out = Vec::with_capacity(ops.len());
+        // слои с эффектами и их планы; не помещаются в бюджет — у самого крупного масштаб
+        // вдвое меньше, пока не поместятся
+        let mut groups: Vec<(usize, usize, Option<Plan>)> = Vec::new();
         let mut i = 0;
         while i < ops.len() {
-            let DrawOp::PushLayer { blend, opacity, effects } = &ops[i] else {
+            if has_effects(&ops[i]) {
+                let end = matching_pop(ops, i);
+                groups.push((i, end, plan(&ops[i..=end.min(ops.len() - 1)], transform, size)));
+                i = end + 1;
+            } else {
+                i += 1;
+            }
+        }
+        let pixels = |p: &Option<Plan>| p.map_or(0.0, |(s, a)| a.width() * a.height() * s * s);
+        while groups.iter().map(|g| pixels(&g.2)).sum::<f64>() > BUDGET_PX {
+            let Some(big) = groups.iter_mut().max_by(|a, b| pixels(&a.2).total_cmp(&pixels(&b.2))) else { break };
+            match &mut big.2 {
+                Some((scale, _)) if *scale > 1e-3 => *scale /= 2.0,
+                _ => break,
+            }
+        }
+        let mut out = Vec::with_capacity(ops.len());
+        let mut next = groups.into_iter().peekable();
+        let mut i = 0;
+        while i < ops.len() {
+            let Some(&(start, end, plan)) = next.peek().filter(|g| g.0 == i) else {
                 out.push(ops[i].clone());
                 i += 1;
                 continue;
             };
-            if effects.is_empty() {
-                out.push(ops[i].clone());
-                i += 1;
-                continue;
-            }
-            let end = matching_pop(ops, i);
-            let baked = self.baked(&ops[i..=end.min(ops.len() - 1)], transform, size);
+            next.next();
+            let DrawOp::PushLayer { blend, opacity, .. } = &ops[start] else {
+                unreachable!("group starts with PushLayer")
+            };
+            let baked = plan.and_then(|(scale, area)| self.baked(&ops[start..=end.min(ops.len() - 1)], scale, area));
             if let Some(baked) = baked {
                 let isolated = *blend != BlendMode::Normal || *opacity < 1.0;
                 if isolated {
@@ -84,8 +107,7 @@ impl EffectBaker {
         out
     }
 
-    fn baked(&mut self, group: &[DrawOp], transform: Affine, size: [u32; 2]) -> Option<Baked> {
-        let (scale, area) = plan(group, transform, size)?;
+    fn baked(&mut self, group: &[DrawOp], scale: f64, area: Rect) -> Option<Baked> {
         if let Some(entry) =
             self.cache.iter_mut().find(|e| !e.used && e.scale == scale && e.area == area && e.group == group)
         {
@@ -98,37 +120,22 @@ impl EffectBaker {
     }
 }
 
-/// Масштаб запекания (степень двойки не меньше масштаба вида) и область документа: габариты
-/// слоя с вылетом эффектов, обрезанные плитками, что покрывают видимую часть с запасом.
-fn plan(group: &[DrawOp], transform: Affine, size: [u32; 2]) -> Option<(f64, Rect)> {
+/// Масштаб запекания и область документа: эффекты считаются один раз в родном размере
+/// документа (1 пиксель картинки = 1 px), по всем габаритам слоя с вылетом эффектов. При
+/// зуме картинка увеличивается пикселями — зум и сдвиг холста её не пересчитывают.
+/// Огромный слой — меньше, чтобы сторона не выходила за `MAX_SIDE`.
+fn plan(group: &[DrawOp], _transform: Affine, _size: [u32; 2]) -> Option<Plan> {
     let DrawOp::PushLayer { effects, .. } = group.first()? else { return None };
-    let inner = inner_ops(group);
     let margin = ud_model::effects_margin(effects);
-    let content = bounds(inner)?.inflate(margin, margin);
-    let view_scale = transform.determinant().abs().sqrt().max(1e-6);
-    let mut scale = 2f64.powi(view_scale.log2().ceil().clamp(-12.0, 6.0) as i32);
-    let screen = Rect::new(0.0, 0.0, f64::from(size[0]), f64::from(size[1]));
-    let visible = transform.inverse().transform_rect_bbox(screen);
-    loop {
-        // плитки в документе: сдвиг внутри плитки область не меняет
-        let tile = TILE_PX / scale;
-        let pad = visible.width().max(visible.height()) * 0.25;
-        let want = visible.inflate(pad, pad);
-        let snapped = Rect::new(
-            (want.x0 / tile).floor() * tile,
-            (want.y0 / tile).floor() * tile,
-            (want.x1 / tile).ceil() * tile,
-            (want.y1 / tile).ceil() * tile,
-        );
-        let area = content.intersect(snapped);
-        if area.width() <= 0.0 || area.height() <= 0.0 {
-            return None;
-        }
-        if area.width().max(area.height()) * scale <= MAX_SIDE || scale <= 1e-3 {
-            return Some((scale, area));
-        }
+    let area = bounds(inner_ops(group))?.inflate(margin, margin);
+    if area.width() <= 0.0 || area.height() <= 0.0 {
+        return None;
+    }
+    let mut scale = 1.0;
+    while area.width().max(area.height()) * scale > MAX_SIDE && scale > 1e-3 {
         scale /= 2.0;
     }
+    Some((scale, area))
 }
 
 fn inner_ops(group: &[DrawOp]) -> &[DrawOp] {
@@ -187,7 +194,7 @@ fn image_fill(baked: Baked) -> DrawOp {
     DrawOp::Fill {
         path: to_doc * rect.to_path(0.1),
         rule: FillRule::NonZero,
-        paint: OpPaint::Image { pixels: baked.pixels, transform: to_doc, opacity: 1.0, repeat: false },
+        paint: OpPaint::Image { pixels: baked.pixels, transform: to_doc, opacity: 1.0, repeat: false, smooth: false },
     }
 }
 
@@ -245,11 +252,33 @@ mod tests {
         };
         let first = key(&baker.bake(&ops, Affine::IDENTITY, [40, 40]));
         assert_eq!(first, key(&baker.bake(&ops, Affine::IDENTITY, [40, 40])));
-        assert_ne!(first, key(&baker.bake(&ops, Affine::scale(0.5), [40, 40])));
+        // native size: zoom and pan reuse the image
+        assert_eq!(first, key(&baker.bake(&ops, Affine::scale(0.5), [40, 40])));
+        assert_eq!(first, key(&baker.bake(&ops, Affine::translate((7.0, -3.0)) * Affine::scale(4.0), [40, 40])));
         assert_eq!(baker.cache.len(), 1, "old images are evicted");
-        // pan and zoom within one power-of-two step reuse the image
-        let half = key(&baker.bake(&ops, Affine::scale(0.5), [40, 40]));
-        assert_eq!(half, key(&baker.bake(&ops, Affine::translate((7.0, -3.0)) * Affine::scale(0.5), [40, 40])));
-        assert_eq!(half, key(&baker.bake(&ops, Affine::scale(0.4), [40, 40])));
+    }
+
+    #[test]
+    fn deep_zoom_keeps_every_layer_within_budget() {
+        let blur = vec![Effect::new(EffectKind::Blur { radius: 4.0 })];
+        let mut ops = Vec::new();
+        for _ in 0..20 {
+            ops.push(DrawOp::PushLayer { blend: BlendMode::Normal, opacity: 1.0, effects: blur.clone() });
+            ops.push(DrawOp::solid(Rect::new(0.0, 0.0, 500.0, 500.0).to_path(0.1), FillRule::NonZero, Rgba::WHITE));
+            ops.push(DrawOp::PopLayer);
+        }
+        let mut baker = EffectBaker::default();
+        let baked = baker.bake(&ops, Affine::scale(8.0), [1400, 800]);
+        let images: Vec<f64> = baked
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Fill { paint: OpPaint::Image { pixels, .. }, .. } => {
+                    Some(f64::from(pixels.width()) * f64::from(pixels.height()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(images.len(), 20, "every layer is drawn");
+        assert!(images.iter().sum::<f64>() <= BUDGET_PX * 1.05, "images fit the atlas budget");
     }
 }

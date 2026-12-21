@@ -113,14 +113,20 @@ fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) ->
             DrawOp::Fill { path, rule, paint: OpPaint::Solid(color) } => {
                 scene.fill(map_rule(*rule), transform, to_color(*color), None, path);
             }
-            DrawOp::Fill { path, rule, paint: OpPaint::Image { pixels, transform: image_xf, opacity, repeat } } => {
+            DrawOp::Fill {
+                path,
+                rule,
+                paint: OpPaint::Image { pixels, transform: image_xf, opacity, repeat, smooth },
+            } => {
                 let extend = if *repeat { Extend::Repeat } else { Extend::Pad };
                 let data = image_data(pixels);
                 if !images.iter().any(|i| i.data.id() == data.data.id()) {
                     images.push(data.clone());
                 }
-                let brush =
-                    ImageBrush::new(data).with_extend(extend).with_quality(ImageQuality::Medium).with_alpha(*opacity);
+                let brush = ImageBrush::new(data)
+                    .with_extend(extend)
+                    .with_quality(if *smooth { ImageQuality::Medium } else { ImageQuality::Low })
+                    .with_alpha(*opacity);
                 scene.fill(map_rule(*rule), transform, &brush, Some(*image_xf), path);
             }
             DrawOp::Fill { path, rule, paint: OpPaint::Gradient { radial, start, end, stops } } => {

@@ -83,11 +83,17 @@ pub fn render_to_pixmap(ops: &[DrawOp], width: u32, height: u32, transform: Affi
 fn to_shader(paint: &OpPaint) -> Option<Shader<'_>> {
     match paint {
         OpPaint::Solid(color) => Some(Shader::SolidColor(to_sk_color(*color))),
-        OpPaint::Image { pixels, transform, opacity, repeat } => {
+        OpPaint::Image { pixels, transform, opacity, repeat, smooth } => {
             let pixmap = PixmapRef::from_bytes(pixels.data(), pixels.width(), pixels.height())?;
             let spread = if *repeat { SpreadMode::Repeat } else { SpreadMode::Pad };
             // Матрица шейдера задаётся в координатах документа; fill_path добавит вид сам.
-            Some(Pattern::new(pixmap, spread, FilterQuality::Bilinear, *opacity, to_sk_transform(*transform)))
+            Some(Pattern::new(
+                pixmap,
+                spread,
+                if *smooth { FilterQuality::Bilinear } else { FilterQuality::Nearest },
+                *opacity,
+                to_sk_transform(*transform),
+            ))
         }
         OpPaint::Gradient { radial, start, end, stops } => {
             let sk_stops: Vec<SkStop> = stops.iter().map(|s| SkStop::new(s.offset, to_sk_color(s.color))).collect();
@@ -191,7 +197,8 @@ mod tests {
     fn image_paint_repeats_texture() {
         // Картинка 2×1: красный и синий пиксель, масштаб 5 и повтор.
         let px = ud_model::Pixels::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
-        let paint = OpPaint::Image { pixels: px, transform: Affine::scale(5.0), opacity: 1.0, repeat: true };
+        let paint =
+            OpPaint::Image { pixels: px, transform: Affine::scale(5.0), opacity: 1.0, repeat: true, smooth: true };
         let ops = [DrawOp::Fill { path: Rect::new(0.0, 0.0, 40.0, 10.0).to_path(0.1), rule: FillRule::NonZero, paint }];
         let out = render_to_pixmap(&ops, 40, 10, Affine::IDENTITY).unwrap();
         assert_eq!(out.pixel(2, 5).unwrap().red(), 255);
