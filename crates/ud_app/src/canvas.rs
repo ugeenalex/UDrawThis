@@ -188,8 +188,7 @@ impl CanvasView {
         // Колесо — масштаб вокруг курсора, Shift+колесо — сдвиг (общее с UKeyAnimate, `uare-ui`).
         let (zoom_delta, scroll) = (uare_ui::camera::wheel_zoom(ui.ctx()), uare_ui::camera::wheel_pan(ui.ctx()));
         let pan_mode = pan_only || space_down;
-        let over_button =
-            ui.ctx().pointer_hover_pos().is_some_and(|p| self.buttons.iter().any(|b| b.contains(p)));
+        let over_button = ui.ctx().pointer_hover_pos().is_some_and(|p| self.buttons.iter().any(|b| b.contains(p)));
         let hovered = response.contains_pointer() && !over_button;
 
         let mut out = Vec::new();

@@ -318,7 +318,9 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
 /// Колонка настроек вкладки: подсказка, масштаб, поля и флажки, что будет записано.
 fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, files: Option<usize>) {
     // что делает вкладка — в «?», не строкой
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // строка фиксированной высоты: `with_layout` в окне занимал бы всю высоту экрана
+    let row = egui::vec2(ui.available_width(), 22.0);
+    ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
         uare_ui::controls::help(ui, tr(dialog.kind.hint()));
     });
     if dialog.kind != ExportKind::Ukey {
