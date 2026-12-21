@@ -6,10 +6,12 @@ pub mod image;
 mod png_layers;
 mod raster;
 mod slug;
+mod svg;
 pub mod ukey;
 
 pub use image::{
-    ImageOptions, ImageTarget, Plan, PlannedImage, RasterImage, export_images, plan, render_artboard, render_nodes,
+    FileFormat, ImageOptions, ImageTarget, Plan, PlannedImage, RasterImage, export_images, plan, render_artboard,
+    render_nodes,
 };
 pub use png_layers::PngLayersExporter;
 pub use raster::{CroppedSprite, LayerRaster, rasterize_layer};

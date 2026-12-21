@@ -381,15 +381,38 @@ const fn map_join(join: LineJoin) -> kurbo::Join {
     }
 }
 
-/// Габариты непустых заливок сцены.
+/// Габариты непустых заливок сцены. Слой с размытием или тенью расширяет габариты
+/// своего содержимого на их вылет.
 #[must_use]
 pub fn bounds(ops: &[DrawOp]) -> Option<Rect> {
-    ops.iter()
-        .filter_map(|op| match op {
-            DrawOp::Fill { path, .. } if !path.is_empty() => Some(path.bounding_box()),
-            _ => None,
-        })
-        .reduce(|a, b| a.union(b))
+    // на каждом уровне вложенности — габариты содержимого и вылет эффектов слоя
+    let mut stack: Vec<(Option<Rect>, f64)> = vec![(None, 0.0)];
+    let union = |a: Option<Rect>, b: Option<Rect>| match (a, b) {
+        (Some(a), Some(b)) => Some(a.union(b)),
+        (a, b) => a.or(b),
+    };
+    for op in ops {
+        match op {
+            DrawOp::Fill { path, .. } if !path.is_empty() => {
+                let top = stack.last_mut().expect("root level");
+                top.0 = union(top.0, Some(path.bounding_box()));
+            }
+            DrawOp::Fill { .. } => {}
+            DrawOp::PushLayer { effects, .. } => stack.push((None, ud_model::effects_margin(effects))),
+            DrawOp::PopLayer if stack.len() > 1 => {
+                let (inner, margin) = stack.pop().expect("checked");
+                let top = stack.last_mut().expect("root level");
+                top.0 = union(top.0, inner.map(|r| r.inflate(margin, margin)));
+            }
+            DrawOp::PopLayer => {}
+        }
+    }
+    while stack.len() > 1 {
+        let (inner, margin) = stack.pop().expect("checked");
+        let top = stack.last_mut().expect("root level");
+        top.0 = union(top.0, inner.map(|r| r.inflate(margin, margin)));
+    }
+    stack.pop().and_then(|(r, _)| r)
 }
 
 #[cfg(test)]

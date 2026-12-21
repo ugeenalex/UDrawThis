@@ -2,6 +2,7 @@
 //! что лежит внутри. Хранятся в узле, применяются при рендере и запекаются
 //! в PNG при экспорте.
 
+use crate::Rgba;
 use serde::{Deserialize, Serialize};
 
 /// Эффект слоя или папки. Порядок в списке — порядок применения.
@@ -47,6 +48,11 @@ pub enum EffectKind {
     /// Шум 0…100 %: цветной или монохромный. Зерно привязано к пикселям документа,
     /// `seed` различает несколько шумов на одном слое.
     Noise { amount: f32, distribution: NoiseDistribution, monochromatic: bool, seed: u32 },
+    /// Размытие по Гауссу: радиус 0…250 px документа (σ = радиус / 2).
+    Blur { radius: f32 },
+    /// Тень от содержимого слоя под ним: цвет, непрозрачность 0…100 %, направление
+    /// в градусах (0 — вправо, 90 — вниз), сдвиг и размытие в px документа.
+    Shadow { color: Rgba, opacity: f32, angle: f32, distance: f32, blur: f32 },
 }
 
 /// Тип эффекта без параметров: пункты меню и подписи.
@@ -55,10 +61,12 @@ pub enum EffectType {
     HueSaturation,
     BrightnessContrast,
     Noise,
+    Blur,
+    Shadow,
 }
 
 impl EffectType {
-    pub const ALL: [Self; 3] = [Self::HueSaturation, Self::BrightnessContrast, Self::Noise];
+    pub const ALL: [Self; 5] = [Self::HueSaturation, Self::BrightnessContrast, Self::Noise, Self::Blur, Self::Shadow];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -66,6 +74,8 @@ impl EffectType {
             Self::HueSaturation => "Цветовой тон / Насыщенность",
             Self::BrightnessContrast => "Яркость / Контраст",
             Self::Noise => "Шум",
+            Self::Blur => "Размытие",
+            Self::Shadow => "Тень",
         }
     }
 
@@ -78,6 +88,10 @@ impl EffectType {
             Self::Noise => {
                 EffectKind::Noise { amount: 10.0, distribution: NoiseDistribution::Uniform, monochromatic: false, seed }
             }
+            Self::Blur => EffectKind::Blur { radius: 4.0 },
+            Self::Shadow => {
+                EffectKind::Shadow { color: Rgba::BLACK, opacity: 50.0, angle: 90.0, distance: 6.0, blur: 6.0 }
+            }
         }
     }
 }
@@ -89,6 +103,8 @@ impl EffectKind {
             Self::HueSaturation { .. } => EffectType::HueSaturation,
             Self::BrightnessContrast { .. } => EffectType::BrightnessContrast,
             Self::Noise { .. } => EffectType::Noise,
+            Self::Blur { .. } => EffectType::Blur,
+            Self::Shadow { .. } => EffectType::Shadow,
         }
     }
 
@@ -99,6 +115,8 @@ impl EffectKind {
             Self::HueSaturation { hue, saturation, lightness } => hue == 0.0 && saturation == 0.0 && lightness == 0.0,
             Self::BrightnessContrast { brightness, contrast } => brightness == 0.0 && contrast == 0.0,
             Self::Noise { amount, .. } => amount <= 0.0,
+            Self::Blur { radius } => radius <= 0.0,
+            Self::Shadow { opacity, .. } => opacity <= 0.0,
         }
     }
 
@@ -118,6 +136,25 @@ impl EffectKind {
             Self::Noise { amount, distribution, monochromatic, seed } => {
                 Self::Noise { amount: amount.clamp(0.0, 100.0), distribution, monochromatic, seed }
             }
+            Self::Blur { radius } => Self::Blur { radius: radius.clamp(0.0, 250.0) },
+            Self::Shadow { color, opacity, angle, distance, blur } => Self::Shadow {
+                color,
+                opacity: opacity.clamp(0.0, 100.0),
+                angle,
+                distance: distance.clamp(0.0, 1000.0),
+                blur: blur.clamp(0.0, 250.0),
+            },
+        }
+    }
+
+    /// Насколько эффект выходит за рисунок, px документа: размытие и тень рисуют и за
+    /// краем фигур — на столько расширяются границы экспорта и запекания.
+    #[must_use]
+    pub fn margin(&self) -> f64 {
+        match self.clamped() {
+            Self::Blur { radius } => f64::from(radius) * 1.5 + 1.0,
+            Self::Shadow { distance, blur, .. } => f64::from(distance) + f64::from(blur) * 1.5 + 1.0,
+            _ => 0.0,
         }
     }
 }
@@ -135,6 +172,12 @@ impl Effect {
     }
 }
 
+/// Сколько выходят за рисунок все активные эффекты вместе, px документа.
+#[must_use]
+pub fn effects_margin(effects: &[Effect]) -> f64 {
+    effects.iter().filter(|e| e.is_active()).map(|e| e.kind.margin()).sum()
+}
+
 /// Только включённые эффекты с ненулевыми параметрами.
 #[must_use]
 pub fn active_effects(effects: &[Effect]) -> Vec<Effect> {
@@ -146,11 +189,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_identity_except_noise() {
+    fn defaults_are_identity_except_visible_ones() {
+        // шум, размытие и тень по умолчанию заметны, иначе после добавления ничего не видно
         for t in EffectType::ALL {
             let kind = t.default_kind(1);
             assert_eq!(kind.effect_type(), t);
-            assert_eq!(kind.is_identity(), t != EffectType::Noise);
+            let visible = matches!(t, EffectType::Noise | EffectType::Blur | EffectType::Shadow);
+            assert_eq!(kind.is_identity(), !visible);
         }
     }
 

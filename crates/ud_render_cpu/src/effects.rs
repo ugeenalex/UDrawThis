@@ -16,21 +16,37 @@ const LUT_SIZE: usize = 1024;
 /// Применяет `effects` по порядку к буферу `width × (data.len() / 4 / width)`.
 /// `to_doc` переводит координаты пикселя буфера в координаты документа.
 pub fn apply_effects(effects: &[Effect], data: &mut [u8], width: u32, to_doc: Affine) {
-    let stages: Vec<Stage> = effects.iter().filter(|e| e.is_active()).map(|e| Stage::new(e.kind)).collect();
-    if stages.is_empty() || width == 0 {
+    if width == 0 {
+        return;
+    }
+    // попиксельные эффекты идут пачками, размытие и тень — между ними, по порядку списка
+    let mut run: Vec<Stage> = Vec::new();
+    for effect in effects.iter().filter(|e| e.is_active()) {
+        match Stage::new(effect.kind) {
+            Some(stage) => run.push(stage),
+            None => {
+                apply_stages(&std::mem::take(&mut run), data, width, to_doc);
+                crate::spatial::apply(effect.kind.clamped(), data, width, to_doc);
+            }
+        }
+    }
+    apply_stages(&run, data, width, to_doc);
+}
+
+fn apply_stages(stages: &[Stage], data: &mut [u8], width: u32, to_doc: Affine) {
+    if stages.is_empty() {
         return;
     }
     let row_bytes = width as usize * 4;
     let rows = data.len() / row_bytes;
     let threads = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
     if threads == 1 || rows < 2 || data.len() / 4 < PARALLEL_MIN_PIXELS {
-        process_rows(&stages, data, width, 0, to_doc);
+        process_rows(stages, data, width, 0, to_doc);
         return;
     }
     let rows_per_chunk = rows.div_ceil(threads);
     std::thread::scope(|scope| {
         for (i, chunk) in data.chunks_mut(rows_per_chunk * row_bytes).enumerate() {
-            let stages = &stages;
             scope.spawn(move || process_rows(stages, chunk, width, i * rows_per_chunk, to_doc));
         }
     });
@@ -94,8 +110,9 @@ enum Stage {
 }
 
 impl Stage {
-    fn new(kind: EffectKind) -> Self {
-        match kind.clamped() {
+    /// `None` — эффект не попиксельный (размытие, тень): он считается в `spatial`.
+    fn new(kind: EffectKind) -> Option<Self> {
+        Some(match kind.clamped() {
             EffectKind::HueSaturation { hue, saturation, lightness } => Self::HueSaturation {
                 hue: hue / 60.0,
                 saturation: 1.0 + saturation / 100.0,
@@ -110,7 +127,8 @@ impl Stage {
                 monochromatic,
                 seed,
             },
-        }
+            EffectKind::Blur { .. } | EffectKind::Shadow { .. } => return None,
+        })
     }
 
     fn apply(&self, rgb: &mut [f32; 3], cell: DocPixel) {
@@ -326,7 +344,7 @@ mod tests {
         let mut par = src.clone();
         apply_effects(&fx, &mut par, w, Affine::IDENTITY);
         let mut single = src;
-        let stages: Vec<Stage> = fx.iter().map(|e| Stage::new(e.kind)).collect();
+        let stages: Vec<Stage> = fx.iter().filter_map(|e| Stage::new(e.kind)).collect();
         process_rows(&stages, &mut single, w, 0, Affine::IDENTITY);
         assert_eq!(par, single);
     }

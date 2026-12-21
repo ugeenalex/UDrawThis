@@ -221,3 +221,26 @@ fn artboard_without_export_canvas_is_trimmed_over_background() {
     let p = image.pixmap.pixel(5, 5).unwrap();
     assert_eq!((p.red(), p.green(), p.blue(), p.alpha()), (255, 0, 0, 255));
 }
+
+#[test]
+fn formats_jpeg_webp_svg() {
+    let (doc, _, red, blue) = sample();
+    let dir = tempfile::tempdir().unwrap();
+    let target = ImageTarget::Nodes { ids: vec![red, blue], separate: false };
+    for (format, magic) in [
+        (ud_export::FileFormat::Jpeg, &b"\xFF\xD8\xFF"[..]),
+        (ud_export::FileFormat::Webp, &b"RIFF"[..]),
+        (ud_export::FileFormat::Svg, &b"<?xml"[..]),
+    ] {
+        let file = dir.path().join(format!("both.{}", format.ext()));
+        let opts = ImageOptions { format, ..ImageOptions::default() };
+        export_images(&doc, &target, &opts, &file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        assert!(bytes.starts_with(magic), "{format:?}");
+    }
+    // SVG: оба квадрата контурами, область — от красного до синего, в координатах документа
+    let svg = fs::read_to_string(dir.path().join("both.svg")).unwrap();
+    assert_eq!(svg.matches("<path").count(), 2, "{svg}");
+    assert!(svg.contains("fill=\"#ff0000\"") && svg.contains("fill=\"#0000ff\""), "{svg}");
+    assert!(svg.contains("width=\"140\" height=\"140\" viewBox=\"10 10 140 140\""), "{svg}");
+}

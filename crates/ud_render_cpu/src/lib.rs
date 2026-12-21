@@ -11,6 +11,7 @@ use ud_scene::{DrawOp, OpPaint, RenderBackend};
 
 mod bake;
 mod effects;
+mod spatial;
 
 pub use bake::EffectBaker;
 pub use effects::apply_effects;

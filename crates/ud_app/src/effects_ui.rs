@@ -264,6 +264,21 @@ fn params(ui: &mut egui::Ui, kind: &mut EffectKind) {
                 );
             });
         }
+        EffectKind::Blur { radius } => {
+            widgets::prop_row(ui, tr("Радиус"), |ui| ui.add(slider(radius, 0.0..=100.0, " px")));
+        }
+        EffectKind::Shadow { color, opacity, angle, distance, blur } => {
+            widgets::prop_row(ui, tr("Цвет"), |ui| {
+                let mut rgba = color.to_rgba8();
+                if uare_ui::controls::color_swatch(ui, &mut rgba, true).changed() {
+                    *color = ud_model::Rgba::from_rgba8(rgba);
+                }
+            });
+            widgets::prop_row(ui, tr("Непрозрачность"), |ui| ui.add(slider(opacity, 0.0..=100.0, " %")));
+            widgets::prop_row(ui, tr("Угол"), |ui| ui.add(slider(angle, -180.0..=180.0, " °")));
+            widgets::prop_row(ui, tr("Смещение"), |ui| ui.add(slider(distance, 0.0..=100.0, " px")));
+            widgets::prop_row(ui, tr("Размытие"), |ui| ui.add(slider(blur, 0.0..=100.0, " px")));
+        }
     }
 }
 

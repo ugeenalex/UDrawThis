@@ -12,8 +12,8 @@ use eframe::egui;
 use std::path::{Path, PathBuf};
 use uare_ui::export::{Action, Dest, Tab};
 use ud_export::image::{MAX_PADDING, SCALE_RANGE, nodes_bounds};
-use ud_export::{ImageOptions, ImageTarget, export_images};
-use ud_model::{Document, NodeId};
+use ud_export::{FileFormat, ImageOptions, ImageTarget, export_images};
+use ud_model::{Document, Node, NodeId};
 
 /// Вкладка окна.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +44,7 @@ impl ExportKind {
         match self {
             Self::Artboard => "Одна картинка размером с рабочую область",
             Self::Layers => {
-                "Каждый слой отдельным PNG в папку, с манифестом layers.json. «Обрезать по объектам» выкл. — каждый слой размером с рабочую область"
+                "Каждый слой отдельным файлом в папку, с манифестом layers.json. «Обрезать по объектам» выкл. — каждый слой размером с рабочую область"
             }
             Self::Selection => "По границам объектов, рабочая область не учитывается",
             Self::Ukey => {
@@ -121,9 +121,14 @@ impl ExportDialog {
     /// Настройки картинок вкладки: у UKeyAnimate свои, без масштаба и полей.
     fn image_options(&self) -> ImageOptions {
         match self.kind {
-            ExportKind::Ukey => {
-                ImageOptions { scale: 1.0, padding: 0, background: false, visible_only: false, crop: true }
-            }
+            ExportKind::Ukey => ImageOptions {
+                scale: 1.0,
+                padding: 0,
+                background: false,
+                visible_only: false,
+                crop: true,
+                format: FileFormat::Png,
+            },
             _ => self.options,
         }
     }
@@ -180,7 +185,7 @@ impl ExportDialog {
         // файл ещё не выбран — подписываем именем документа
         let single = Some(file_name(&self.dest[self.kind.index()]))
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| format!("{doc_name}.png"));
+            .unwrap_or_else(|| format!("{doc_name}.{}", self.options.format.ext()));
         let ukey = self.kind == ExportKind::Ukey;
         self.preview.request(key, || {
             let doc = doc.clone();
@@ -286,7 +291,7 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
         let path = PathBuf::from(slot.trim());
         *slot = match now {
             Dest::Folder => path.with_extension(""),
-            Dest::File => with_extension(path, "png"),
+            Dest::File => with_extension(path, dialog.options.format.ext()),
         }
         .display()
         .to_string();
@@ -324,6 +329,16 @@ fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, 
         uare_ui::controls::help(ui, tr(dialog.kind.hint()));
     });
     if dialog.kind != ExportKind::Ukey {
+        // формат — сегментами; расширение в «Куда» следует за ним
+        let before = dialog.options.format;
+        widgets::prop_row(ui, tr("Формат"), |ui| {
+            let opts = FileFormat::ALL.map(|f| (f, f.label()));
+            uare_ui::controls::segmented_grid(ui, &mut dialog.options.format, &opts);
+        });
+        if dialog.options.format != before && dialog.dest_kind() == Dest::File {
+            let slot = &mut dialog.dest[dialog.kind.index()];
+            *slot = with_extension(PathBuf::from(slot.trim()), dialog.options.format.ext()).display().to_string();
+        }
         let mut percent = dialog.options.scale * 100.0;
         let range = SCALE_RANGE.start() * 100.0..=SCALE_RANGE.end() * 100.0;
         widgets::prop_row(ui, tr("Масштаб"), |ui| {
@@ -363,9 +378,9 @@ fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, 
     ui.add_space(4.0);
     let Some(n) = files else { return };
     let text = match dialog.kind {
-        ExportKind::Layers => tf("Будет записано: {} PNG + layers.json", &[&n]),
+        ExportKind::Layers => tf("Будет записано: {} {} + layers.json", &[&n, &dialog.options.format.label()]),
         ExportKind::Ukey => tf("Будет записано: .ukey + {} PNG частей", &[&n]),
-        _ => tf("Будет записано: {} PNG", &[&n]),
+        _ => tf("Будет записано: {} {}", &[&n, &dialog.options.format.label()]),
     };
     widgets::hint(ui, &text);
 }
@@ -378,8 +393,19 @@ impl UDrawApp {
         let d = &mut self.export_dialog;
         let kind = kind.unwrap_or(d.kind);
         d.kind = if kind == ExportKind::Selection && nodes.is_empty() { ExportKind::Artboard } else { kind };
+        // несколько слоёв (выбранных в «Слоях») — по файлу на слой с именем слоя: слои
+        // обычно лежат друг на друге, одной картинкой виден был бы только верхний
+        let doc = &self.doc.doc;
+        let several_layers = nodes.len() > 1 && nodes.iter().all(|&id| doc.node(id).is_some_and(Node::is_layer));
+        if several_layers {
+            d.separate = true;
+        }
         d.nodes = nodes;
         d.dest = defaults;
+        if d.separate && d.nodes.len() > 1 {
+            let slot = &mut d.dest[ExportKind::Selection.index()];
+            *slot = PathBuf::from(slot.trim()).with_extension("").display().to_string();
+        }
         d.bounds_cache = None;
         d.preview = uare_ui::export::Preview::default();
         d.open = true;
@@ -418,15 +444,20 @@ impl UDrawApp {
         let d = &mut self.export_dialog;
         (d.kind, d.options, d.separate) = (run.kind, run.options, run.separate);
         let target = d.target();
-        let out = if target.writes_folder() { run.path.clone() } else { with_extension(run.path.clone(), "png") };
+        let label = run.options.format.label();
+        let out = if target.writes_folder() {
+            run.path.clone()
+        } else {
+            with_extension(run.path.clone(), run.options.format.ext())
+        };
         match export_images(&self.doc.doc, &target, &run.options, &out) {
             Ok(report) => {
                 self.remember_export_dir(&target, &out);
-                self.info(format!("PNG в {}: {}", out.display(), report.summary()));
+                self.info(format!("{label} в {}: {}", out.display(), report.summary()));
                 true
             }
             Err(err) => {
-                self.error(format!("Экспорт PNG не удался: {err}"));
+                self.error(format!("Экспорт {label} не удался: {err}"));
                 false
             }
         }
@@ -446,8 +477,11 @@ impl UDrawApp {
         let picked = if folder {
             picker.pick_folder()
         } else {
-            let (label, ext) =
-                if d.kind == ExportKind::Ukey { (tr("Проект UKeyAnimate"), "ukey") } else { ("PNG", "png") };
+            let (label, ext) = if d.kind == ExportKind::Ukey {
+                (tr("Проект UKeyAnimate"), "ukey")
+            } else {
+                (d.options.format.label(), d.options.format.ext())
+            };
             let name = current.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             picker.add_filter(label, &[ext]).set_file_name(name).save_file().map(|p| with_extension(p, ext))
         };
@@ -467,15 +501,26 @@ impl UDrawApp {
                 links.image_dir.clone().or_else(|| doc_dir.clone()).map(|d| d.join(format!("{name}_layers")))
             }),
             ExportKind::Artboard | ExportKind::Selection => {
+                let doc = &self.doc.doc;
+                // один объект — его имя; несколько из одного слоя — имя слоя
+                let common_layer = || {
+                    let mut layers = nodes
+                        .iter()
+                        .map(|&id| if doc.node(id).is_some_and(Node::is_layer) { Some(id) } else { doc.layer_of(id) });
+                    let first = layers.next().flatten()?;
+                    layers.all(|l| l == Some(first)).then_some(first)
+                };
                 let file = match nodes {
-                    [one] if kind == ExportKind::Selection => {
-                        self.doc.doc.node(*one).map(|n| n.name.clone()).filter(|n| !n.trim().is_empty())
-                    }
+                    [one] if kind == ExportKind::Selection => Some(*one),
+                    [_, _, ..] if kind == ExportKind::Selection => common_layer(),
                     _ => None,
                 }
+                .and_then(|id| doc.node(id))
+                .map(|n| n.name.clone())
+                .filter(|n| !n.trim().is_empty())
                 .unwrap_or_else(|| name.clone());
                 let dir = links.image_dir.clone().or_else(|| links.png_dir.clone()).or(doc_dir);
-                dir.map(|d| d.join(format!("{file}.png")))
+                dir.map(|d| d.join(format!("{file}.{}", self.export_dialog.options.format.ext())))
             }
         };
         path.map(|p| p.display().to_string()).unwrap_or_default()

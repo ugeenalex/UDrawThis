@@ -118,7 +118,10 @@ fn render_group(group: &[DrawOp], transform: Affine, size: [u32; 2]) -> Option<B
         _ => &group[1..],
     };
     let screen = Rect::new(0.0, 0.0, f64::from(size[0]), f64::from(size[1]));
-    let area = transform.transform_rect_bbox(bounds(inner)?).inflate(MARGIN_PX, MARGIN_PX).intersect(screen);
+    // размытие и тень рисуют за краем содержимого — область шире на их вылет
+    let margin = ud_model::effects_margin(effects);
+    let content = bounds(inner)?.inflate(margin, margin);
+    let area = transform.transform_rect_bbox(content).inflate(MARGIN_PX, MARGIN_PX).intersect(screen);
     let area = Rect::new(area.x0.floor(), area.y0.floor(), area.x1.ceil(), area.y1.ceil());
     if area.width() < 1.0 || area.height() < 1.0 {
         return None;

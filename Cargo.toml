@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.15.2"
+version = "0.16.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -31,7 +31,7 @@ tiny-skia = "0.12"
 # Булевы операции над многоугольниками (контуры сплющиваются, результат подгоняется кривыми).
 i_overlay = "9.2"
 # Картинки для текстур и референсов: только PNG и JPEG.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wgpu", "wayland", "x11"] }
 vello = "0.12"

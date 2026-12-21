@@ -481,7 +481,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             response.context_menu(|ui| {
                 effects_ui::layer_menu(ui, doc, id, &mut effect_actions);
                 ui.separator();
-                if ui.button(tr("Экспортировать в PNG…")).clicked() {
+                if ui.button(tr("Экспортировать…")).clicked() {
                     // Правая кнопка уже выбрала слой, если он не был среди выделенных.
                     let chosen = if panel.selected.contains(&id) { panel.selected.clone() } else { vec![id] };
                     export = Some(outermost(doc, &order, &chosen));

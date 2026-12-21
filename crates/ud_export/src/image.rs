@@ -48,6 +48,43 @@ impl ImageTarget {
 }
 
 /// Настройки экспорта картинок.
+/// Формат файлов экспорта картинок.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FileFormat {
+    #[default]
+    Png,
+    /// Без прозрачности: прозрачное заливается белым.
+    Jpeg,
+    /// Без потерь, с прозрачностью.
+    Webp,
+    /// Векторы: контуры, градиенты, встроенные картинки.
+    Svg,
+}
+
+impl FileFormat {
+    pub const ALL: [Self; 4] = [Self::Png, Self::Jpeg, Self::Webp, Self::Svg];
+
+    #[must_use]
+    pub const fn ext(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Webp => "webp",
+            Self::Svg => "svg",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::Webp => "WebP",
+            Self::Svg => "SVG",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageOptions {
     /// Масштаб, см. [`SCALE_RANGE`].
@@ -60,11 +97,12 @@ pub struct ImageOptions {
     pub visible_only: bool,
     /// Слои: обрезать по рисунку; иначе каждый размером с рабочую область.
     pub crop: bool,
+    pub format: FileFormat,
 }
 
 impl Default for ImageOptions {
     fn default() -> Self {
-        Self { scale: 1.0, padding: 0, background: true, visible_only: true, crop: true }
+        Self { scale: 1.0, padding: 0, background: true, visible_only: true, crop: true, format: FileFormat::Png }
     }
 }
 
@@ -75,6 +113,8 @@ pub struct RasterImage {
     /// Левый верхний угол картинки относительно начала рабочей области,
     /// в пикселях экспорта; у вылезших за холст объектов бывает отрицательным.
     pub offset: [i64; 2],
+    /// Сцена, из которой нарисована картинка (для SVG).
+    pub scene: Vec<DrawOp>,
 }
 
 impl RasterImage {
@@ -83,8 +123,46 @@ impl RasterImage {
         [self.pixmap.width(), self.pixmap.height()]
     }
 
-    fn encode(&self, name: &str) -> Result<Vec<u8>, ExportError> {
-        self.pixmap.encode_png().map_err(|_| ExportError::Png(name.to_owned()))
+    fn encode(&self, name: &str, format: FileFormat, scale: f64) -> Result<(Vec<u8>, bool), ExportError> {
+        let fail = || ExportError::Png(name.to_owned());
+        let rgba = || {
+            let mut img = ::image::RgbaImage::new(self.pixmap.width(), self.pixmap.height());
+            for (dst, src) in img.pixels_mut().zip(self.pixmap.pixels()) {
+                let c = src.demultiply();
+                *dst = ::image::Rgba([c.red(), c.green(), c.blue(), c.alpha()]);
+            }
+            img
+        };
+        let mut out = std::io::Cursor::new(Vec::new());
+        match format {
+            FileFormat::Png => return Ok((self.pixmap.encode_png().map_err(|_| fail())?, false)),
+            FileFormat::Webp => {
+                rgba().write_to(&mut out, ::image::ImageFormat::WebP).map_err(|_| fail())?;
+            }
+            FileFormat::Jpeg => {
+                // прозрачное — на белом: в JPEG альфы нет
+                let img = rgba();
+                let flat = ::image::RgbImage::from_fn(img.width(), img.height(), |x, y| {
+                    let p = img.get_pixel(x, y).0;
+                    let a = u16::from(p[3]);
+                    let mix = |c: u8| ((u16::from(c) * a + 255 * (255 - a)) / 255) as u8;
+                    ::image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])])
+                });
+                ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92)
+                    .encode_image(&flat)
+                    .map_err(|_| fail())?;
+            }
+            FileFormat::Svg => {
+                #[allow(clippy::cast_precision_loss)]
+                let view = kurbo::Rect::from_origin_size(
+                    (self.offset[0] as f64 / scale, self.offset[1] as f64 / scale),
+                    (f64::from(self.pixmap.width()) / scale, f64::from(self.pixmap.height()) / scale),
+                );
+                let (svg, effects) = crate::svg::document(&self.scene, view, self.size());
+                return Ok((svg.into_bytes(), effects));
+            }
+        }
+        Ok((out.into_inner(), false))
     }
 }
 
@@ -120,7 +198,7 @@ fn artboard(doc: &Document, background: bool, px: Px) -> Result<RasterImage, Exp
         SceneOptions { background, hidden_layers: false, layer_effects: true, focus: None, references: false },
     );
     let pixmap = render_to_pixmap(&ops, w, h, Affine::scale(px.scale)).ok_or(ExportError::TooLarge(w, h))?;
-    Ok(RasterImage { pixmap, offset: [0, 0] })
+    Ok(RasterImage { pixmap, offset: [0, 0], scene: ops })
 }
 
 /// «Экспорт по холсту» выключен: рисунок всех видимых слоёв, обрезанный по его границам
@@ -139,6 +217,13 @@ fn artboard_trimmed(doc: &Document, background: bool, px: Px) -> Result<RasterIm
         out.fill(c);
         out.draw_pixmap(0, 0, image.pixmap.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         image.pixmap = out;
+        // в SVG фон — прямоугольником под рисунком на всю картинку
+        #[allow(clippy::cast_precision_loss)]
+        let view = kurbo::Rect::from_origin_size(
+            (image.offset[0] as f64 / px.scale, image.offset[1] as f64 / px.scale),
+            (f64::from(w) / px.scale, f64::from(h) / px.scale),
+        );
+        image.scene.insert(0, DrawOp::solid(kurbo::Shape::to_path(&view, 0.1), ud_model::FillRule::NonZero, bg));
     }
     Ok(image)
 }
@@ -196,7 +281,7 @@ pub fn plan(doc: &Document, target: &ImageTarget, opts: &ImageOptions, preview: 
             let image = artboard(doc, opts.background, px)?;
             plan.images.push(PlannedImage {
                 name: "artboard".to_owned(),
-                file: "artboard.png".to_owned(),
+                file: format!("artboard.{}", opts.format.ext()),
                 image,
                 layer: None,
             });
@@ -204,7 +289,12 @@ pub fn plan(doc: &Document, target: &ImageTarget, opts: &ImageOptions, preview: 
         ImageTarget::Nodes { ids, separate: false } => {
             let image = render_cropped(&nodes_scene(doc, ids), px)?.ok_or(ExportError::Empty)?;
             let name = node_name(doc, ids.first().copied());
-            plan.images.push(PlannedImage { file: format!("{}.png", slug(&name)), name, image, layer: None });
+            plan.images.push(PlannedImage {
+                file: format!("{}.{}", slug(&name), opts.format.ext()),
+                name,
+                image,
+                layer: None,
+            });
         }
         ImageTarget::Nodes { ids, separate: true } => {
             let mut names = UniqueNames::default();
@@ -212,7 +302,7 @@ pub fn plan(doc: &Document, target: &ImageTarget, opts: &ImageOptions, preview: 
                 let name = node_name(doc, Some(id));
                 match render_cropped(&nodes_scene(doc, &[id]), px)? {
                     Some(image) => {
-                        let file = format!("{}.png", names.next(&slug(&name)));
+                        let file = format!("{}.{}", names.next(&slug(&name)), opts.format.ext());
                         plan.images.push(PlannedImage { name, file, image, layer: None });
                     }
                     None => plan.warnings.push(format!("«{name}» пуст — пропущен")),
@@ -238,12 +328,12 @@ pub fn export_images(
     let mut report = ExportReport { warnings: plan.warnings.clone(), ..ExportReport::default() };
     if !target.writes_folder() {
         let first = plan.images.first().ok_or(ExportError::Empty)?;
-        write_png(out, &first.image, &first.name, &mut report)?;
+        write_image(out, &first.image, &first.name, opts.format, plan.scale, &mut report)?;
         return Ok(report);
     }
     fs::create_dir_all(out).map_err(ExportError::io(out))?;
     for planned in &plan.images {
-        write_png(&out.join(&planned.file), &planned.image, &planned.name, &mut report)?;
+        write_image(&out.join(&planned.file), &planned.image, &planned.name, opts.format, plan.scale, &mut report)?;
     }
     if matches!(target, ImageTarget::Layers) {
         write_manifest(&plan, out, &mut report)?;
@@ -296,11 +386,11 @@ fn plan_layers(doc: &Document, opts: &ImageOptions, px: Px, plan: &mut Plan) -> 
         } else {
             let (w, h) = plan.canvas;
             let pixmap = render_to_pixmap(&ops, w, h, Affine::scale(px.scale)).ok_or(ExportError::TooLarge(w, h))?;
-            RasterImage { pixmap, offset: [0, 0] }
+            RasterImage { pixmap, offset: [0, 0], scene: ops }
         };
         plan.images.push(PlannedImage {
             name: node.name.clone(),
-            file: format!("{z:02}_{}.png", slug(&node.name)),
+            file: format!("{z:02}_{}.{}", slug(&node.name), opts.format.ext()),
             image,
             layer: Some(LayerInfo { z, visible, blend: node.blend }),
         });
@@ -336,8 +426,19 @@ fn write_manifest(plan: &Plan, dir: &Path, report: &mut ExportReport) -> Result<
     Ok(())
 }
 
-fn write_png(path: &Path, image: &RasterImage, name: &str, report: &mut ExportReport) -> Result<(), ExportError> {
-    write_atomic(path, &image.encode(name)?)?;
+fn write_image(
+    path: &Path,
+    image: &RasterImage,
+    name: &str,
+    format: FileFormat,
+    scale: f64,
+    report: &mut ExportReport,
+) -> Result<(), ExportError> {
+    let (bytes, lost_effects) = image.encode(name, format, scale)?;
+    if lost_effects && !report.warnings.iter().any(|w| w.starts_with("цвет, яркость")) {
+        report.warnings.push("цвет, яркость и шум слоёв в SVG не переносятся".to_owned());
+    }
+    write_atomic(path, &bytes)?;
     report.files.push(path.to_owned());
     Ok(())
 }
@@ -422,7 +523,7 @@ fn render_cropped(ops: &[DrawOp], px: Px) -> Result<Option<RasterImage>, ExportE
     out.draw_pixmap(pad as i32, pad as i32, content.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     #[allow(clippy::cast_possible_truncation)]
     let offset = [x0 as i64 + i64::from(cx0) - i64::from(pad), y0 as i64 + i64::from(cy0) - i64::from(pad)];
-    Ok(Some(RasterImage { pixmap: out, offset }))
+    Ok(Some(RasterImage { pixmap: out, offset, scene: ops.to_vec() }))
 }
 
 fn clamp_scale(scale: f64) -> f64 {

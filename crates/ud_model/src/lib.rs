@@ -23,7 +23,7 @@ pub use brush::{BrushDef, BrushId, BrushKind};
 pub use color::Rgba;
 pub use command::{Command, CommandError};
 pub use document::{Canvas, Document, DocumentError, ExportLinks, Guides, NodeTree, RemovedSubtree};
-pub use effect::{Effect, EffectKind, EffectType, NoiseDistribution, active_effects};
+pub use effect::{Effect, EffectKind, EffectType, NoiseDistribution, active_effects, effects_margin};
 pub use geometry::{BSpline, BezierNode, BezierPath, Geometry, NodeType, StrokeSample};
 pub use history::{GroupKey, History};
 pub use ids::NodeId;
