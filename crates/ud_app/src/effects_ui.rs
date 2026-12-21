@@ -55,6 +55,26 @@ pub fn layer_menu(ui: &mut egui::Ui, doc: &Document, id: NodeId, actions: &mut V
     }
 }
 
+/// Цвет тени слоя для окна «Цвет»; `None` — у слоя нет тени.
+pub fn shadow_color(app: &UDrawApp, layer: NodeId) -> Option<[f32; 4]> {
+    app.doc.doc.node(layer)?.effects().iter().find_map(|e| match e.kind {
+        EffectKind::Shadow { color, .. } => Some([color.r, color.g, color.b, color.a]),
+        _ => None,
+    })
+}
+
+/// Новый цвет тени из окна «Цвет» — шаг истории на весь жест.
+pub fn set_shadow_color(app: &mut UDrawApp, layer: NodeId, [r, g, b, a]: [f32; 4]) {
+    let Some(mut effects) = app.doc.doc.node(layer).map(|n| n.effects().to_vec()) else { return };
+    let Some(EffectKind::Shadow { color, .. }) =
+        effects.iter_mut().map(|e| &mut e.kind).find(|k| matches!(k, EffectKind::Shadow { .. }))
+    else {
+        return;
+    };
+    *color = ud_model::Rgba::new(r, g, b, a);
+    app.execute_ui_edit(vec![Box::new(SetEffects::new("эффект", layer, effects))]);
+}
+
 /// Слой, чьи эффекты показываются в «Свойствах»: единственный выбранный в «Слоях».
 fn shown_layer(app: &UDrawApp) -> Option<NodeId> {
     match app.layers_panel.selected.as_slice() {
@@ -69,6 +89,7 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let Some(layer) = shown_layer(app) else { return };
     let Some(effects) = app.doc.doc.node(layer).map(|n| n.effects().to_vec()) else { return };
     let mut edited = effects.clone();
+    let mut pick_shadow = false;
     widgets::section(
         ui,
         "effects",
@@ -86,7 +107,7 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                     edited = switched(layer, &edited, kind, on);
                 }
                 if let Some(e) = edited.iter_mut().find(|e| e.kind.effect_type() == kind && e.enabled) {
-                    uare_ui::controls::sub_card(ui, |ui| params(ui, &mut e.kind));
+                    uare_ui::controls::sub_card(ui, |ui| params(ui, &mut e.kind, &mut pick_shadow));
                 }
             }
         },
@@ -97,6 +118,9 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     if edited != effects {
         app.execute_ui_edit(vec![Box::new(SetEffects::new("эффект", layer, edited))]);
     }
+    if pick_shadow {
+        crate::picker::open_shadow(app, layer);
+    }
 }
 
 fn slider<'a>(value: &'a mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> uare_ui::number::Slider<'a> {
@@ -104,7 +128,7 @@ fn slider<'a>(value: &'a mut f32, range: std::ops::RangeInclusive<f32>, suffix: 
 }
 
 /// Поля параметров эффекта.
-fn params(ui: &mut egui::Ui, kind: &mut EffectKind) {
+fn params(ui: &mut egui::Ui, kind: &mut EffectKind, pick_shadow: &mut bool) {
     match kind {
         EffectKind::HueSaturation { hue, saturation, lightness } => {
             widgets::prop_row(ui, tr("Тон"), |ui| ui.add(slider(hue, -180.0..=180.0, " °")));
@@ -133,14 +157,19 @@ fn params(ui: &mut egui::Ui, kind: &mut EffectKind) {
                 );
             });
         }
-        EffectKind::Blur { radius } => {
+        EffectKind::Blur { radius } | EffectKind::BackdropBlur { radius } => {
             widgets::prop_row(ui, tr("Радиус"), |ui| ui.add(slider(radius, 0.0..=100.0, " px")));
         }
         EffectKind::Shadow { color, opacity, angle, distance, blur } => {
+            // образец как у «Заливки»: щелчок открывает общее окно «Цвет»
             widgets::prop_row(ui, tr("Цвет"), |ui| {
-                let mut rgba = color.to_rgba8();
-                if uare_ui::controls::color_swatch(ui, &mut rgba, true).changed() {
-                    *color = ud_model::Rgba::from_rgba8(rgba);
+                let size = egui::vec2(uare_ui::widgets::field_box_w(ui), uare_ui::theme::FIELD_H);
+                let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                crate::color::paint_swatch(ui.painter(), rect, Some([color.r, color.g, color.b, color.a]), 4.0);
+                let p = uare_ui::theme::p();
+                ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, p.button_stroke), egui::StrokeKind::Outside);
+                if response.on_hover_text(tr("Выбрать цвет…")).clicked() {
+                    *pick_shadow = true;
                 }
             });
             widgets::prop_row(ui, tr("Сила"), |ui| ui.add(slider(opacity, 0.0..=100.0, " %")));

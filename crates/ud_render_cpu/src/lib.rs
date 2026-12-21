@@ -46,6 +46,12 @@ impl RenderBackend for CpuBackend {
                     let Some(mut frame) = stack.pop() else { continue };
                     apply_effects(&frame.effects, frame.pixmap.data_mut(), w, to_doc);
                     let dst = stack.last_mut().map_or(&mut *target, |f| &mut f.pixmap);
+                    // размытие фона — того, что уже нарисовано под слоем
+                    for e in frame.effects.iter().filter(|e| e.is_active()) {
+                        if let ud_model::EffectKind::BackdropBlur { radius } = e.kind.clamped() {
+                            crate::spatial::backdrop(dst.data_mut(), frame.pixmap.data(), w, radius, to_doc);
+                        }
+                    }
                     let paint = PixmapPaint {
                         opacity: frame.opacity.clamp(0.0, 1.0),
                         blend_mode: map_blend(frame.blend),

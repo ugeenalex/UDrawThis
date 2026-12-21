@@ -127,7 +127,7 @@ impl Stage {
                 monochromatic,
                 seed,
             },
-            EffectKind::Blur { .. } | EffectKind::Shadow { .. } => return None,
+            EffectKind::Blur { .. } | EffectKind::BackdropBlur { .. } | EffectKind::Shadow { .. } => return None,
         })
     }
 

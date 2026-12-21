@@ -50,6 +50,8 @@ pub enum EffectKind {
     Noise { amount: f32, distribution: NoiseDistribution, monochromatic: bool, seed: u32 },
     /// Размытие по Гауссу: радиус 0…250 px документа (σ = радиус / 2).
     Blur { radius: f32 },
+    /// Размытие того, что под слоем, в пределах силуэта слоя — как `backdrop-filter: blur()`.
+    BackdropBlur { radius: f32 },
     /// Тень от содержимого слоя под ним: цвет, непрозрачность 0…100 %, направление
     /// в градусах (0 — вправо, 90 — вниз), сдвиг и размытие в px документа.
     Shadow { color: Rgba, opacity: f32, angle: f32, distance: f32, blur: f32 },
@@ -62,11 +64,13 @@ pub enum EffectType {
     BrightnessContrast,
     Noise,
     Blur,
+    BackdropBlur,
     Shadow,
 }
 
 impl EffectType {
-    pub const ALL: [Self; 5] = [Self::HueSaturation, Self::BrightnessContrast, Self::Noise, Self::Blur, Self::Shadow];
+    pub const ALL: [Self; 6] =
+        [Self::HueSaturation, Self::BrightnessContrast, Self::Noise, Self::Blur, Self::BackdropBlur, Self::Shadow];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -75,6 +79,7 @@ impl EffectType {
             Self::BrightnessContrast => "Свет",
             Self::Noise => "Шум",
             Self::Blur => "Размытие",
+            Self::BackdropBlur => "Размытие фона",
             Self::Shadow => "Тень",
         }
     }
@@ -89,6 +94,7 @@ impl EffectType {
                 EffectKind::Noise { amount: 10.0, distribution: NoiseDistribution::Uniform, monochromatic: false, seed }
             }
             Self::Blur => EffectKind::Blur { radius: 4.0 },
+            Self::BackdropBlur => EffectKind::BackdropBlur { radius: 10.0 },
             Self::Shadow => {
                 EffectKind::Shadow { color: Rgba::BLACK, opacity: 50.0, angle: 90.0, distance: 6.0, blur: 6.0 }
             }
@@ -104,6 +110,7 @@ impl EffectKind {
             Self::BrightnessContrast { .. } => EffectType::BrightnessContrast,
             Self::Noise { .. } => EffectType::Noise,
             Self::Blur { .. } => EffectType::Blur,
+            Self::BackdropBlur { .. } => EffectType::BackdropBlur,
             Self::Shadow { .. } => EffectType::Shadow,
         }
     }
@@ -115,7 +122,7 @@ impl EffectKind {
             Self::HueSaturation { hue, saturation, lightness } => hue == 0.0 && saturation == 0.0 && lightness == 0.0,
             Self::BrightnessContrast { brightness, contrast } => brightness == 0.0 && contrast == 0.0,
             Self::Noise { amount, .. } => amount <= 0.0,
-            Self::Blur { radius } => radius <= 0.0,
+            Self::Blur { radius } | Self::BackdropBlur { radius } => radius <= 0.0,
             Self::Shadow { opacity, .. } => opacity <= 0.0,
         }
     }
@@ -137,6 +144,7 @@ impl EffectKind {
                 Self::Noise { amount: amount.clamp(0.0, 100.0), distribution, monochromatic, seed }
             }
             Self::Blur { radius } => Self::Blur { radius: radius.clamp(0.0, 250.0) },
+            Self::BackdropBlur { radius } => Self::BackdropBlur { radius: radius.clamp(0.0, 250.0) },
             Self::Shadow { color, opacity, angle, distance, blur } => Self::Shadow {
                 color,
                 opacity: opacity.clamp(0.0, 100.0),
@@ -153,6 +161,8 @@ impl EffectKind {
     pub fn margin(&self) -> f64 {
         match self.clamped() {
             Self::Blur { radius } => f64::from(radius) * 1.5 + 1.0,
+            // слой не шире себя, но фон под ним размывается с соседних пикселей
+            Self::BackdropBlur { radius } => f64::from(radius) * 1.5 + 1.0,
             Self::Shadow { distance, blur, .. } => f64::from(distance) + f64::from(blur) * 1.5 + 1.0,
             _ => 0.0,
         }
@@ -194,7 +204,8 @@ mod tests {
         for t in EffectType::ALL {
             let kind = t.default_kind(1);
             assert_eq!(kind.effect_type(), t);
-            let visible = matches!(t, EffectType::Noise | EffectType::Blur | EffectType::Shadow);
+            let visible =
+                matches!(t, EffectType::Noise | EffectType::Blur | EffectType::BackdropBlur | EffectType::Shadow);
             assert_eq!(kind.is_identity(), !visible);
         }
     }

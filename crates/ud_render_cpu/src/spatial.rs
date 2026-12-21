@@ -85,6 +85,53 @@ pub fn apply(kind: EffectKind, data: &mut [u8], width: u32, to_doc: Affine) {
     }
 }
 
+/// Размытие фона (`backdrop-filter: blur()`): в буфере `under` — то, что под слоем, —
+/// размывается часть под силуэтом слоя `layer` (тот же размер). Сила маски нормирована по
+/// самой плотной точке слоя: полупрозрачное «стекло» размывает фон полностью, сглаженные
+/// края остаются мягкими. Сам слой потом рисуется поверх как обычно.
+pub fn backdrop(under: &mut [u8], layer: &[u8], width: u32, radius: f32, to_doc: Affine) {
+    let w = width as usize;
+    if w == 0 || under.len() != layer.len() || layer.len() < 4 {
+        return;
+    }
+    let h = layer.len() / 4 / w;
+    let doc_per_px = to_doc.determinant().abs().sqrt().max(1e-9);
+    let r = box_radius(f64::from(radius) / doc_per_px / 2.0);
+    let Some(bb) = alpha_bounds(layer, w, h) else { return };
+    if r == 0 {
+        return;
+    }
+    let peak = (bb.y..bb.y + bb.h)
+        .flat_map(|y| (bb.x..bb.x + bb.w).map(move |x| (y * w + x) * 4 + 3))
+        .map(|i| layer[i])
+        .max()
+        .unwrap_or(0);
+    if peak == 0 {
+        return;
+    }
+    // размываем с запасом: края силуэта берут соседей за его пределами
+    let area = bb.grow(3 * r as isize, 3 * r as isize, w, h);
+    let mut blurred = area.copy_from(under, w, 4);
+    blur(&mut blurred, area.w, area.h, 4, r);
+    let k = 1.0 / f32::from(peak);
+    for y in bb.y..bb.y + bb.h {
+        for x in bb.x..bb.x + bb.w {
+            let i = (y * w + x) * 4;
+            let m = (f32::from(layer[i + 3]) * k).min(1.0);
+            if m <= 0.0 {
+                continue;
+            }
+            let j = ((y - area.y) * area.w + (x - area.x)) * 4;
+            for c in 0..4 {
+                let v = f32::from(under[i + c]) * (1.0 - m) + f32::from(blurred[j + c]) * m;
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let v = v.round().clamp(0.0, 255.0) as u8;
+                under[i + c] = v;
+            }
+        }
+    }
+}
+
 /// Прямоугольник пикселей буфера.
 #[derive(Clone, Copy, Debug)]
 struct Area {
@@ -262,5 +309,31 @@ mod tests {
         assert_eq!(&data[(10 * 20 + 10) * 4..][..4], &[255, 255, 255, 255]);
         // слева тени нет
         assert_eq!(data[(10 * 20 + 5) * 4 + 3], 0);
+    }
+
+    #[test]
+    fn backdrop_blurs_only_under_layer() {
+        // фон — вертикальная граница чёрное/белое, слой — квадрат 8×8 у границы
+        let (w, h) = (20usize, 20usize);
+        let mut under = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 10..w {
+                under[(y * w + x) * 4..][..4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+            for x in 0..10 {
+                under[(y * w + x) * 4 + 3] = 255;
+            }
+        }
+        let mut layer = vec![0u8; w * h * 4];
+        for y in 6..14 {
+            for x in 6..14 {
+                layer[(y * w + x) * 4 + 3] = 80;
+            }
+        }
+        let before = under.clone();
+        backdrop(&mut under, &layer, w as u32, 4.0, Affine::IDENTITY);
+        let px = |b: &[u8], x: usize, y: usize| b[(y * w + x) * 4];
+        assert!(px(&under, 9, 10) > 0 && px(&under, 10, 10) < 255, "edge under the layer is blurred");
+        assert_eq!(px(&under, 9, 2), px(&before, 9, 2), "outside the layer stays sharp");
     }
 }

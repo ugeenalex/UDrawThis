@@ -407,23 +407,31 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
     });
     let (w0, h0) = (w, h);
     let mut lock = app.settings.size_lock;
-    let resized = widgets::prop_row(ui, tr("Размер"), |ui| {
-        let w_changed = ui.add(field(&mut w, "W ").range(0.1..=100_000.0).clamp_existing_to_range(false)).changed();
-        let h_changed = ui.add(field(&mut h, "H ").range(0.1..=100_000.0).clamp_existing_to_range(false)).changed();
-        // замок в конце строки, как у «Масштаба» в UKeyAnimate
-        let src = if lock { icons::LOCK } else { icons::LOCK_OPEN };
-        if uare_ui::widgets::icon_toggle(ui, src, lock, tr("Пропорционально")).clicked() {
-            lock = !lock;
-        }
-        if lock && w0 > 1e-9 && h0 > 1e-9 {
-            if w_changed {
-                h = h0 * w / w0;
-            } else if h_changed {
-                w = w0 * h / h0;
+    let mut toggled = false;
+    // замок — в конце колонки подписи, как у «Масштаба» в UKeyAnimate
+    let resized = uare_ui::widgets::row_tool(
+        ui,
+        tr("Размер"),
+        |ui| {
+            let src = if lock { icons::LOCK } else { icons::LOCK_OPEN };
+            toggled = uare_ui::widgets::icon_toggle(ui, src, lock, tr("Пропорционально")).clicked();
+        },
+        |ui| {
+            let w_changed = ui.add(field(&mut w, "W ").range(0.1..=100_000.0).clamp_existing_to_range(false)).changed();
+            let h_changed = ui.add(field(&mut h, "H ").range(0.1..=100_000.0).clamp_existing_to_range(false)).changed();
+            if lock && w0 > 1e-9 && h0 > 1e-9 {
+                if w_changed {
+                    h = h0 * w / w0;
+                } else if h_changed {
+                    w = w0 * h / h0;
+                }
             }
-        }
-        w_changed || h_changed
-    });
+            w_changed || h_changed
+        },
+    );
+    if toggled {
+        lock = !lock;
+    }
     app.settings.size_lock = lock;
     // Поле поворота копит угол, пока выделение то же самое.
     let selection = app.selection.clone();

@@ -173,4 +173,44 @@ mod tests {
     fn no_duplicate_keys() {
         assert_eq!(DICT.len(), PAIRS.len());
     }
+
+    /// Каждая строка в `tr("…")`, `tr_ctx("…")` и `tf("…")` и названия эффектов есть
+    /// в словаре — иначе в английском интерфейсе всплывает русский текст.
+    #[test]
+    fn every_ui_string_translated() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|x| x != "rs") || path.ends_with("i18n_en.rs") || path.ends_with("i18n.rs") {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            for call in ["tr(", "tr_ctx(", "tf("] {
+                let mut rest = src.as_str();
+                while let Some(at) = rest.find(call) {
+                    let before = rest[..at].chars().last();
+                    rest = &rest[at + call.len()..];
+                    // `str(`, `ctr(` и т. п. — не наш вызов
+                    if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                        continue;
+                    }
+                    let lit = rest.trim_start();
+                    let Some(body) = lit.strip_prefix('"') else { continue };
+                    let Some(end) = body.find('"') else { continue };
+                    let key = &body[..end];
+                    if key.chars().any(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё')) && !DICT.contains_key(key)
+                    {
+                        missing.insert(format!("{}: {key}", path.file_name().unwrap().to_string_lossy()));
+                    }
+                }
+            }
+        }
+        for t in ud_model::EffectType::ALL {
+            if !DICT.contains_key(t.label()) {
+                missing.insert(format!("effect: {}", t.label()));
+            }
+        }
+        assert!(missing.is_empty(), "untranslated strings:\n{}", missing.into_iter().collect::<Vec<_>>().join("\n"));
+    }
 }

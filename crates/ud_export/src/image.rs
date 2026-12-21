@@ -436,7 +436,7 @@ fn write_image(
 ) -> Result<(), ExportError> {
     let (bytes, lost_effects) = image.encode(name, format, scale)?;
     if lost_effects && !report.warnings.iter().any(|w| w.starts_with("цвет, яркость")) {
-        report.warnings.push("цвет, яркость и шум слоёв в SVG не переносятся".to_owned());
+        report.warnings.push("цвет, яркость, шум и размытие фона слоёв в SVG не переносятся".to_owned());
     }
     write_atomic(path, &bytes)?;
     report.files.push(path.to_owned());

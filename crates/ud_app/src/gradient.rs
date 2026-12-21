@@ -213,21 +213,28 @@ fn editor(
             action = set(Edit::Kind(kind), false);
         }
     });
-    widgets::prop_row(ui, tr("Угол"), |ui| {
-        let mut angle = gradient.angle_deg();
-        let dial = angle_dial(ui, &mut angle);
-        // круг — в первой колонке, поле — во второй, «развернуть» — в конце строки
-        let col = uare_ui::widgets::field_w(ui);
-        ui.add_space((col - DIAL).max(0.0));
-        let field = ui.add(widgets::value_field(&mut angle, -180.0..=180.0).suffix(" °").max_decimals(1).column(col));
-        if dial.changed() || field.changed() {
-            action = set(Edit::Angle(angle), true);
-        }
-        if widgets::icon_button(ui, icons::SWAP, true, tr("Развернуть")).clicked() {
-            *active = active.map(|i| gradient.stops.len() - 1 - i.min(gradient.stops.len() - 1));
-            action = set(Edit::Reverse, false);
-        }
-    });
+    let mut reverse = false;
+    // круг — в первой колонке, поле — во второй, «развернуть» — в конце колонки подписи
+    uare_ui::widgets::row_tool(
+        ui,
+        tr("Угол"),
+        |ui| reverse = widgets::icon_button(ui, icons::SWAP, true, tr("Развернуть")).clicked(),
+        |ui| {
+            let mut angle = gradient.angle_deg();
+            let dial = angle_dial(ui, &mut angle);
+            let col = uare_ui::widgets::field_w(ui);
+            ui.add_space((col - DIAL).max(0.0));
+            let field =
+                ui.add(widgets::value_field(&mut angle, -180.0..=180.0).suffix(" °").max_decimals(1).column(col));
+            if dial.changed() || field.changed() {
+                action = set(Edit::Angle(angle), true);
+            }
+        },
+    );
+    if reverse {
+        *active = active.map(|i| gradient.stops.len() - 1 - i.min(gradient.stops.len() - 1));
+        action = set(Edit::Reverse, false);
+    }
     widgets::prop_row(ui, tr("Длина"), |ui| {
         let mut length = gradient.length();
         let field = widgets::value_field(&mut length, 1.0..=100_000.0)

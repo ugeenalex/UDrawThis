@@ -33,6 +33,8 @@ pub enum PickTarget {
     Paint(ColorTarget),
     /// Опорная точка градиента цели.
     Stop { target: ColorTarget, index: usize },
+    /// Цвет тени в эффектах слоя.
+    Shadow(ud_model::NodeId),
 }
 
 /// Как показывать значение цвета.
@@ -227,6 +229,9 @@ impl ColorPicker {
                 }
                 PickTarget::Stop { .. } => {
                     ui.label(tr("Точка градиента"));
+                }
+                PickTarget::Shadow(_) => {
+                    ui.label(tr("Тень"));
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -464,6 +469,7 @@ fn target_color(app: &UDrawApp, target: PickTarget) -> Option<Option<[f32; 4]>> 
     match target {
         PickTarget::Paint(t) => Some(appearance::current(app).color(t)),
         PickTarget::Stop { target, index } => crate::gradient::stop_color(app, target, index).map(Some),
+        PickTarget::Shadow(layer) => crate::effects_ui::shadow_color(app, layer).map(Some),
     }
 }
 
@@ -476,8 +482,18 @@ fn apply(app: &mut UDrawApp, target: PickTarget, color: Option<[f32; 4]>, kind: 
             appearance::apply(app, &before, &edit, kind);
         }
         (PickTarget::Stop { target, index }, Some(c)) => crate::gradient::set_stop_color(app, target, index, c),
-        (PickTarget::Stop { .. }, None) => {}
+        (PickTarget::Shadow(layer), Some(c)) => crate::effects_ui::set_shadow_color(app, layer, c),
+        (PickTarget::Stop { .. } | PickTarget::Shadow(_), None) => {}
     }
+}
+
+/// Открывает окно для цвета тени слоя.
+pub fn open_shadow(app: &mut UDrawApp, layer: ud_model::NodeId) {
+    let Some(color) = crate::effects_ui::shadow_color(app, layer) else { return };
+    let anchor = app.color.picker.as_ref().and_then(|p| p.anchor);
+    let mut picker = ColorPicker::new(PickTarget::Shadow(layer), Some(color), color);
+    picker.anchor = anchor;
+    app.color.picker = Some(picker);
 }
 
 /// Открывает окно для заливки или обводки и делает её целью образцов.

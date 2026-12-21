@@ -199,7 +199,10 @@ fn backdrop(doc: &Document, view: Affine, size: [u32; 2], workspace: Rgba) -> Ve
     // Пикселей экрана на единицу документа.
     let scale = view.as_coeffs()[0].abs().max(1e-6);
 
-    let mut ops = vec![fill(visible, workspace), fill(canvas + kurbo::Vec2::new(3.0, 4.0) / scale, SHADOW)];
+    // фон рабочей области — с запасом и не зависит от сдвига: слои с размытием фона
+    // запекаются вместе с тем, что под ними, и сдвиг холста не должен их пересчитывать
+    let workspace_rect = Rect::new(-1e6, -1e6, 1e6, 1e6);
+    let mut ops = vec![fill(workspace_rect, workspace), fill(canvas + kurbo::Vec2::new(3.0, 4.0) / scale, SHADOW)];
     match doc.canvas.background {
         Some(bg) if bg.a >= 1.0 => ops.push(fill(canvas, bg)),
         background => {

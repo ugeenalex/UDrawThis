@@ -34,6 +34,8 @@ struct Entry {
     /// Масштаб запекания и область в документе — ключ кэша.
     scale: f64,
     area: Rect,
+    /// Что под слоем — только у слоя с размытием фона, иначе пусто.
+    below: Vec<DrawOp>,
     baked: Option<Baked>,
     used: bool,
 }
@@ -45,6 +47,9 @@ struct Baked {
     origin: (f64, f64),
     /// Пикселей картинки на единицу документа.
     scale: f64,
+    /// Картинка уже сведена с фоном (размытие фона): рисуется как есть, без режима
+    /// наложения и прозрачности слоя.
+    composed: bool,
 }
 
 impl EffectBaker {
@@ -90,9 +95,11 @@ impl EffectBaker {
             let DrawOp::PushLayer { blend, opacity, .. } = &ops[start] else {
                 unreachable!("group starts with PushLayer")
             };
-            let baked = plan.and_then(|(scale, area)| self.baked(&ops[start..=end.min(ops.len() - 1)], scale, area));
+            let group = &ops[start..=end.min(ops.len() - 1)];
+            let below = if has_backdrop(group) { &ops[..start] } else { &[][..] };
+            let baked = plan.and_then(|(scale, area)| self.baked(group, below, scale, area));
             if let Some(baked) = baked {
-                let isolated = *blend != BlendMode::Normal || *opacity < 1.0;
+                let isolated = !baked.composed && (*blend != BlendMode::Normal || *opacity < 1.0);
                 if isolated {
                     out.push(DrawOp::PushLayer { blend: *blend, opacity: *opacity, effects: Vec::new() });
                 }
@@ -107,15 +114,24 @@ impl EffectBaker {
         out
     }
 
-    fn baked(&mut self, group: &[DrawOp], scale: f64, area: Rect) -> Option<Baked> {
-        if let Some(entry) =
-            self.cache.iter_mut().find(|e| !e.used && e.scale == scale && e.area == area && e.group == group)
+    fn baked(&mut self, group: &[DrawOp], below: &[DrawOp], scale: f64, area: Rect) -> Option<Baked> {
+        if let Some(entry) = self
+            .cache
+            .iter_mut()
+            .find(|e| !e.used && e.scale == scale && e.area == area && e.group == group && e.below == below)
         {
             entry.used = true;
             return entry.baked.clone();
         }
-        let baked = render_group(group, scale, area);
-        self.cache.push(Entry { group: group.to_vec(), scale, area, baked: baked.clone(), used: true });
+        let baked = render_group(group, below, scale, area);
+        self.cache.push(Entry {
+            group: group.to_vec(),
+            scale,
+            area,
+            below: below.to_vec(),
+            baked: baked.clone(),
+            used: true,
+        });
         baked
     }
 }
@@ -145,6 +161,12 @@ fn inner_ops(group: &[DrawOp]) -> &[DrawOp] {
     }
 }
 
+/// У слоя включено размытие фона: картинке нужно то, что под ним.
+fn has_backdrop(group: &[DrawOp]) -> bool {
+    matches!(group.first(), Some(DrawOp::PushLayer { effects, .. })
+        if effects.iter().any(|e| e.is_active() && matches!(e.kind, ud_model::EffectKind::BackdropBlur { .. })))
+}
+
 fn has_effects(op: &DrawOp) -> bool {
     matches!(op, DrawOp::PushLayer { effects, .. } if !effects.is_empty())
 }
@@ -169,7 +191,7 @@ fn matching_pop(ops: &[DrawOp], start: usize) -> usize {
 
 /// Рисует содержимое слоя в картинку области `area` документа с масштабом `scale` и
 /// применяет эффекты.
-fn render_group(group: &[DrawOp], scale: f64, area: Rect) -> Option<Baked> {
+fn render_group(group: &[DrawOp], below: &[DrawOp], scale: f64, area: Rect) -> Option<Baked> {
     let DrawOp::PushLayer { effects, .. } = group.first()? else { return None };
     let inner = inner_ops(group);
     let px =
@@ -184,7 +206,28 @@ fn render_group(group: &[DrawOp], scale: f64, area: Rect) -> Option<Baked> {
     let mut pixmap = Pixmap::new(w, h)?;
     CpuBackend.render(inner, local, &mut pixmap);
     apply_effects(effects, pixmap.data_mut(), w, local.inverse());
-    Some(Baked { pixels: Pixels::new(w, h, pixmap.take())?, origin: (px.x0 / scale, px.y0 / scale), scale })
+    let origin = (px.x0 / scale, px.y0 / scale);
+    if below.is_empty() {
+        return Some(Baked { pixels: Pixels::new(w, h, pixmap.take())?, origin, scale, composed: false });
+    }
+    // размытие фона: сводим всё под слоем и сам слой, оставляем только под его силуэтом
+    let mut full = Pixmap::new(w, h)?;
+    let scene: Vec<DrawOp> = below.iter().chain(group).cloned().collect();
+    CpuBackend.render(&scene, local, &mut full);
+    let peak = pixmap.data().as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap_or(0);
+    if peak == 0 {
+        return None;
+    }
+    let k = 1.0 / f32::from(peak);
+    for (out, src) in full.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(pixmap.data().as_chunks::<4>().0) {
+        let m = (f32::from(src[3]) * k).min(1.0);
+        for v in out {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let scaled = (f32::from(*v) * m).round() as u8;
+            *v = scaled;
+        }
+    }
+    Some(Baked { pixels: Pixels::new(w, h, full.take())?, origin, scale, composed: true })
 }
 
 /// Заливка прямоугольника картинкой; координаты — документа, как у остальных операций.
@@ -280,5 +323,38 @@ mod tests {
             .collect();
         assert_eq!(images.len(), 20, "every layer is drawn");
         assert!(images.iter().sum::<f64>() <= BUDGET_PX * 1.05, "images fit the atlas budget");
+    }
+
+    #[test]
+    fn backdrop_blur_bakes_like_direct_render() {
+        // полосы фона и полупрозрачный квадрат над ними с размытием фона
+        let mut ops = Vec::new();
+        for i in 0..10 {
+            let color = if i % 2 == 0 { Rgba::WHITE } else { Rgba::new(0.0, 0.0, 0.0, 1.0) };
+            let x = f64::from(i) * 4.0;
+            ops.push(DrawOp::solid(Rect::new(x, 0.0, x + 4.0, 40.0).to_path(0.1), FillRule::NonZero, color));
+        }
+        ops.push(DrawOp::PushLayer {
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            effects: vec![Effect::new(EffectKind::BackdropBlur { radius: 6.0 })],
+        });
+        ops.push(DrawOp::solid(
+            Rect::new(10.0, 10.0, 30.0, 30.0).to_path(0.1),
+            FillRule::NonZero,
+            Rgba::new(1.0, 1.0, 1.0, 0.2),
+        ));
+        ops.push(DrawOp::PopLayer);
+        let direct = render_to_pixmap(&ops, 40, 40, Affine::IDENTITY).unwrap();
+        let mut baker = EffectBaker::default();
+        let baked = baker.bake(&ops, Affine::IDENTITY, [40, 40]);
+        let via_image = render_to_pixmap(&baked, 40, 40, Affine::IDENTITY).unwrap();
+        // под квадратом полосы размыты в серое, вне его — резкие
+        let g = |p: &Pixmap, x: u32, y: u32| i32::from(p.pixel(x, y).unwrap().red());
+        assert!((g(&direct, 20, 20) - g(&direct, 22, 20)).abs() < 40, "stripes blurred under the layer");
+        assert_eq!(g(&direct, 2, 2), 255);
+        for (x, y) in [(20, 20), (12, 15), (2, 2), (35, 35)] {
+            assert!((g(&direct, x, y) - g(&via_image, x, y)).abs() <= 3, "pixel {x},{y}");
+        }
     }
 }
