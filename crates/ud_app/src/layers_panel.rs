@@ -350,7 +350,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
             let selected = panel.selected.contains(&id);
             // без цветной полосы слоя; выделение и наведение — скруглённой «таблеткой»
-            widgets::paint_pill_row(ui, rect, response.hovered(), selected);
+            widgets::paint_row(ui, rect, response.hovered(), selected);
             let painter = ui.painter_at(rect);
 
             // Видимость — своя колонка с разделителем.

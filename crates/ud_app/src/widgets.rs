@@ -1,7 +1,7 @@
 //! Компоненты интерфейса из §6 гайда UKeyAnimate.
 
 use crate::theme::{self, ICON_BUTTON, ICON_SIZE, LABEL_WIDTH, LIST_ROW_HEIGHT, ROW_HEIGHT};
-use eframe::egui::{self, Color32, CornerRadius, ImageSource, Rect, Sense, Stroke, Vec2, emath};
+use eframe::egui::{self, Color32, CornerRadius, ImageSource, Rect, Sense, Vec2, emath};
 use std::ops::RangeInclusive;
 
 /// Числовое поле со значением из документа. Диапазон ограничивает только ввод:
@@ -104,34 +104,10 @@ pub fn prop_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::U
     .inner
 }
 
-/// Фон строки списка (§6): `row` / `row_hover` / `selection`, линия снизу, полоса слева.
-pub fn paint_list_row(ui: &egui::Ui, rect: Rect, hovered: bool, selected: bool, stripe: Color32) {
-    let p = theme::palette(ui.ctx());
-    let fill = if selected {
-        p.selection
-    } else if hovered {
-        p.row_hover
-    } else {
-        p.row
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, fill);
-    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.bg));
-    painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(4.0, rect.height())), 0.0, stripe);
-}
-
-/// Строка списка слоёв: без полосы цвета и линий; выделенная и под курсором — «таблетка»
-/// со скруглением, с отступом от краёв, чтобы скругление было видно.
-pub fn paint_pill_row(ui: &egui::Ui, rect: Rect, hovered: bool, selected: bool) {
-    let p = theme::palette(ui.ctx());
-    let fill = if selected {
-        p.selection
-    } else if hovered {
-        p.row_hover
-    } else {
-        return;
-    };
-    ui.painter().rect_filled(rect.shrink2(Vec2::new(2.0, 1.0)), uare_ui::theme::RADIUS, fill);
+/// Фон строки списка — общий с UKeyAnimate (`uare_ui::widgets::paint_row`): без полосы
+/// цвета и линий, выделенная и под курсором — скруглённая «таблетка».
+pub fn paint_row(ui: &egui::Ui, rect: Rect, hovered: bool, selected: bool) {
+    uare_ui::widgets::paint_row(ui.painter(), rect, hovered, selected, false);
 }
 
 /// Выделяет строку списка во всю ширину.

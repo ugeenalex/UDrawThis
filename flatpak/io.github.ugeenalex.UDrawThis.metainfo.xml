@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.14.23" date="2026-12-21">
+      <description>
+        <p>Brushes list uses the same rounded selection as Layers.</p>
+      </description>
+    </release>
     <release version="0.14.22" date="2026-12-21">
       <description>
         <p>Size in Transform has a lock for proportional resizing. Swatches and Brushes moved to the side strip next to Properties.</p>

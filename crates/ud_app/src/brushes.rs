@@ -112,13 +112,7 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         for (id, name, kind) in entries {
             let (rect, response) = widgets::list_row(ui);
             let selected = current == id;
-            widgets::paint_list_row(
-                ui,
-                rect,
-                response.hovered(),
-                selected,
-                if selected { p.accent } else { p.separator },
-            );
+            widgets::paint_row(ui, rect, response.hovered(), selected);
             let thumb = panel.thumb(ui.ctx(), doc, id, kind.as_ref(), p);
             let thumb_rect = egui::Rect::from_min_size(rect.left_center() + Vec2::new(12.0, -THUMB.y / 2.0), THUMB);
             egui::Image::new((thumb.id(), THUMB)).paint_at(ui, thumb_rect);
