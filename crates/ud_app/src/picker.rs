@@ -198,6 +198,9 @@ fn apply(app: &mut UDrawApp, target: PickTarget, color: Option<[f32; 4]>, kind: 
 
 /// Открывает окно для цвета тени слоя.
 pub fn open_shadow(app: &mut UDrawApp, layer: ud_model::NodeId) {
+    if reopening(app, PickTarget::Shadow(layer)) {
+        return;
+    }
     let Some(color) = crate::effects_ui::shadow_color(app, layer) else { return };
     let anchor = app.color.picker.as_ref().and_then(|p| p.anchor);
     let mut picker = ColorPicker::new(PickTarget::Shadow(layer), Some(color), color);
@@ -206,7 +209,16 @@ pub fn open_shadow(app: &mut UDrawApp, layer: ud_model::NodeId) {
 }
 
 /// Открывает окно для заливки или обводки и делает её целью образцов.
+/// Окно по этой цели только что закрыл щелчок по её же полю: не открывать снова.
+fn reopening(app: &mut UDrawApp, target: PickTarget) -> bool {
+    let recent = app.color.just_closed.take().is_some_and(|(t, at)| t == target && at.elapsed().as_secs_f32() < 0.6);
+    recent && app.color.picker.is_none()
+}
+
 pub fn open(app: &mut UDrawApp, target: ColorTarget) {
+    if reopening(app, PickTarget::Paint(target)) {
+        return;
+    }
     let shown = appearance::current(app);
     app.color.target = target;
     let eyedropper = app.color.picker.as_ref().is_some_and(|p| p.core.eyedropper);
@@ -220,6 +232,9 @@ pub fn open(app: &mut UDrawApp, target: ColorTarget) {
 
 /// Открывает окно для опорной точки градиента.
 pub fn open_stop(app: &mut UDrawApp, target: ColorTarget, index: usize) {
+    if reopening(app, PickTarget::Stop { target, index }) {
+        return;
+    }
     let Some(color) = crate::gradient::stop_color(app, target, index) else { return };
     let anchor = app.color.picker.as_ref().and_then(|p| p.anchor);
     let mut picker = ColorPicker::new(PickTarget::Stop { target, index }, Some(color), color);
@@ -294,7 +309,7 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
     // всплывает рядом с тем, где щёлкнули, и закрывается щелчком в любом другом месте
     let at = *picker.anchor.get_or_insert_with(|| uare_ui::color::click_anchor(ctx));
     let keep_open = picker.core.eyedropper;
-    let (actions, visible) = uare_ui::color::popup(ctx, at, tr("Цвет"), keep_open, |ui| picker.ui(ui, &mut env));
+    let (actions, visible) = uare_ui::color::popup(ctx, at, keep_open, |ui| picker.ui(ui, &mut env));
     let change = picker.core.take_change();
     let rgba8 = picker.core.rgba8();
 
@@ -330,5 +345,6 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
     }
     if !visible {
         app.color.picker = None;
+        app.color.just_closed = Some((target, std::time::Instant::now()));
     }
 }

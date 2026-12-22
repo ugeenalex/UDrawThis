@@ -23,6 +23,9 @@ pub struct ColorUi {
     pub model: ColorModel,
     /// Что показано под полями окна: цвета документа или образцы.
     pub library: Library,
+    /// Окно только что закрыто щелчком: по той же цели повторно не открывается —
+    /// щелчок по полю цвета при открытом окне его прячет, а не открывает заново.
+    pub just_closed: Option<(crate::picker::PickTarget, std::time::Instant)>,
 }
 
 impl Default for ColorUi {
@@ -33,6 +36,7 @@ impl Default for ColorUi {
             swatches: Swatches::load(),
             model: ColorModel::default(),
             library: Library::default(),
+            just_closed: None,
         }
     }
 }

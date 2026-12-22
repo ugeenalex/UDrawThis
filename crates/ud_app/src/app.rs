@@ -540,6 +540,11 @@ impl UDrawApp {
         if key(Key::C) {
             self.split_at_node();
         }
+        // Esc сначала прячет окно цвета (пипетку оно гасит само), и только следующий —
+        // для холста: иначе окно висит, ни к чему не относясь
+        if self.color.picker.as_ref().is_some_and(|p| !p.core.eyedropper) && key(Key::Escape) {
+            self.color.picker = None;
+        }
         // Esc, если инструмент ничего не строит: выходит из группы, иначе снимает выделение
         // (общее правило с UKeyAnimate; Ctrl+Shift+A больше не используется).
         if !self.tools.current_ref().is_some_and(ud_tools::Tool::is_active) {
