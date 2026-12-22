@@ -7,16 +7,13 @@
 use eframe::egui::{self, TextureHandle, TextureId, TextureOptions};
 use eframe::egui_wgpu;
 use kurbo::{Affine, Rect, Shape};
+use uare_ui::export as checker;
 use ud_model::{Document, FillRule, NodeId, Rgba};
 use ud_render_cpu::{EffectBaker, render_to_pixmap};
 use ud_render_vello::{VelloBackend, VelloTarget};
 use ud_scene::{DrawOp, SceneOptions, build_document};
 
 const SHADOW: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.3);
-const CHECKER_LIGHT: Rgba = Rgba::new(0.92, 0.92, 0.92, 1.0);
-const CHECKER_DARK: Rgba = Rgba::new(0.80, 0.80, 0.80, 1.0);
-/// Клетка шахматки в экранных пикселях.
-const CHECKER_CELL_PX: f64 = 10.0;
 
 /// Цвет документа в точке `pos` (пипетка) при масштабе `zoom`, как его видно на холсте:
 /// со смешением слоёв и фоном документа. `None` — там прозрачно.
@@ -106,7 +103,7 @@ impl CanvasRenderer {
         workspace: egui::Color32,
     ) {
         let [r, g, b, a] = workspace.to_normalized_gamma_f32();
-        let mut ops = backdrop(doc, view, size, Rgba::new(r, g, b, a));
+        let mut ops = backdrop(doc, view, size, f64::from(ctx.pixels_per_point()), Rgba::new(r, g, b, a));
         ops.extend(build_document(doc, SceneOptions { background: false, focus, ..SceneOptions::default() }));
 
         if let Some(rs) = render_state
@@ -189,8 +186,9 @@ impl CanvasRenderer {
     }
 }
 
-/// Рабочая область, тень и фон (или шахматка) холста в координатах документа.
-fn backdrop(doc: &Document, view: Affine, size: [u32; 2], workspace: Rgba) -> Vec<DrawOp> {
+/// Рабочая область, тень и фон (или шахматка) холста в координатах документа; `ppp` —
+/// физических пикселей на точку экрана. Шахматка — как `uare_ui::export::checkerboard`.
+fn backdrop(doc: &Document, view: Affine, size: [u32; 2], ppp: f64, workspace: Rgba) -> Vec<DrawOp> {
     let fill = |rect: Rect, color: Rgba| DrawOp::solid(rect.to_path(0.1), FillRule::NonZero, color);
     let inverse = view.inverse();
     let screen = Rect::new(0.0, 0.0, f64::from(size[0]), f64::from(size[1]));
@@ -208,8 +206,10 @@ fn backdrop(doc: &Document, view: Affine, size: [u32; 2], workspace: Rgba) -> Ve
         background => {
             let area = canvas.intersect(visible);
             if area.area() > 0.0 {
-                ops.push(fill(area, CHECKER_LIGHT));
-                ops.extend(checker_cells(canvas, area, CHECKER_CELL_PX / scale).map(|r| fill(r, CHECKER_DARK)));
+                let gray = |v: u8| Rgba::from_rgba8([v, v, v, 255]);
+                let cell = f64::from(checker::CHECKER_CELL) * ppp / scale;
+                ops.push(fill(area, gray(checker::CHECKER_LIGHT)));
+                ops.extend(checker_cells(canvas, area, cell).map(|r| fill(r, gray(checker::CHECKER_DARK))));
             }
             if let Some(bg) = background {
                 ops.push(fill(canvas, bg));
@@ -226,7 +226,7 @@ fn checker_cells(canvas: Rect, area: Rect, cell: f64) -> impl Iterator<Item = Re
     let (c0, c1) = (index(area.x0 - canvas.x0), index(area.x1 - canvas.x0) + 1);
     let (r0, r1) = (index(area.y0 - canvas.y0), index(area.y1 - canvas.y0) + 1);
     (r0..r1).flat_map(move |row| {
-        (c0..c1).filter(move |col| (row + col) % 2 != 0).filter_map(move |col| {
+        (c0..c1).filter(move |col| (row + col) % 2 == 0).filter_map(move |col| {
             #[allow(clippy::cast_precision_loss)]
             let (x, y) = (canvas.x0 + col as f64 * cell, canvas.y0 + row as f64 * cell);
             let r = Rect::new(x, y, x + cell, y + cell).intersect(area);

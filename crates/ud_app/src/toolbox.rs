@@ -22,6 +22,12 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
+    /// Берёт заливку и обводку из «Оформления»: без выделения оно задаёт вид новых фигур.
+    #[must_use]
+    pub const fn uses_style(self) -> bool {
+        !matches!(self, Self::Select | Self::Nodes | Self::Gradient | Self::Pan)
+    }
+
     pub const ALL: [Self; 11] = [
         Self::Select,
         Self::Nodes,

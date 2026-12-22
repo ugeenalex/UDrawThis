@@ -292,7 +292,8 @@ pub fn can_align(app: &UDrawApp) -> bool {
 
 /// Правая панель: инструмент, оформление, образцы, кисти.
 pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    egui::ScrollArea::vertical().id_salt("properties").show(ui, |ui| {
+    let area = ui.available_rect_before_wrap();
+    let shown = egui::ScrollArea::vertical().id_salt("properties").show(ui, |ui| {
         widgets::panel_body(ui, |ui| {
             if app.tools.kind() == ToolKind::Pencil {
                 widgets::section(
@@ -332,21 +333,28 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
 
             crate::shape_props::section(app, ui);
-            widgets::section(
-                ui,
-                "appearance",
-                &title,
-                |ui| {
-                    uare_ui::controls::help(ui, tr("Без выделения — оформление новых фигур"));
-                },
-                |ui| appearance(app, ui),
-            );
+            // без выделения оформление нужно только инструментам, что рисуют новые фигуры
+            if !app.selection.is_empty() || app.tools.kind().uses_style() {
+                widgets::section(
+                    ui,
+                    "appearance",
+                    &title,
+                    |ui| {
+                        uare_ui::controls::help(ui, tr("Без выделения — оформление новых фигур"));
+                    },
+                    |ui| appearance(app, ui),
+                );
+            }
             crate::gradient::section(app, ui);
             crate::pathfinder::section(app, ui);
             // эффекты выбранного слоя — последней карточкой
             crate::effects_ui::section(app, ui);
         });
     });
+    // ни одной карточки — только поля `panel_body`
+    if shown.content_size.y < 10.0 {
+        uare_ui::widgets::placeholder(ui, area, tr("Ничего не выбрано"));
+    }
 }
 
 /// Обводка и заливка: у выделенных фигур, а без выделения — для новых.
