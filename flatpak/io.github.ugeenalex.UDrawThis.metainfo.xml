@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.19.1" date="2026-12-22">
+      <description>
+        <p>The Background switch of the export preview is no longer inverted. New app icon.</p>
+      </description>
+    </release>
     <release version="0.19.0" date="2026-12-22">
       <description>
         <p>Stroke position: outside, center or inside of the shape, for closed paths.</p>
