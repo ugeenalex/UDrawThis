@@ -6,7 +6,7 @@
 //! зуме увеличивается пикселями: зум и сдвиг холста эффекты не пересчитывают. Картинки
 //! кэшируются: правка другого слоя не пересчитывает эффект.
 
-use crate::{CpuBackend, apply_effects};
+use crate::{CpuBackend, LayerFrame, apply_effects, compose, silhouette};
 use kurbo::{Affine, Rect, Shape};
 use tiny_skia::Pixmap;
 use ud_model::{BlendMode, FillRule, Pixels};
@@ -96,7 +96,7 @@ impl EffectBaker {
                 unreachable!("group starts with PushLayer")
             };
             let group = &ops[start..=end.min(ops.len() - 1)];
-            let below = if has_backdrop(group) { &ops[..start] } else { &[][..] };
+            let below = if has_backdrop(group) { &ops[enclosing(ops, start)..start] } else { &[][..] };
             let baked = plan.and_then(|(scale, area)| self.baked(group, below, scale, area));
             if let Some(baked) = baked {
                 let isolated = !baked.composed && (*blend != BlendMode::Normal || *opacity < 1.0);
@@ -167,6 +167,21 @@ fn has_backdrop(group: &[DrawOp]) -> bool {
         if effects.iter().any(|e| e.is_active() && matches!(e.kind, ud_model::EffectKind::BackdropBlur { .. })))
 }
 
+/// Начало содержимого ближайшего открытого слоя вокруг `at`: фон слоя — то, что нарисовано
+/// до него в том же слое.
+fn enclosing(ops: &[DrawOp], at: usize) -> usize {
+    let mut depth = 0usize;
+    for i in (0..at).rev() {
+        match ops[i] {
+            DrawOp::PopLayer => depth += 1,
+            DrawOp::PushLayer { .. } if depth == 0 => return i + 1,
+            DrawOp::PushLayer { .. } => depth -= 1,
+            DrawOp::Fill { .. } => {}
+        }
+    }
+    0
+}
+
 fn has_effects(op: &DrawOp) -> bool {
     matches!(op, DrawOp::PushLayer { effects, .. } if !effects.is_empty())
 }
@@ -192,7 +207,7 @@ fn matching_pop(ops: &[DrawOp], start: usize) -> usize {
 /// Рисует содержимое слоя в картинку области `area` документа с масштабом `scale` и
 /// применяет эффекты.
 fn render_group(group: &[DrawOp], below: &[DrawOp], scale: f64, area: Rect) -> Option<Baked> {
-    let DrawOp::PushLayer { effects, .. } = group.first()? else { return None };
+    let DrawOp::PushLayer { blend, opacity, effects } = group.first()? else { return None };
     let inner = inner_ops(group);
     let px =
         Rect::new(area.x0 * scale, area.y0 * scale, area.x1 * scale, area.y1 * scale).inflate(MARGIN_PX, MARGIN_PX);
@@ -205,29 +220,42 @@ fn render_group(group: &[DrawOp], below: &[DrawOp], scale: f64, area: Rect) -> O
     let local = Affine::translate((-px.x0, -px.y0)) * Affine::scale(scale);
     let mut pixmap = Pixmap::new(w, h)?;
     CpuBackend.render(inner, local, &mut pixmap);
+    let shape = if below.is_empty() { None } else { silhouette(effects, &pixmap, local.inverse()) };
     apply_effects(effects, pixmap.data_mut(), w, local.inverse());
     let origin = (px.x0 / scale, px.y0 / scale);
     if below.is_empty() {
         return Some(Baked { pixels: Pixels::new(w, h, pixmap.take())?, origin, scale, composed: false });
     }
-    // размытие фона: сводим всё под слоем и сам слой, оставляем только под его силуэтом
-    let mut full = Pixmap::new(w, h)?;
-    let scene: Vec<DrawOp> = below.iter().chain(group).cloned().collect();
-    CpuBackend.render(&scene, local, &mut full);
-    let peak = pixmap.data().as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap_or(0);
-    if peak == 0 {
-        return None;
-    }
-    let k = 1.0 / f32::from(peak);
-    for (out, src) in full.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(pixmap.data().as_chunks::<4>().0) {
-        let m = (f32::from(src[3]) * k).min(1.0);
-        for v in out {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let scaled = (f32::from(*v) * m).round() as u8;
-            *v = scaled;
+    // Размытие фона: сводим слой с тем, что под ним, как при прямом рендере, и оставляем в
+    // картинке ровно добавку к фону. Непрозрачность картинки A = 1 − (1 − M)(1 − L), где M —
+    // сила размытия, L — непрозрачность слоя; цвет — итог минус фон × (1 − A). Поверх того же
+    // фона она даёт точный итог, а там, где только тень (M = 0), остаётся просто тенью.
+    let mut under = Pixmap::new(w, h)?;
+    CpuBackend.render(below, local, &mut under);
+    let layer = LayerFrame { pixmap, blend: *blend, opacity: *opacity, effects: effects.clone() };
+    let mut full = under.clone();
+    compose(&mut full, &layer, shape.as_ref(), local.inverse());
+    let shape = shape?;
+    let quads = |p: &Pixmap| p.data().as_chunks::<4>().0.to_vec();
+    let peak = quads(&shape).iter().map(|p| p[3]).max().filter(|&p| p > 0)?;
+    let unit = |v: u8| f32::from(v) / 255.0;
+    let strength = f32::from(peak);
+    let mut out = full.clone();
+    let sources = quads(&under).into_iter().zip(quads(&shape)).zip(quads(&layer.pixmap));
+    for (px, ((back, mask), top)) in out.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(sources) {
+        let blurred = f32::from(mask[3]) / strength;
+        let keep = (1.0 - blurred.min(1.0)) * (1.0 - unit(top[3]) * opacity.clamp(0.0, 1.0));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let diff = |total: u8, back: u8, keep: f32| (f32::from(total) - f32::from(back) * keep).round().max(0.0) as u8;
+        let alpha = diff(px[3], back[3], keep);
+        // доля фона, которую оставит уже округлённая непрозрачность
+        let keep = 1.0 - unit(alpha);
+        for c in 0..3 {
+            px[c] = diff(px[c], back[c], keep).min(alpha);
         }
+        px[3] = alpha;
     }
-    Some(Baked { pixels: Pixels::new(w, h, full.take())?, origin, scale, composed: true })
+    Some(Baked { pixels: Pixels::new(w, h, out.take())?, origin, scale, composed: true })
 }
 
 /// Заливка прямоугольника картинкой; координаты — документа, как у остальных операций.
@@ -356,5 +384,56 @@ mod tests {
         for (x, y) in [(20, 20), (12, 15), (2, 2), (35, 35)] {
             assert!((g(&direct, x, y) - g(&via_image, x, y)).abs() <= 3, "pixel {x},{y}");
         }
+    }
+
+    /// Полупрозрачный квадрат с тенью над серым фоном; `backdrop` — с размытием фона.
+    fn shadowed(backdrop: bool, blend: BlendMode, opacity: f32) -> Vec<DrawOp> {
+        let shadow = EffectKind::Shadow { color: Rgba::BLACK, opacity: 60.0, angle: 90.0, distance: 8.0, blur: 8.0 };
+        let mut effects = vec![Effect::new(shadow)];
+        if backdrop {
+            effects.insert(0, Effect::new(EffectKind::BackdropBlur { radius: 6.0 }));
+        }
+        let gray = Rgba::new(0.7, 0.7, 0.7, 1.0);
+        vec![
+            DrawOp::solid(Rect::new(0.0, 0.0, 80.0, 80.0).to_path(0.1), FillRule::NonZero, gray),
+            DrawOp::PushLayer { blend, opacity, effects },
+            DrawOp::solid(
+                Rect::new(20.0, 20.0, 60.0, 60.0).to_path(0.1),
+                FillRule::NonZero,
+                Rgba::new(0.4, 0.3, 0.9, 0.8),
+            ),
+            DrawOp::PopLayer,
+        ]
+    }
+
+    fn max_diff(a: &Pixmap, b: &Pixmap) -> u8 {
+        a.data().iter().zip(b.data()).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+    }
+
+    #[test]
+    fn backdrop_blur_keeps_own_shadow() {
+        // на ровном фоне размытие фона ничего не меняет — значит, и тень должна остаться той же
+        for (blend, opacity) in [(BlendMode::Normal, 1.0), (BlendMode::Normal, 0.5), (BlendMode::Multiply, 0.7)] {
+            let plain = render_to_pixmap(&shadowed(false, blend, opacity), 80, 80, Affine::IDENTITY).unwrap();
+            let ops = shadowed(true, blend, opacity);
+            let direct = render_to_pixmap(&ops, 80, 80, Affine::IDENTITY).unwrap();
+            assert!(max_diff(&plain, &direct) <= 1, "direct render: {}", max_diff(&plain, &direct));
+            let baked = EffectBaker::default().bake(&ops, Affine::IDENTITY, [80, 80]);
+            let via_image = render_to_pixmap(&baked, 80, 80, Affine::IDENTITY).unwrap();
+            assert!(max_diff(&plain, &via_image) <= 2, "baked image: {}", max_diff(&plain, &via_image));
+            assert!(plain.pixel(40, 64).unwrap().red() < 150, "shadow is visible below the square");
+        }
+    }
+
+    #[test]
+    fn backdrop_blur_works_inside_folder_layer() {
+        // тот же слой внутри папки со своей прозрачностью
+        let mut ops = vec![DrawOp::PushLayer { blend: BlendMode::Normal, opacity: 0.9, effects: Vec::new() }];
+        ops.extend(shadowed(true, BlendMode::Normal, 1.0));
+        ops.push(DrawOp::PopLayer);
+        let direct = render_to_pixmap(&ops, 80, 80, Affine::IDENTITY).unwrap();
+        let baked = EffectBaker::default().bake(&ops, Affine::IDENTITY, [80, 80]);
+        let via_image = render_to_pixmap(&baked, 80, 80, Affine::IDENTITY).unwrap();
+        assert!(max_diff(&direct, &via_image) <= 2, "difference {}", max_diff(&direct, &via_image));
     }
 }

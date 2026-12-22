@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.18.7" date="2026-12-22">
+      <description>
+        <p>Background blur no longer changes the shadow of the same layer.</p>
+      </description>
+    </release>
     <release version="0.18.6" date="2026-12-22">
       <description>
         <p>Properties show "Nothing selected" instead of controls that change nothing. The transparency checkerboard looks the same as in UKeyAnimate.</p>

@@ -6,7 +6,7 @@ use tiny_skia::{
     Color, FillRule as SkFillRule, FilterQuality, GradientStop as SkStop, LinearGradient, Paint, Path, PathBuilder,
     Pattern, Pixmap, PixmapPaint, PixmapRef, RadialGradient, Shader, SpreadMode, Transform,
 };
-use ud_model::{BlendMode, Effect, FillRule, Rgba};
+use ud_model::{BlendMode, Effect, EffectKind, FillRule, Rgba};
 use ud_scene::{DrawOp, OpPaint, RenderBackend};
 
 mod bake;
@@ -44,20 +44,10 @@ impl RenderBackend for CpuBackend {
                 }
                 DrawOp::PopLayer => {
                     let Some(mut frame) = stack.pop() else { continue };
+                    let shape = silhouette(&frame.effects, &frame.pixmap, to_doc);
                     apply_effects(&frame.effects, frame.pixmap.data_mut(), w, to_doc);
                     let dst = stack.last_mut().map_or(&mut *target, |f| &mut f.pixmap);
-                    // размытие фона — того, что уже нарисовано под слоем
-                    for e in frame.effects.iter().filter(|e| e.is_active()) {
-                        if let ud_model::EffectKind::BackdropBlur { radius } = e.kind.clamped() {
-                            crate::spatial::backdrop(dst.data_mut(), frame.pixmap.data(), w, radius, to_doc);
-                        }
-                    }
-                    let paint = PixmapPaint {
-                        opacity: frame.opacity.clamp(0.0, 1.0),
-                        blend_mode: map_blend(frame.blend),
-                        ..PixmapPaint::default()
-                    };
-                    dst.draw_pixmap(0, 0, frame.pixmap.as_ref(), &paint, Transform::identity(), None);
+                    compose(dst, &frame, shape.as_ref(), to_doc);
                 }
                 DrawOp::Fill { path, rule, paint } => {
                     let Some(sk_path) = to_sk_path(path) else { continue };
@@ -75,6 +65,39 @@ impl RenderBackend for CpuBackend {
             dst.draw_pixmap(0, 0, frame.pixmap.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         }
     }
+}
+
+/// Силуэт слоя для размытия фона: рисунок со всеми эффектами, кроме тени, — под тенью фон
+/// остаётся резким, и сама тень от размытия фона не меняется. `None` — размытия фона нет.
+/// `drawn` — слой до эффектов.
+fn silhouette(effects: &[Effect], drawn: &Pixmap, to_doc: Affine) -> Option<Pixmap> {
+    if !effects.iter().any(|e| e.is_active() && matches!(e.kind, EffectKind::BackdropBlur { .. })) {
+        return None;
+    }
+    let mut shape = drawn.clone();
+    let own: Vec<Effect> = effects.iter().filter(|e| !matches!(e.kind, EffectKind::Shadow { .. })).cloned().collect();
+    let w = shape.width();
+    apply_effects(&own, shape.data_mut(), w, to_doc);
+    Some(shape)
+}
+
+/// Кладёт готовый слой на то, что под ним: сначала размытие фона под силуэтом `shape`,
+/// затем сам слой с его режимом наложения и прозрачностью.
+fn compose(dst: &mut Pixmap, layer: &LayerFrame, shape: Option<&Pixmap>, to_doc: Affine) {
+    if let Some(shape) = shape {
+        let w = dst.width();
+        for e in layer.effects.iter().filter(|e| e.is_active()) {
+            if let EffectKind::BackdropBlur { radius } = e.kind.clamped() {
+                spatial::backdrop(dst.data_mut(), shape.data(), w, radius, to_doc);
+            }
+        }
+    }
+    let paint = PixmapPaint {
+        opacity: layer.opacity.clamp(0.0, 1.0),
+        blend_mode: map_blend(layer.blend),
+        ..PixmapPaint::default()
+    };
+    dst.draw_pixmap(0, 0, layer.pixmap.as_ref(), &paint, Transform::identity(), None);
 }
 
 /// Рендер сцены в новый прозрачный pixmap заданного размера.
