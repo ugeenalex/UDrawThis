@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.18.4" date="2026-12-22">
+      <description>
+        <p>The canvas-bounds setting moved from Project settings to the Artboard tab of the export window as Crop.</p>
+      </description>
+    </release>
     <release version="0.18.3" date="2026-12-22">
       <description>
         <p>Canvas background: the switch turns the background on or off, the color next to it is disabled while it is off.</p>

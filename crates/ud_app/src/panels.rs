@@ -560,7 +560,7 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
         });
     }
     widgets::prop_row(ui, tr("Фон"), |ui| {
-        // тумблер «фон есть» — в первой колонке, как у «По холсту»; цвет — во второй,
+        // тумблер «фон есть» — в первой колонке, цвет — во второй,
         // недоступен, пока фон выключен
         let mut rgba = canvas.background.unwrap_or(Rgba::WHITE).to_rgba8();
         let mut on = canvas.background.is_some();
@@ -576,13 +576,6 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
         if uare_ui::controls::color_swatch(ui, &mut rgba, on).changed() && on {
             let background = Some(Rgba::from_rgba8(rgba));
             app.execute_ui_edit(vec![Box::new(SetCanvas::new(Canvas { background, ..canvas }))]);
-        }
-    });
-    // как в UKeyAnimate: «Рабочая область» экспортируется холстом или по границам рисунка
-    widgets::prop_row(ui, tr("По холсту"), |ui| {
-        let mut on = canvas.export_canvas;
-        if ui.add(uare_ui::controls::Switch::new(&mut on, "")).changed() {
-            app.execute(Box::new(SetCanvas::new(Canvas { export_canvas: on, ..canvas })));
         }
     });
 }

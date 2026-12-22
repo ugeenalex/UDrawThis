@@ -270,6 +270,9 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
     let dialog = &mut app.export_dialog;
     dialog.request_preview(doc, uid, &doc_name);
     let has_background = doc.canvas.background.is_some();
+    // «Обрезка» рабочей области — настройка документа (`Canvas::export_canvas`), правится здесь
+    let canvas = doc.canvas;
+    let mut crop = !canvas.export_canvas;
     let tabs: Vec<Tab<'_>> = ExportKind::ALL
         .iter()
         .map(|&k| Tab {
@@ -283,8 +286,12 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
     let mut preview = std::mem::take(&mut dialog.preview);
     let mut dest = std::mem::take(&mut dialog.dest[tab]);
     let action = uare_ui::export::window(ctx, &tabs, &mut tab, &mut dest, kind, &mut preview, |ui, _| {
-        settings(ui, dialog, has_background);
+        settings(ui, dialog, has_background, &mut crop);
     });
+    if crop == canvas.export_canvas {
+        app.execute(Box::new(ud_model::command::SetCanvas::new(ud_model::Canvas { export_canvas: !crop, ..canvas })));
+    }
+    let dialog = &mut app.export_dialog;
     dialog.dest[dialog.kind.index()] = dest;
     dialog.preview = preview;
     // «Каждый отдельным файлом» меняет файл на папку и обратно: путь следует за ним
@@ -325,7 +332,7 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
 
 /// Колонка настроек вкладки: формат, масштаб, поля и тумблеры. Что делает вкладка — в «?»
 /// заголовка окна, сколько файлов — на ленте предпросмотра.
-fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool) {
+fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, crop: &mut bool) {
     use uare_ui::export::{setting, setting_switch, setting_wide};
     if dialog.kind != ExportKind::Ukey {
         // формат — сегментами; расширение в «Куда» следует за ним
@@ -353,6 +360,11 @@ fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool) 
     };
     match dialog.kind {
         ExportKind::Artboard => {
+            // выкл. — размером с холст, вкл. — по границам рисунка
+            setting_switch(ui, tr("Обрезка"), crop);
+            if *crop {
+                padding(ui, &mut dialog.options);
+            }
             ui.add_enabled_ui(has_background, |ui| {
                 setting_switch(ui, tr("Фон"), &mut dialog.options.background);
             });

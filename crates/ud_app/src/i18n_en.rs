@@ -28,7 +28,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("Действуют на слой и всё, что в нём. Выключенный эффект хранит свои настройки", "Apply to the layer and everything inside it. A switched-off effect keeps its settings"),
     ("Размытие фона", "Background blur"),
     ("Сила", "Strength"),
-    ("По холсту", "Canvas bounds"),
+
     ("Обрезка", "Crop"),
     ("Видимые", "Visible only"),
     ("Раздельно", "Separate"),
