@@ -101,7 +101,6 @@ const PAIRS: &[(&str, &str)] = &[
     ("Фон", "Background"),
     ("по холсту", "to canvas"),
     ("Экспорт", "Export"),
-    ("прозрачный", "transparent"),
     ("Применить", "Apply"),
     ("Применить размер", "Apply size"),
     ("Выделение", "Selection"),
