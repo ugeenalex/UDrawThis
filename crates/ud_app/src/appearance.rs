@@ -3,7 +3,7 @@
 
 use crate::app::UDrawApp;
 use ud_model::command::SetStyle;
-use ud_model::{Command, Paint, Rgba, StrokeStyle, Style};
+use ud_model::{Command, Paint, Rgba, StrokeAlign, StrokeStyle, Style};
 
 /// Какой цвет правят квадраты цвета и образцы: заливку или обводку.
 pub use ud_model::PaintTarget as ColorTarget;
@@ -14,6 +14,7 @@ pub struct Appearance {
     pub stroke: bool,
     pub stroke_color: [f32; 4],
     pub width: f64,
+    pub align: StrokeAlign,
     pub fill: bool,
     pub fill_color: [f32; 4],
 }
@@ -34,6 +35,7 @@ impl Appearance {
             stroke: style.stroke.is_some(),
             stroke_color: style.stroke.as_ref().and_then(|s| components(&s.paint)).unwrap_or(fallback.stroke_color),
             width: style.stroke.as_ref().map_or(fallback.width, |s| s.width),
+            align: style.stroke.as_ref().map_or(fallback.align, |s| s.align),
             fill: style.fill.is_some(),
             fill_color: style.fill.as_ref().and_then(components).unwrap_or(fallback.fill_color),
         }
@@ -84,8 +86,12 @@ impl Appearance {
         }
         if self.stroke != before.stroke {
             let base = style.stroke.take().unwrap_or_else(|| template.clone());
-            style.stroke =
-                self.stroke.then(|| StrokeStyle { paint: rgba(self.stroke_color), width: self.width, ..base });
+            style.stroke = self.stroke.then(|| StrokeStyle {
+                paint: rgba(self.stroke_color),
+                width: self.width,
+                align: self.align,
+                ..base
+            });
         }
         if let Some(stroke) = &mut style.stroke {
             if self.stroke_color != before.stroke_color {
@@ -93,6 +99,9 @@ impl Appearance {
             }
             if (self.width - before.width).abs() > f64::EPSILON {
                 stroke.width = self.width;
+            }
+            if self.align != before.align {
+                stroke.align = self.align;
             }
         }
     }
@@ -105,6 +114,7 @@ fn defaults(app: &UDrawApp) -> Appearance {
         stroke: s.stroke_enabled,
         stroke_color: s.stroke_color,
         width: s.stroke_width,
+        align: s.stroke_align,
         fill: s.fill_enabled,
         fill_color: s.fill_color,
     }
@@ -118,6 +128,22 @@ pub fn current(app: &UDrawApp) -> Appearance {
         .first()
         .and_then(|&id| app.doc.doc.shape(id))
         .map_or(defaults, |(_, style)| Appearance::of(style, &defaults))
+}
+
+/// Есть ли у обводки стороны: хоть один выделенный контур замкнут и не обведён штампами.
+/// Без выделения — для новых фигур.
+#[must_use]
+pub fn alignable(app: &UDrawApp) -> bool {
+    let doc = &app.doc.doc;
+    let shapes = app.selected_shapes();
+    let stamped = |s: &StrokeStyle| {
+        s.brush.and_then(|b| doc.brush(b)).is_some_and(|b| matches!(b.kind, ud_model::BrushKind::Stamp { .. }))
+    };
+    shapes.is_empty()
+        || shapes.iter().filter_map(|&id| doc.shape(id)).any(|(geometry, style)| {
+            let probe = StrokeStyle { align: StrokeAlign::Inside, ..StrokeStyle::default() };
+            probe.align_on(&geometry.to_bezpath()) == StrokeAlign::Inside && !style.stroke.as_ref().is_some_and(stamped)
+        })
 }
 
 /// Как записать правку в историю.
@@ -139,6 +165,7 @@ pub fn apply(app: &mut UDrawApp, before: &Appearance, edit: &Appearance, kind: E
     s.stroke_enabled = edit.stroke;
     s.stroke_color = edit.stroke_color;
     s.stroke_width = edit.width;
+    s.stroke_align = edit.align;
     s.fill_enabled = edit.fill;
     s.fill_color = edit.fill_color;
     let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();

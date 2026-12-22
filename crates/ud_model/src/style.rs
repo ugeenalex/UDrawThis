@@ -1,5 +1,5 @@
 use crate::{BrushId, ImageId, Rgba};
-use kurbo::{Affine, Point, Rect, Vec2};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
 /// Краска: сплошной цвет, повторяющаяся текстура или градиент.
@@ -345,6 +345,16 @@ pub enum LineJoin {
     Bevel,
 }
 
+/// Где лежит обводка относительно контура фигуры. У незамкнутых контуров
+/// внутренней стороны нет — они всегда рисуются посередине.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StrokeAlign {
+    Outside,
+    #[default]
+    Center,
+    Inside,
+}
+
 /// Обводка: простая или кистью по контуру (`brush`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StrokeStyle {
@@ -355,11 +365,58 @@ pub struct StrokeStyle {
     /// Кисть документа; `None` — простая обводка.
     #[serde(default)]
     pub brush: Option<BrushId>,
+    #[serde(default)]
+    pub align: StrokeAlign,
+}
+
+impl StrokeStyle {
+    /// Положение, с которым обводка контура `path` рисуется на самом деле.
+    #[must_use]
+    pub fn align_on(&self, path: &BezPath) -> StrokeAlign {
+        if self.align == StrokeAlign::Center || is_closed(path) { self.align } else { StrokeAlign::Center }
+    }
+
+    /// На сколько обводка контура `path` выходит внутрь и наружу.
+    #[must_use]
+    pub fn reach(&self, path: &BezPath) -> (f64, f64) {
+        match self.align_on(path) {
+            StrokeAlign::Outside => (0.0, self.width),
+            StrokeAlign::Center => (self.width * 0.5, self.width * 0.5),
+            StrokeAlign::Inside => (self.width, 0.0),
+        }
+    }
+}
+
+/// Замкнуты ли все подпути: явно или совпавшими концами (так приходит эллипс).
+fn is_closed(path: &BezPath) -> bool {
+    const EPS: f64 = 1e-6;
+    let els = path.elements();
+    let mut start = Point::ZERO;
+    !els.is_empty()
+        && els.iter().enumerate().all(|(i, el)| {
+            if let PathEl::MoveTo(p) = el {
+                start = *p;
+            }
+            let last = els.get(i + 1).is_none_or(|next| matches!(next, PathEl::MoveTo(_)));
+            !last
+                || match el {
+                    PathEl::ClosePath => true,
+                    PathEl::MoveTo(_) => false,
+                    PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => p.distance(start) < EPS,
+                }
+        })
 }
 
 impl Default for StrokeStyle {
     fn default() -> Self {
-        Self { paint: Paint::Solid(Rgba::BLACK), width: 3.0, cap: LineCap::Round, join: LineJoin::Round, brush: None }
+        Self {
+            paint: Paint::Solid(Rgba::BLACK),
+            width: 3.0,
+            cap: LineCap::Round,
+            join: LineJoin::Round,
+            brush: None,
+            align: StrokeAlign::Center,
+        }
     }
 }
 

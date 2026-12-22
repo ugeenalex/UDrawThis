@@ -16,7 +16,7 @@ use uare_ui::menu::{self, MENU_W, Mark};
 use uare_ui::shortcuts as sc;
 use ud_model::command::SetCanvas;
 use ud_model::kurbo::Affine;
-use ud_model::{Canvas, Command, NodeId, Rgba};
+use ud_model::{Canvas, Command, NodeId, Rgba, StrokeAlign};
 use ud_tools::align::{Align, AlignTo};
 use ud_tools::transform::{about, fit_rect, selection_bounds, snapshot, transform_snapshot};
 
@@ -394,6 +394,16 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
         // Толщина вне диапазона ползунка не подрезается при показе: иначе пустая правка каждый кадр.
         let slider = uare_ui::number::Slider::new(&mut edit.width, 0.5..=100.0).clamping(egui::SliderClamping::Edits);
         ui.add(slider.logarithmic(true).suffix(" px").max_decimals(1));
+    });
+    widgets::prop_row(ui, tr("Положение"), |ui| {
+        let options = [
+            (StrokeAlign::Outside, tr("Снаружи")),
+            (StrokeAlign::Center, tr("Центр")),
+            (StrokeAlign::Inside, tr("Внутри")),
+        ];
+        ui.add_enabled_ui(edit.stroke && appearance::alignable(app), |ui| {
+            uare_ui::controls::segmented_grid(ui, &mut edit.align, &options);
+        });
     });
     appearance::apply(app, &before, &edit, EditKind::Gesture);
 }

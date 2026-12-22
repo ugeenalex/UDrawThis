@@ -1,4 +1,4 @@
-use ud_model::{BrushId, Document, LineCap, LineJoin, Paint, Rgba, StrokeStyle, Style};
+use ud_model::{BrushId, Document, LineCap, LineJoin, Paint, Rgba, StrokeAlign, StrokeStyle, Style};
 use ud_tools::ShapeParams;
 
 /// Параметры новых фигур из панели «Инструмент».
@@ -7,6 +7,7 @@ pub struct ToolSettings {
     pub stroke_enabled: bool,
     pub stroke_color: [f32; 4],
     pub stroke_width: f64,
+    pub stroke_align: StrokeAlign,
     pub fill_enabled: bool,
     pub fill_color: [f32; 4],
     pub smoothing: f64,
@@ -30,6 +31,7 @@ impl Default for ToolSettings {
             stroke_enabled: true,
             stroke_color: [0.1, 0.1, 0.12, 1.0],
             stroke_width: 4.0,
+            stroke_align: StrokeAlign::default(),
             fill_enabled: false,
             fill_color: [0.95, 0.55, 0.25, 1.0],
             smoothing: 0.5,
@@ -62,6 +64,7 @@ impl ToolSettings {
                 cap: LineCap::Round,
                 join: LineJoin::Round,
                 brush: self.brush.filter(|&id| doc.brush(id).is_some()),
+                align: self.stroke_align,
             }),
             ..Style::default()
         }

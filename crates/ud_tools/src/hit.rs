@@ -31,18 +31,21 @@ pub fn distance_sq_to_path(path: &BezPath, pos: Point) -> f64 {
 pub fn hits_shape(doc: &Document, id: NodeId, pos: Point, tol: f64) -> bool {
     let Some((geometry, style)) = doc.shape(id) else { return false };
     let path = geometry.to_bezpath();
-    if !path.bounding_box().inflate(tol + stroke_half(style), tol + stroke_half(style)).contains(pos) {
+    let (inner, outer) = stroke_reach(style, &path);
+    if !path.bounding_box().inflate(tol + outer, tol + outer).contains(pos) {
         return false;
     }
-    if style.fill.is_some() && closed_subpaths(&path).contains(pos) {
+    let inside = closed_subpaths(&path).contains(pos);
+    if inside && style.fill.is_some() {
         return true;
     }
-    let reach = stroke_half(style) + tol;
+    let reach = tol + if inside { inner } else { outer };
     distance_sq_to_path(&path, pos) <= reach * reach
 }
 
-fn stroke_half(style: &ud_model::Style) -> f64 {
-    style.stroke.as_ref().map_or(0.0, |s| s.width * 0.5)
+/// Вылет обводки внутрь и наружу контура.
+fn stroke_reach(style: &ud_model::Style, path: &BezPath) -> (f64, f64) {
+    style.stroke.as_ref().map_or((0.0, 0.0), |s| s.reach(path))
 }
 
 /// Верхняя редактируемая фигура под курсором.
@@ -93,8 +96,9 @@ pub fn shape_at_interior(doc: &Document, scope: Option<NodeId>, pos: Point, tol:
 #[must_use]
 pub fn shape_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
     let (geometry, style) = doc.shape(id)?;
-    let half = stroke_half(style);
-    Some(geometry.to_bezpath().bounding_box().inflate(half, half))
+    let path = geometry.to_bezpath();
+    let (_, outer) = stroke_reach(style, &path);
+    Some(path.bounding_box().inflate(outer, outer))
 }
 
 /// Габариты объекта (фигуры или группы) с учётом обводки.

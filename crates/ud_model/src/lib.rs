@@ -31,7 +31,8 @@ pub use image::{ImageAsset, ImageId, Pixels};
 pub use node::{Node, NodeKind, NodeProps};
 pub use primitive::{CornerInfo, MAX_PINCH, MAX_SIDES, Primitive};
 pub use style::{
-    FillRule, Gradient, GradientKind, GradientStop, LineCap, LineJoin, Paint, PaintTarget, StrokeStyle, Style, Texture,
+    FillRule, Gradient, GradientKind, GradientStop, LineCap, LineJoin, Paint, PaintTarget, StrokeAlign, StrokeStyle,
+    Style, Texture,
 };
 
 /// Реэкспорт геометрии, чтобы зависимые крейты брали ту же версию kurbo.

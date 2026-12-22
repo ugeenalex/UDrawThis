@@ -263,6 +263,7 @@ fn svg_path(path: &resvg_usvg::Path, opacity: f32) -> Option<Node> {
                 _ => LineJoin::Miter,
             },
             brush: None,
+            align: ud_model::StrokeAlign::Center,
         })
     });
     if fill.is_none() && stroke.is_none() {

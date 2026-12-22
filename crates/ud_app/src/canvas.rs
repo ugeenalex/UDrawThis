@@ -10,7 +10,7 @@ use crate::theme;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use eframe::egui_wgpu;
 use kurbo::{Affine, BezPath, PathEl, Point};
-use ud_model::{Document, Guides, NodeId, Rgba};
+use ud_model::{Document, Guides, NodeId, Rgba, StrokeAlign};
 use ud_tools::gradient::GradientPart;
 use ud_tools::{GradientOverlay, InputEvent, Modifiers, Overlay, OverlayHandle, PointerEvent, SnapLine, Snapper};
 
@@ -440,13 +440,14 @@ impl CanvasView {
                 let w = (s.width * self.view.zoom).max(1.0) as f32;
                 (Color32::from_rgba_unmultiplied(r, g, b, a), w)
             });
+            let align = style.stroke.as_ref().map_or(StrokeAlign::Center, |s| s.align_on(path));
             let pressure = ud_brush::PressureProfile::from_samples(&overlay.preview_samples);
             for line in polylines(path, tolerance) {
                 let points: Vec<Pos2> = line.into_iter().map(to_screen).collect();
                 match &pressure {
                     Some(profile) => paint_pressure_line(painter, &points, width, color, profile),
                     None => {
-                        painter.add(egui::Shape::line(points, Stroke::new(width, color)));
+                        painter.add(preview_line(points, Stroke::new(width, color), align));
                     }
                 }
             }
@@ -532,6 +533,26 @@ fn paint_gradient_axis(painter: &egui::Painter, g: &GradientOverlay, to_screen: 
     painter.circle(start, 5.0 + grow(GradientPart::Start), palette.handle_fill, guide);
     let r = Rect::from_center_size(end, Vec2::splat(9.0 + 2.0 * grow(GradientPart::End)));
     painter.rect(r, 1.0, palette.handle_fill, guide, egui::StrokeKind::Middle);
+}
+
+/// Линия предпросмотра; у обводки внутри или снаружи контур `points` замкнут.
+fn preview_line(mut points: Vec<Pos2>, stroke: Stroke, align: StrokeAlign) -> egui::Shape {
+    let kind = match align {
+        StrokeAlign::Center => return egui::Shape::line(points, stroke),
+        StrokeAlign::Outside => egui::StrokeKind::Outside,
+        StrokeAlign::Inside => egui::StrokeKind::Inside,
+    };
+    if let [first, .., last] = points[..]
+        && first.distance(last) < 0.01
+    {
+        points.pop();
+    }
+    // egui считает стороны по обходу по часовой стрелке
+    let doubled_area: f32 = points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+    if doubled_area < 0.0 {
+        points.reverse();
+    }
+    egui::Shape::closed_line(points, egui::epaint::PathStroke::from(stroke).with_kind(kind))
 }
 
 /// Разбивает путь на ломаные по подпутям.

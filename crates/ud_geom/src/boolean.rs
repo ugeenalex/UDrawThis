@@ -46,6 +46,14 @@ const CORNER_COS: f64 = 0.766; // cos 40°
 /// Незамкнутые подпути замыкаются, как при заливке.
 #[must_use]
 pub fn region(path: &BezPath, even_odd: bool, tolerance: f64) -> Region {
+    let contours = polylines(path, tolerance);
+    let rule = if even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
+    // Самоналожение вычищается операцией «только субъект» с правилом заливки фигуры.
+    contours.overlay(&Vec::<Vec<[f64; 2]>>::new(), OverlayRule::Subject, rule)
+}
+
+/// Замкнутые ломаные подпутей.
+fn polylines(path: &BezPath, tolerance: f64) -> Vec<Vec<[f64; 2]>> {
     let mut contours: Vec<Vec<[f64; 2]>> = Vec::new();
     kurbo::flatten(path.iter(), tolerance, |el| match el {
         PathEl::MoveTo(p) => contours.push(vec![[p.x, p.y]]),
@@ -57,9 +65,22 @@ pub fn region(path: &BezPath, even_odd: bool, tolerance: f64) -> Region {
         _ => {}
     });
     contours.retain(|c| c.len() >= 3);
-    let rule = if even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
-    // Самоналожение вычищается операцией «только субъект» с правилом заливки фигуры.
-    contours.overlay(&Vec::<Vec<[f64; 2]>>::new(), OverlayRule::Subject, rule)
+    contours
+}
+
+/// Операция над двумя путями одним проходом — без отдельной чистки самоналожений у путей
+/// с ненулевым правилом. `even_odd` — правило заливки первого и второго пути.
+/// Дыры результата обходятся в обратную сторону: его можно заливать по ненулевому правилу.
+#[must_use]
+pub fn combine_paths(a: &BezPath, b: &BezPath, even_odd: [bool; 2], op: BoolOp, tolerance: f64) -> Region {
+    let contours = |path: &BezPath, even_odd: bool| {
+        if even_odd {
+            region(path, true, tolerance).into_iter().flatten().collect()
+        } else {
+            polylines(path, tolerance)
+        }
+    };
+    contours(a, even_odd[0]).overlay(&contours(b, even_odd[1]), op.rule(), FillRule::NonZero)
 }
 
 /// Сводит области операцией `op`; `regions` — снизу вверх.
