@@ -170,7 +170,7 @@ impl SelectTool {
                     }
                     None => p.pos,
                 };
-                let a = scale_affine(*handle, *bounds, pos, p.mods.shift, p.mods.alt);
+                let a = scale_affine(*handle, *bounds, pos, p.mods.shift != ctx.keep_proportions, p.mods.alt);
                 transform_snapshot("масштаб", original, a)
                     .map_or_else(ToolOutput::default, |cmd| ToolOutput::command(cmd).grouped(*group))
             }
@@ -245,7 +245,7 @@ fn resize_cursor(dir: HandleDir) -> ToolCursor {
 }
 
 /// Масштаб за ручку `handle`: неподвижна противоположная ручка (с Alt — центр),
-/// с Shift угловая ручка сохраняет пропорции.
+/// с `uniform` пропорции сохраняются: у боковой ручки вторая сторона тянется за первой.
 fn scale_affine(handle: HandleDir, bounds: Rect, pos: Point, uniform: bool, from_center: bool) -> Affine {
     let anchor = if from_center { bounds.center() } else { handle.opposite().point(bounds) };
     let grabbed = handle.point(bounds);
@@ -259,8 +259,13 @@ fn scale_affine(handle: HandleDir, bounds: Rect, pos: Point, uniform: bool, from
     };
     let mut sx = factor(handle.x, pos.x, grabbed.x, anchor.x);
     let mut sy = factor(handle.y, pos.y, grabbed.y, anchor.y);
-    if uniform && handle.is_corner() {
-        let k = sx.abs().max(sy.abs());
+    if uniform {
+        // у боковой ручки ведёт её ось, а не нетронутая единица на другой
+        let k = match (handle.x, handle.y) {
+            (_, 0) => sx.abs(),
+            (0, _) => sy.abs(),
+            _ => sx.abs().max(sy.abs()),
+        };
         sx = k.copysign(sx);
         sy = k.copysign(sy);
     }
@@ -273,7 +278,7 @@ impl Tool for SelectTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести (Alt — копию, Shift — по оси, Ctrl — без привязки) или выбрать рамкой. Стрелки — сдвиг на 1 px (Shift — на 10). Двойной клик — войти в группу. Ручки рамки — размер (Shift — пропорционально, Alt — от центра), за углом — поворот (Shift — шаг 15°). Кружки в углах — скругление всех углов (один угол — в «Редакторе точек»). Delete — удалить."
+        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести (Alt — копию, Shift — по оси, Ctrl — без привязки) или выбрать рамкой. Стрелки — сдвиг на 1 px (Shift — на 10). Двойной клик — войти в группу. Ручки рамки — размер (Shift — пропорционально, а при включённом замке у «Размера» — свободно, Alt — от центра), за углом — поворот (Shift — шаг 15°). Кружки в углах — скругление всех углов (один угол — в «Редакторе точек»). Delete — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
@@ -362,6 +367,19 @@ mod tests {
         let a = scale_affine(HandleDir { x: 1, y: 1 }, bounds, Point::new(20.0, 30.0), false, false);
         assert!((a * Point::ZERO - Point::ZERO).hypot() < 1e-9);
         assert!((a * Point::new(10.0, 20.0) - Point::new(20.0, 30.0)).hypot() < 1e-9);
+    }
+
+    #[test]
+    fn uniform_edge_scales_both_axes() {
+        let bounds = Rect::new(0.0, 0.0, 10.0, 20.0);
+        // Вправо вдвое и влево вдвое меньше: высота следует, середина левого края на месте.
+        for (to, k) in [(20.0, 2.0), (5.0, 0.5)] {
+            let a = scale_affine(HandleDir { x: 1, y: 0 }, bounds, Point::new(to, 99.0), true, false);
+            assert!((a * Point::new(0.0, 10.0) - Point::new(0.0, 10.0)).hypot() < 1e-9);
+            assert!((a * Point::new(10.0, 20.0) - Point::new(to, 10.0 + 10.0 * k)).hypot() < 1e-9);
+        }
+        let a = scale_affine(HandleDir { x: 0, y: 1 }, bounds, Point::new(99.0, 10.0), true, false);
+        assert!((a * Point::new(10.0, 20.0) - Point::new(7.5, 10.0)).hypot() < 1e-9);
     }
 
     #[test]

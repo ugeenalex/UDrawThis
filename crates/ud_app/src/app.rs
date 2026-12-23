@@ -802,6 +802,7 @@ fn tool_ctx(app: &UDrawApp, kind: ToolKind) -> ToolCtx<'_> {
         selection: &app.selection,
         isolation: app.isolation,
         merged: app.merged_selection,
+        keep_proportions: app.settings.size_lock,
         shape: app.settings.shape_params(kind == ToolKind::Rectangle),
         corner: app.active_corner(),
         snap: app.snapper(),

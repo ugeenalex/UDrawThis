@@ -16,6 +16,7 @@ fn ctx(doc: &Document) -> ToolCtx<'_> {
         selection: &[],
         isolation: None,
         merged: false,
+        keep_proportions: false,
         shape: ShapeParams::default(),
         corner: None,
         snap: None,
@@ -143,6 +144,36 @@ fn locked_or_hidden_folder_rejects_drawing() {
     assert_eq!(status(&doc), None);
     doc.set_visible(folder, false).unwrap();
     assert_eq!(status(&doc).unwrap(), "Папка «F» скрыта");
+}
+
+#[test]
+fn size_lock_applies_to_frame_handles() {
+    use ud_model::{Node, Primitive, command::AddNode};
+    use ud_tools::SelectTool;
+    // Ручка правого края рамки 100×50 тянется на 200: замок и Shift по отдельности
+    // сохраняют пропорции, вместе — отменяют друг друга.
+    for (lock, shift, height) in [(false, false, 50.0), (true, false, 100.0), (false, true, 100.0), (true, true, 50.0)]
+    {
+        let mut doc = Document::default();
+        let layer = doc.layers()[0];
+        let rect = Geometry::Primitive(Primitive::rect(kurbo::Rect::new(0.0, 0.0, 100.0, 50.0)));
+        let add = AddNode::new("", Node::shape("r", rect, Style::default()), Some(layer), None);
+        History::default().execute(&mut doc, Box::new(add)).unwrap();
+        let selection = [doc.children_of(Some(layer))[0]];
+        let mut tool = SelectTool::default();
+        let mods = Modifiers { shift, ..Modifiers::default() };
+        let mut send = |doc: &mut Document, event: InputEvent| {
+            let ctx = ToolCtx { selection: &selection, keep_proportions: lock, ..ctx(doc) };
+            let out = tool.on_event(&event, &ctx);
+            for mut command in out.commands {
+                command.apply(doc).unwrap();
+            }
+        };
+        send(&mut doc, InputEvent::Down(PointerEvent { mods, ..ev(100.0, 25.0) }));
+        send(&mut doc, InputEvent::Move { ev: PointerEvent { mods, ..ev(200.0, 25.0) }, pressed: true });
+        let b = kurbo::Shape::bounding_box(&doc.shape(selection[0]).unwrap().0.to_bezpath());
+        assert!((b.width() - 200.0).abs() < 1e-6 && (b.height() - height).abs() < 1e-6, "{lock} {shift} {b:?}");
+    }
 }
 
 #[test]

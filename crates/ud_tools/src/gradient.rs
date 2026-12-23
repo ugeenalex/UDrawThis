@@ -398,6 +398,7 @@ mod tests {
             selection,
             isolation: None,
             merged: false,
+            keep_proportions: false,
             shape: ShapeParams::default(),
             corner: None,
             snap: None,
