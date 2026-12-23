@@ -11,6 +11,10 @@ pub struct Node {
     /// Непрозрачность 0..=1.
     pub opacity: f32,
     pub blend: BlendMode,
+    /// Поворот объекта, градусы (см. [`Node::angle`]). Сама геометрия хранится уже повёрнутой.
+    /// `None` — файл старой версии: угол восстанавливает [`crate::Document::restore_angles`].
+    #[serde(default)]
+    pub(crate) angle: Option<f64>,
     pub kind: NodeKind,
 }
 
@@ -101,8 +105,21 @@ impl Node {
             locked: false,
             opacity: 1.0,
             blend: BlendMode::Normal,
+            angle: Some(0.0),
             kind,
         }
+    }
+
+    /// Поворот объекта, градусы по часовой, −180..=180: на сколько он повёрнут всеми способами.
+    #[must_use]
+    pub fn angle(&self) -> f64 {
+        self.angle.unwrap_or(0.0)
+    }
+
+    #[must_use]
+    pub const fn with_angle(mut self, degrees: f64) -> Self {
+        self.angle = Some(degrees);
+        self
     }
 
     #[must_use]

@@ -2,7 +2,7 @@
 
 use kurbo::{Affine, Point, Rect, Shape, Vec2};
 use ud_model::command::SetGeometries;
-use ud_model::{Document, Geometry, NodeId, Style};
+use ud_model::{Document, Geometry, Node, NodeId, Style, turned};
 
 /// Ручка рамки: направление от центра по осям, каждая компонента −1, 0 или 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,35 +58,85 @@ pub fn selection_bounds(doc: &Document, ids: &[NodeId]) -> Option<Rect> {
         .reduce(|a, b| a.union(b))
 }
 
-/// Снимок фигуры для трансформации: геометрия и стиль (текстуры едут с фигурой).
-pub type ShapeSnapshot = (NodeId, Geometry, Style);
+/// Исходное состояние выделения: от него считается каждый шаг жеста.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    /// Редактируемые фигуры: геометрия и стиль (текстуры едут с фигурой).
+    shapes: Vec<(NodeId, Geometry, Style)>,
+    /// Углы этих фигур и групп выделения.
+    angles: Vec<(NodeId, f64)>,
+    /// Угол выделения, как в панели.
+    pub angle: f64,
+}
 
-/// Исходное состояние редактируемых фигур: от него считается каждый шаг жеста.
 #[must_use]
-pub fn snapshot(doc: &Document, ids: &[NodeId]) -> Vec<ShapeSnapshot> {
-    doc.expand_shapes(ids)
+pub fn snapshot(doc: &Document, ids: &[NodeId]) -> Snapshot {
+    fn groups(doc: &Document, ids: &[NodeId], out: &mut Vec<NodeId>) {
+        for &id in ids.iter().filter(|&&id| doc.node(id).is_some_and(Node::is_group)) {
+            out.push(id);
+            groups(doc, doc.children_of(Some(id)), out);
+        }
+    }
+    let shapes: Vec<_> = doc
+        .expand_shapes(ids)
         .iter()
         .filter(|&&id| doc.is_editable(id))
         .filter_map(|&id| doc.shape(id).map(|(g, s)| (id, g.clone(), s.clone())))
-        .collect()
+        .collect();
+    let mut turned = Vec::new();
+    groups(doc, ids, &mut turned);
+    turned.retain(|&id| doc.is_editable(id));
+    turned.extend(shapes.iter().map(|s| s.0));
+    let angles = turned.into_iter().filter_map(|id| Some((id, doc.node(id)?.angle()))).collect();
+    Snapshot { shapes, angles, angle: selection_angle(doc, ids) }
 }
 
-/// Команда, которая переводит снимок в преобразованное состояние.
+/// Команда, которая переводит снимок в преобразованное состояние вместе с углами объектов:
+/// через неё идут и мышь, и панель, и меню, поэтому поворот у них один.
 #[must_use]
-pub fn transform_snapshot(label: &'static str, items: &[ShapeSnapshot], a: Affine) -> Option<SetGeometries> {
-    (!items.is_empty()).then(|| {
+pub fn transform_snapshot(label: &'static str, from: &Snapshot, a: Affine) -> Option<SetGeometries> {
+    (!from.shapes.is_empty()).then(|| {
         SetGeometries::new(
             label,
-            items.iter().map(|(id, g, s)| (*id, g.transformed(a), s.clone().transformed(a))).collect(),
+            from.shapes.iter().map(|(id, g, s)| (*id, g.transformed(a), s.clone().transformed(a))).collect(),
+            from.angles.iter().map(|&(id, angle)| (id, turned(angle, a))).collect(),
         )
     })
 }
 
-/// Преобразование выделения вокруг центра его габаритов (поворот, отражение из меню).
+/// Угол выделения для панели: у нескольких объектов — первого.
 #[must_use]
-pub fn transform_about_center(doc: &Document, ids: &[NodeId], label: &'static str, a: Affine) -> Option<SetGeometries> {
+pub fn selection_angle(doc: &Document, ids: &[NodeId]) -> f64 {
+    ids.first().and_then(|&id| doc.node(id)).map_or(0.0, Node::angle)
+}
+
+/// Центр поворота: середина габаритов выделения в его собственных осях. Середина обычной
+/// рамки у несимметричной фигуры сдвигается вместе с поворотом, и поворот туда и обратно
+/// уводил бы её с места.
+#[must_use]
+pub fn rotation_center(doc: &Document, ids: &[NodeId]) -> Option<Point> {
+    let angle = selection_angle(doc, ids).to_radians();
+    let upright = Affine::rotate(-angle);
+    doc.expand_shapes(ids)
+        .iter()
+        .filter(|&&id| doc.is_editable(id))
+        .filter_map(|&id| doc.shape(id).map(|(g, _)| (upright * g.to_bezpath()).bounding_box()))
+        .reduce(|a, b| a.union(b))
+        .map(|r| Affine::rotate(angle) * r.center())
+}
+
+/// Поворот выделения на `degrees` вокруг [`rotation_center`].
+#[must_use]
+pub fn rotate_by(doc: &Document, ids: &[NodeId], degrees: f64) -> Option<SetGeometries> {
+    let center = rotation_center(doc, ids)?.to_vec2();
+    transform_snapshot("поворот", &snapshot(doc, ids), about(center, Affine::rotate(degrees.to_radians())))
+}
+
+/// Отражение выделения вокруг центра его габаритов: рамка остаётся на месте.
+#[must_use]
+pub fn mirror(doc: &Document, ids: &[NodeId], a: Affine) -> Option<SetGeometries> {
     let center = selection_bounds(doc, ids)?.center().to_vec2();
-    transform_snapshot(label, &snapshot(doc, ids), about(center, a))
+    transform_snapshot("отражение", &snapshot(doc, ids), about(center, a))
 }
 
 /// `a`, применённое вокруг точки `center`.

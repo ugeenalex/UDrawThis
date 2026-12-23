@@ -74,8 +74,6 @@ pub struct UDrawApp {
     pub(crate) clipboard_note: Option<String>,
     /// Вершина фигуры, выбранная «Редактором точек» для скругления одного угла.
     pub(crate) corner: Option<(NodeId, usize)>,
-    /// Поворот из поля «Поворот» для текущего выделения.
-    pub(crate) rotation_field: Option<(Vec<NodeId>, f64)>,
     pub(crate) status: Status,
     pub(crate) pending: Option<PendingAction>,
     pub(crate) tabs: Tabs,
@@ -132,7 +130,6 @@ impl UDrawApp {
             clipboard: None,
             clipboard_note: None,
             corner: None,
-            rotation_field: None,
             status: Status::default(),
             pending: None,
             tabs: Tabs::default(),

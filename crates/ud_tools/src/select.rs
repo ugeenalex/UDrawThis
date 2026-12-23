@@ -1,6 +1,6 @@
 use crate::corners::{self, CornerGrab, Corners};
 use crate::hit::{object_bounds, shape_at, shapes_in_rect};
-use crate::transform::{HandleDir, ShapeSnapshot, about, selection_bounds, snapshot, transform_snapshot};
+use crate::transform::{HandleDir, Snapshot, about, rotation_center, selection_bounds, snapshot, transform_snapshot};
 use crate::{
     InputEvent, Overlay, OverlayHandle, PointerEvent, SnapLine, Tool, ToolCtx, ToolCursor, ToolKey, ToolOutput,
     next_group,
@@ -36,9 +36,9 @@ enum Gesture {
     /// Рамка; `additive` — добавить к текущему выделению (Shift).
     Marquee { start: Point, end: Point, additive: bool },
     /// Масштаб за ручку; геометрия считается от исходной, чтобы не копить ошибку.
-    Scale { handle: HandleDir, bounds: Rect, original: Vec<ShapeSnapshot>, group: GroupKey },
-    /// Поворот вокруг центра рамки.
-    Rotate { center: Point, start: f64, original: Vec<ShapeSnapshot>, group: GroupKey },
+    Scale { handle: HandleDir, bounds: Rect, original: Snapshot, group: GroupKey },
+    /// Поворот вокруг центра выделения.
+    Rotate { center: Point, start: f64, original: Snapshot, group: GroupKey },
     /// Точка скругления: скругляет все углы фигуры разом.
     Corner { grab: CornerGrab, group: GroupKey },
 }
@@ -90,7 +90,7 @@ impl SelectTool {
             self.gesture = Some(match grip {
                 Grip::Scale(handle) => Gesture::Scale { handle, bounds, original, group },
                 Grip::Rotate => {
-                    let center = bounds.center();
+                    let center = rotation_center(ctx.doc, ctx.selection).unwrap_or_else(|| bounds.center());
                     Gesture::Rotate { center, start: angle(center, p.pos), original, group }
                 }
             });
@@ -177,7 +177,9 @@ impl SelectTool {
             Some(Gesture::Rotate { center, start, original, group }) => {
                 let mut turn = angle(*center, p.pos) - *start;
                 if p.mods.shift {
-                    turn = (turn / ROTATE_SNAP).round() * ROTATE_SNAP;
+                    // к круглому углу приводится сам объект, а не пройденный поворот
+                    let was = original.angle.to_radians();
+                    turn = ((was + turn) / ROTATE_SNAP).round() * ROTATE_SNAP - was;
                 }
                 let a = about(center.to_vec2(), Affine::rotate(turn));
                 transform_snapshot("поворот", original, a)

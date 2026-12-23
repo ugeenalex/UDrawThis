@@ -429,12 +429,14 @@ impl Command for SetGeometry {
 pub struct SetGeometries {
     label: &'static str,
     items: Vec<(NodeId, Geometry, Style)>,
+    /// Новые углы повёрнутых фигур и групп.
+    angles: Vec<(NodeId, f64)>,
 }
 
 impl SetGeometries {
     #[must_use]
-    pub fn new(label: &'static str, items: Vec<(NodeId, Geometry, Style)>) -> Self {
-        Self { label, items }
+    pub const fn new(label: &'static str, items: Vec<(NodeId, Geometry, Style)>, angles: Vec<(NodeId, f64)>) -> Self {
+        Self { label, items, angles }
     }
 
     fn swap(&mut self, doc: &mut Document) -> Result<(), CommandError> {
@@ -442,6 +444,11 @@ impl SetGeometries {
             let (g, s) = doc.shape_mut(*id)?;
             std::mem::swap(g, geometry);
             std::mem::swap(s, style);
+        }
+        for (id, angle) in &mut self.angles {
+            let node = doc.node_mut(*id)?;
+            let old = node.angle();
+            node.angle = Some(std::mem::replace(angle, old));
         }
         doc.touch();
         Ok(())

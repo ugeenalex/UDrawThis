@@ -567,6 +567,14 @@ impl Document {
         Ok(old)
     }
 
+    /// Углы объектов из файла старой версии, где они не записаны: по форме фигуры.
+    pub fn restore_angles(&mut self) {
+        for node in self.nodes.values_mut().filter(|n| n.angle.is_none()) {
+            let guess = if let NodeKind::Shape { geometry, .. } = &node.kind { geometry.guess_angle() } else { 0.0 };
+            node.angle = Some(guess);
+        }
+    }
+
     /// Проверка целостности дерева после загрузки файла.
     pub fn validate(&self) -> Result<(), DocumentError> {
         let mut reachable = 0usize;

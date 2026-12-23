@@ -94,7 +94,6 @@ impl UDrawApp {
         self.merged_selection = session.merged_selection;
         self.isolation = session.isolation;
         self.layers_panel = session.layers_panel;
-        self.rotation_field = None;
         self.tools.gradient_mut().set_active_stop(None);
         // Миниатюры кистей помнят ключи кистей прошлого документа.
         self.brushes_panel = crate::brushes::BrushesPanel::default();

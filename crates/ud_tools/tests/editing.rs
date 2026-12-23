@@ -578,3 +578,52 @@ fn node_tool_selects_several_rectangle_corners() {
     h.drag(&mut tool, Point::new(0.0, 0.0), Point::new(-30.0, 0.0), NONE);
     assert_eq!(xs(&h), vec![-30.0, -30.0, 100.0, 100.0]);
 }
+
+#[test]
+fn mouse_panel_and_undo_share_one_angle() {
+    use kurbo::ParamCurve;
+    use ud_tools::transform::{mirror, rotate_by, rotation_center, selection_angle};
+    let mut h = Harness::new();
+    // несимметричная фигура: середина её рамки при повороте смещается, центр поворота — нет
+    let path = kurbo::BezPath::from_svg("M0 0 L20 0 L0 20 Z").unwrap();
+    let a = h.add(Geometry::Bezier(ud_model::BezierPath::from_bezpath(&path)), filled());
+    h.selection = vec![a];
+    let start = h.geometry(a);
+    let mut tool = SelectTool::default();
+    h.drag(&mut tool, Point::new(30.0, -10.0), Point::new(30.0, 30.0), NONE);
+    assert!((selection_angle(&h.doc, &[a]) - 90.0).abs() < 1e-6, "мышь меняет угол объекта");
+    h.history.undo(&mut h.doc).unwrap();
+    assert_eq!(selection_angle(&h.doc, &[a]), 0.0, "отмена возвращает и угол");
+    h.history.redo(&mut h.doc).unwrap();
+
+    // панель: 90 → 30 → 0 возвращает фигуру точно на место
+    let center = rotation_center(&h.doc, &[a]).unwrap();
+    for to in [30.0, 0.0] {
+        let turn = to - selection_angle(&h.doc, &[a]);
+        let command = rotate_by(&h.doc, &[a], turn).unwrap();
+        h.history.execute(&mut h.doc, Box::new(command)).unwrap();
+        assert!((rotation_center(&h.doc, &[a]).unwrap() - center).hypot() < 1e-6);
+        assert!((selection_angle(&h.doc, &[a]) - to).abs() < 1e-6);
+    }
+    let (now, was) = (h.geometry(a).to_bezpath(), start.to_bezpath());
+    assert!(now.segments().zip(was.segments()).all(|(n, w)| (n.start() - w.start()).hypot() < 1e-6), "{now:?}");
+
+    let command = rotate_by(&h.doc, &[a], 40.0).unwrap();
+    h.history.execute(&mut h.doc, Box::new(command)).unwrap();
+    let command = mirror(&h.doc, &[a], kurbo::Affine::FLIP_X).unwrap();
+    h.history.execute(&mut h.doc, Box::new(command)).unwrap();
+    assert!((selection_angle(&h.doc, &[a]) + 40.0).abs() < 1e-6, "отражение меняет знак угла");
+}
+
+#[test]
+fn shift_turns_the_object_to_a_round_angle() {
+    let mut h = Harness::new();
+    let a = h.add(rect(0.0, 0.0), filled());
+    h.selection = vec![a];
+    let turn = ud_tools::transform::rotate_by(&h.doc, &[a], 7.0).unwrap();
+    h.history.execute(&mut h.doc, Box::new(turn)).unwrap();
+    let mut tool = SelectTool::default();
+    h.drag(&mut tool, Point::new(30.0, -10.0), Point::new(34.0, 6.0), Modifiers { shift: true, ..NONE });
+    let angle = ud_tools::transform::selection_angle(&h.doc, &[a]);
+    assert!((angle / 15.0 - (angle / 15.0).round()).abs() < 1e-6 && angle.abs() > 1.0, "{angle}");
+}

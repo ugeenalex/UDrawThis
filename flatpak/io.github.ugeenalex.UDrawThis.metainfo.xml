@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.22.1" date="2026-12-24">
+      <description>
+        <p>Rotation is a property of the object: the mouse, the panel, the menu and undo all change the same angle.</p>
+      </description>
+    </release>
     <release version="0.22.0" date="2026-12-23">
       <description>
         <p>Mask layers: any layer can clip the layers nested in it. Pathfinder keeps the original curves: straight edges stay straight and every joint gets a node.</p>

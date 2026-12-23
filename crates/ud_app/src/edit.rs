@@ -4,13 +4,12 @@
 use crate::app::UDrawApp;
 use crate::i18n::{tf, tr};
 use eframe::egui;
-use std::f64::consts::{FRAC_PI_2, PI};
 use uare_ui::menu::submenu;
 use uare_ui::shortcuts as sc;
 use ud_model::command::{AddNode, RemoveNode, ReorderChildren, ReparentNode, TranslateNodes};
 use ud_model::kurbo::{Affine, Point, Vec2};
 use ud_model::{Command, Document, GroupKey, Node, NodeId, NodeTree};
-use ud_tools::transform::transform_about_center;
+use ud_tools::transform::{mirror, rotate_by};
 
 /// Сдвиг копии по Ctrl+D, чтобы она не легла ровно на оригинал.
 const DUPLICATE_OFFSET: f64 = 10.0;
@@ -109,6 +108,14 @@ fn objects_in_paint_order(doc: &Document, ids: &[NodeId]) -> Vec<NodeId> {
 /// Копии выделенных объектов (с содержимым групп) в порядке отрисовки.
 fn selection_trees(doc: &Document, ids: &[NodeId]) -> Vec<NodeTree> {
     objects_in_paint_order(doc, ids).into_iter().filter_map(|id| doc.tree(id)).collect()
+}
+
+/// Поворот или отражение выделения из меню и панели.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Turn {
+    /// На столько градусов по часовой.
+    By(f64),
+    Mirror(Affine),
 }
 
 impl UDrawApp {
@@ -343,9 +350,14 @@ impl UDrawApp {
         self.execute_all(commands, None);
     }
 
-    /// Поворот или отражение выделения вокруг центра его габаритов.
-    pub(crate) fn transform_selection(&mut self, label: &'static str, a: Affine) {
-        if let Some(cmd) = transform_about_center(&self.doc.doc, &self.selection, label, a) {
+    /// Поворот или отражение выделения на месте.
+    pub(crate) fn turn_selection(&mut self, turn: Turn) {
+        let (doc, ids) = (&self.doc.doc, &self.selection);
+        let cmd = match turn {
+            Turn::By(degrees) => rotate_by(doc, ids, degrees),
+            Turn::Mirror(a) => mirror(doc, ids, a),
+        };
+        if let Some(cmd) = cmd {
             self.execute(Box::new(cmd));
         }
     }
@@ -457,16 +469,15 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
     ui.separator();
     ui.add_enabled_ui(has, |ui| {
         submenu(ui, tr("Трансформировать"), |ui| {
-            let transforms: [(&str, &'static str, Affine); 5] = [
-                ("Повернуть на 90° по часовой", "поворот", Affine::rotate(FRAC_PI_2)),
-                ("Повернуть на 90° против часовой", "поворот", Affine::rotate(-FRAC_PI_2)),
-                ("Повернуть на 180°", "поворот", Affine::rotate(PI)),
-                ("Отразить по горизонтали", "отражение", Affine::FLIP_X),
-                ("Отразить по вертикали", "отражение", Affine::FLIP_Y),
-            ];
-            for (text, label, a) in transforms {
+            for (text, turn) in [
+                ("Повернуть на 90° по часовой", Turn::By(90.0)),
+                ("Повернуть на 90° против часовой", Turn::By(-90.0)),
+                ("Повернуть на 180°", Turn::By(180.0)),
+                ("Отразить по горизонтали", Turn::Mirror(Affine::FLIP_X)),
+                ("Отразить по вертикали", Turn::Mirror(Affine::FLIP_Y)),
+            ] {
                 if item(ui, true, text, "") {
-                    app.transform_selection(label, a);
+                    app.turn_selection(turn);
                 }
             }
         });

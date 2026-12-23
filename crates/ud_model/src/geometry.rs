@@ -196,6 +196,30 @@ fn push_segment(path: &mut BezPath, a: &BezierNode, b: &BezierNode) {
     }
 }
 
+/// Угол в пределах −180..=180°, без хвостов вычислений.
+fn normalized(degrees: f64) -> f64 {
+    let a = (degrees * 1e8).round() / 1e8;
+    let a = a - 360.0 * (a / 360.0).round();
+    if a == 0.0 { 0.0 } else { a }
+}
+
+/// Поворот объекта после преобразования `a`: куда повернулась его собственная ось X.
+/// Отражение меняет знак угла, масштаб прямого объекта его не трогает.
+#[must_use]
+pub fn turned(degrees: f64, a: Affine) -> f64 {
+    let axis = (linear_part(a) * Vec2::from_angle(degrees.to_radians()).to_point()).to_vec2();
+    if axis.hypot2() == 0.0 {
+        return degrees;
+    }
+    let angle = axis.angle().to_degrees();
+    if a.determinant() >= 0.0 {
+        return normalized(angle);
+    }
+    // ось X отражённого объекта смотрит в обе стороны: берётся та, что ближе к −угол
+    let [one, two] = [normalized(angle), normalized(angle + 180.0)];
+    if normalized(one + degrees).abs() <= normalized(two + degrees).abs() { one } else { two }
+}
+
 /// Матрица без сдвига.
 fn linear_part(a: Affine) -> Affine {
     let [m0, m1, m2, m3, _, _] = a.as_coeffs();
@@ -332,6 +356,33 @@ impl Geometry {
             Self::BSpline(s) => s.ctrl.iter_mut().for_each(|p| *p += delta),
             Self::Compound(paths) => paths.iter_mut().for_each(|p| p.translate(delta)),
         }
+    }
+
+    /// Угол, под которым нарисована фигура, — для файлов, где он не записан: наклон
+    /// прямоугольной фигуры (все прямые грани под прямым углом), поворот многоугольника.
+    #[must_use]
+    pub fn guess_angle(&self) -> f64 {
+        if let Self::Primitive(Primitive::Polygon { rotation, .. }) = self {
+            return normalized(rotation.to_degrees());
+        }
+        let path = self.to_bezpath();
+        let mut sides: Vec<Vec2> = path
+            .segments()
+            .filter_map(|s| if let kurbo::PathSeg::Line(l) = s { Some(l.p1 - l.p0) } else { None })
+            .filter(|v| v.hypot() > 1e-6)
+            .collect();
+        sides.sort_by(|a, b| b.hypot2().total_cmp(&a.hypot2()));
+        // наклон стороны относительно ближайшей оси
+        let tilt = |v: Vec2| {
+            let a = v.angle().to_degrees();
+            a - 90.0 * (a / 90.0).round()
+        };
+        let Some(&longest) = sides.first().filter(|_| sides.len() >= 4) else { return 0.0 };
+        let square = sides.iter().all(|&s| {
+            let off = tilt(s) - tilt(longest);
+            (off - 90.0 * (off / 90.0).round()).abs() < 0.05
+        });
+        if square { normalized(tilt(longest)) } else { 0.0 }
     }
 
     /// Аффинное преобразование (масштаб, поворот, отражение).
@@ -482,5 +533,29 @@ mod tests {
             closed: true,
         };
         assert_eq!(path.to_bezpath().segments().count(), 3);
+    }
+
+    #[test]
+    fn angle_follows_turns_mirrors_and_scale() {
+        let turn = |d: f64| Affine::rotate(d.to_radians());
+        assert_eq!(turned(0.0, turn(14.0)), 14.0);
+        assert_eq!(turned(170.0, turn(20.0)), -170.0);
+        assert_eq!(turned(14.0, turn(-14.0)), 0.0);
+        for flip in [Affine::FLIP_X, Affine::FLIP_Y] {
+            assert_eq!((turned(0.0, flip), turned(30.0, flip), turned(-120.0, flip)), (0.0, -30.0, 120.0));
+        }
+        assert_eq!(turned(0.0, Affine::scale_non_uniform(3.0, 0.5)), 0.0);
+        assert_eq!(turned(25.0, Affine::translate((5.0, 7.0)) * Affine::scale(2.0)), 25.0);
+    }
+
+    #[test]
+    fn angle_of_old_shapes_is_guessed_by_their_sides() {
+        let bar = |d: f64| {
+            let rect = Geometry::Primitive(Primitive::rect(kurbo::Rect::new(0.0, 0.0, 40.0, 790.0)));
+            rect.transformed(Affine::rotate(d.to_radians())).guess_angle()
+        };
+        assert_eq!((bar(0.0), bar(20.0), bar(-14.0)), (0.0, 20.0, -14.0));
+        let triangle = BezierPath::from_bezpath(&BezPath::from_svg("M0 0 L10 3 L4 9 Z").unwrap());
+        assert_eq!(Geometry::Bezier(triangle).guess_angle(), 0.0);
     }
 }

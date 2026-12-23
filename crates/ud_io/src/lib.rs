@@ -152,6 +152,7 @@ pub fn load(path: &Path) -> Result<Document, IoError> {
     }
     let mut doc = file.document;
     doc.validate()?;
+    doc.restore_angles();
     let images: Vec<(ImageId, String, String)> =
         doc.images().map(|(id, a)| (id, a.name.clone(), asset_entry(id, &a.format))).collect();
     for (id, name, entry) in images {

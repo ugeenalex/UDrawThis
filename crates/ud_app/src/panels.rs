@@ -4,6 +4,7 @@
 use crate::app::UDrawApp;
 use crate::appearance::{self, ColorTarget, EditKind};
 use crate::color;
+use crate::edit::Turn;
 
 use crate::i18n::{Language, tf, tr, tr_msg};
 use crate::icons;
@@ -11,7 +12,6 @@ use crate::theme::{self, Theme};
 use crate::toolbox::ToolKind;
 use crate::widgets;
 use eframe::egui::{self, Vec2};
-use std::f64::consts::FRAC_PI_2;
 use uare_ui::menu::{self, MENU_W, Mark};
 use uare_ui::shortcuts as sc;
 use uare_ui::status;
@@ -19,7 +19,7 @@ use ud_model::command::SetCanvas;
 use ud_model::kurbo::Affine;
 use ud_model::{Canvas, Command, NodeId, Rgba, StrokeAlign};
 use ud_tools::align::{Align, AlignTo};
-use ud_tools::transform::{about, fit_rect, selection_bounds, snapshot, transform_snapshot};
+use ud_tools::transform::{fit_rect, rotate_by, selection_angle, selection_bounds, snapshot, transform_snapshot};
 
 /// Пункт меню в общем стиле `uare-ui`: название слева, сочетание справа.
 fn menu_item(ui: &mut egui::Ui, text: &str, shortcut: &str) -> bool {
@@ -449,35 +449,26 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
             w_changed || h_changed
         },
     );
-    // Поле поворота копит угол, пока выделение то же самое.
-    let selection = app.selection.clone();
-    let mut angle = match &app.rotation_field {
-        Some((ids, a)) if *ids == selection => *a,
-        _ => 0.0,
-    };
-    let before_angle = angle;
+    // угол — свойство объекта: его же меняют мышь, меню и отмена
+    let before_angle = selection_angle(doc, &app.selection);
+    let mut angle = before_angle;
     let mut quick = None;
     let rotated = widgets::prop_row(ui, tr("Поворот"), |ui| {
         let changed =
             ui.add(uare_ui::number::Number::new(&mut angle).suffix(" °").max_decimals(1).speed(0.5)).changed();
-        let buttons: [(egui::ImageSource<'static>, &str, &'static str, Affine); 4] = [
-            (icons::ROTATE_CCW, "Повернуть на 90° против часовой", "поворот", Affine::rotate(-FRAC_PI_2)),
-            (icons::ROTATE_CW, "Повернуть на 90° по часовой", "поворот", Affine::rotate(FRAC_PI_2)),
-            (icons::FLIP_H, "Отразить по горизонтали", "отражение", Affine::FLIP_X),
-            (icons::FLIP_V, "Отразить по вертикали", "отражение", Affine::FLIP_Y),
+        let buttons: [(egui::ImageSource<'static>, &str, Turn); 4] = [
+            (icons::ROTATE_CCW, "Повернуть на 90° против часовой", Turn::By(-90.0)),
+            (icons::ROTATE_CW, "Повернуть на 90° по часовой", Turn::By(90.0)),
+            (icons::FLIP_H, "Отразить по горизонтали", Turn::Mirror(Affine::FLIP_X)),
+            (icons::FLIP_V, "Отразить по вертикали", Turn::Mirror(Affine::FLIP_Y)),
         ];
         // ряд значков ровно во вторую колонку сетки, как в UKeyAnimate
-        let items = buttons.clone().map(|(icon, tip, _, _)| (icon, tr(tip)));
-        if let Some(i) = uare_ui::controls::icon_row(ui, &items) {
-            let (_, _, label, a) = buttons[i].clone();
-            quick = Some((label, a));
-        }
+        let items = buttons.clone().map(|(icon, tip, _)| (icon, tr(tip)));
+        quick = uare_ui::controls::icon_row(ui, &items).map(|i| buttons[i].2);
         changed
     });
-    app.rotation_field = Some((selection, angle));
-
-    if let Some((label, a)) = quick {
-        app.transform_selection(label, a);
+    if let Some(turn) = quick {
+        app.turn_selection(turn);
         return;
     }
     let mut commands: Vec<Box<dyn Command>> = Vec::new();
@@ -487,8 +478,8 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
         commands.extend(transform_about(doc, &app.selection, label, fit_rect(bounds, edit)));
     }
     if rotated && (angle - before_angle).abs() > f64::EPSILON {
-        let turn = Affine::rotate((angle - before_angle).to_radians());
-        commands.extend(transform_about(doc, &app.selection, "поворот", about(bounds.center().to_vec2(), turn)));
+        let turn = rotate_by(doc, &app.selection, angle - before_angle);
+        commands.extend(turn.map(|c| Box::new(c) as Box<dyn Command>));
     }
     if !commands.is_empty() {
         app.execute_ui_edit(commands);
