@@ -210,19 +210,26 @@ impl Document {
 
     /// Узел и все его предки видимы и не заблокированы.
     #[must_use]
-    pub fn is_editable(&self, mut id: NodeId) -> bool {
-        loop {
-            let Some(node) = self.nodes.get(&id) else {
-                return false;
-            };
-            if !node.visible || node.locked {
-                return false;
-            }
-            match node.parent {
-                Some(parent) => id = parent,
-                None => return true,
-            }
-        }
+    pub fn is_editable(&self, id: NodeId) -> bool {
+        self.nodes.contains_key(&id) && self.blocker(id).is_none()
+    }
+
+    /// Узел и его предки, от него вверх.
+    pub fn with_ancestors(&self, id: NodeId) -> impl Iterator<Item = (NodeId, &Node)> {
+        let get = |id: NodeId| self.nodes.get(&id).map(|node| (id, node));
+        std::iter::successors(get(id), move |(_, node)| node.parent.and_then(get))
+    }
+
+    /// Из-за чего узел нельзя править: он сам или ближайший предок скрыт или заблокирован.
+    #[must_use]
+    pub fn blocker(&self, id: NodeId) -> Option<&Node> {
+        self.with_ancestors(id).map(|(_, node)| node).find(|n| !n.visible || n.locked)
+    }
+
+    /// Заблокирован ли узел сам или через папку.
+    #[must_use]
+    pub fn is_locked(&self, id: NodeId) -> bool {
+        self.with_ancestors(id).any(|(_, node)| node.locked)
     }
 
     /// Показать или скрыть узел. Вне истории: Ctrl+Z не должен прятать слои,
@@ -238,6 +245,12 @@ impl Document {
         self.node_mut(id)?.locked = locked;
         self.touch();
         Ok(())
+    }
+
+    /// Снять блокировку так, чтобы узел стал доступен: и с него, и с папок над ним.
+    pub fn unlock(&mut self, id: NodeId) -> Result<(), DocumentError> {
+        let locked: Vec<NodeId> = self.with_ancestors(id).filter(|(_, n)| n.locked).map(|(id, _)| id).collect();
+        locked.into_iter().try_for_each(|id| self.set_locked(id, false))
     }
 
     #[must_use]

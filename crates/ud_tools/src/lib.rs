@@ -54,12 +54,13 @@ pub(crate) fn new_shape_style(ctx: &ToolCtx<'_>, geometry: &Geometry) -> Style {
 /// Проверяет, можно ли рисовать в слой; иначе — текст для строки состояния.
 pub(crate) fn writable_layer(doc: &Document, layer: Option<NodeId>) -> Result<NodeId, String> {
     let id = layer.ok_or_else(|| "Нет активного слоя: создайте слой".to_owned())?;
-    let node = doc.node(id).ok_or_else(|| "Активный слой удалён".to_owned())?;
-    if node.locked {
-        return Err(format!("Слой «{}» заблокирован", node.name));
-    }
-    if !node.visible {
-        return Err(format!("Слой «{}» скрыт", node.name));
-    }
-    Ok(id)
+    doc.node(id).ok_or_else(|| "Активный слой удалён".to_owned())?;
+    // папка запрещает правку всего, что в ней: иначе нарисованное нельзя было бы даже выбрать
+    let Some(node) = doc.blocker(id) else { return Ok(id) };
+    Err(match (node.is_folder(), node.locked) {
+        (false, true) => format!("Слой «{}» заблокирован", node.name),
+        (false, false) => format!("Слой «{}» скрыт", node.name),
+        (true, true) => format!("Папка «{}» заблокирована", node.name),
+        (true, false) => format!("Папка «{}» скрыта", node.name),
+    })
 }

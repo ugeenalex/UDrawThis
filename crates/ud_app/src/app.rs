@@ -334,7 +334,7 @@ impl UDrawApp {
 
     fn apply_tool_output(&mut self, out: ToolOutput) {
         if let Some(status) = out.status {
-            self.error(tr(&status).to_owned());
+            self.error(crate::i18n::tr_message(&status));
         }
         if let Some(selection) = out.select {
             self.select(selection);

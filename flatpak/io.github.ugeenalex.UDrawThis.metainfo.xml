@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.19.3" date="2026-12-23">
+      <description>
+        <p>Layers inside a locked folder show its lock and can be unlocked right there; drawing into a locked or hidden folder is refused.</p>
+      </description>
+    </release>
     <release version="0.19.2" date="2026-12-22">
       <description>
         <p>Export has a single Background switch: the one that changes the file.</p>

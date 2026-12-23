@@ -70,7 +70,9 @@ impl ClickMode {
 #[derive(Clone, Copy, Debug)]
 enum Flag {
     Visible(bool),
-    Locked(bool),
+    Lock,
+    /// Вместе с папками над узлом: иначе слой остался бы заблокированным через них.
+    Unlock,
 }
 
 /// Строка списка: слой или папка на своей глубине.
@@ -204,6 +206,22 @@ fn objects_of_layers(doc: &Document, order: &[NodeId], layers: &[NodeId]) -> Vec
         .flat_map(|layer| doc.objects_in(layer))
         .filter(|&id| doc.is_editable(id))
         .collect()
+}
+
+/// Замок сменился: заблокированное с холста снимается, а фигуры разблокированных
+/// выбранных слоёв выделяются снова. Выбор слоёв в панели не меняется.
+fn reselect_after_lock(app: &mut UDrawApp, order: &[NodeId]) {
+    let doc = &app.doc.doc;
+    let panel = &mut app.layers_panel;
+    app.selection.retain(|&id| !doc.is_locked(id));
+    if app.selection.is_empty() {
+        app.selection = objects_of_layers(doc, order, &panel.selected);
+        app.merged_selection = true;
+    }
+    if app.isolation.is_some_and(|id| doc.is_locked(id)) {
+        app.isolation = None;
+    }
+    panel.seen_selection.clone_from(&app.selection);
 }
 
 /// Все строки панели сверху вниз, включая содержимое свёрнутых папок.
@@ -409,12 +427,20 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             // Замок справа: виден, когда слой заблокирован или строка под курсором.
             let lock_rect = Rect::from_center_size(rect.right_center() - Vec2::new(20.0, 0.0), Vec2::splat(24.0));
             let lock = ui.interact(lock_rect, response.id.with("lock"), Sense::click());
-            if props.locked || response.hovered() || lock.hovered() {
-                let icon = if props.locked { icons::LOCK } else { icons::LOCK_OPEN };
+            // замок папки действует и на слои в ней: у них он приглушён
+            let locked = doc.is_locked(id);
+            if locked || response.hovered() || lock.hovered() {
+                let icon = if locked { icons::LOCK } else { icons::LOCK_OPEN };
                 widgets::paint_icon_button(ui, lock_rect, icon, true, props.locked, &lock);
             }
-            if lock.on_hover_text(tr("Блокировка")).clicked() {
-                flags.push((id, Flag::Locked(!props.locked)));
+            let inherited = locked && !props.locked;
+            let lock_hint = if inherited {
+                tr("Разблокировать вместе с папкой")
+            } else {
+                tr("Блокировка")
+            };
+            if lock.on_hover_text(lock_hint).clicked() {
+                flags.push((id, if locked { Flag::Unlock } else { Flag::Lock }));
             }
 
             let text_rect =
@@ -540,14 +566,21 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     for action in effect_actions {
         commands.extend(effects_ui::command(doc, action));
     }
+    let relocked = flags.iter().any(|(_, f)| matches!(f, Flag::Lock | Flag::Unlock));
     for (id, flag) in flags {
         let result = match flag {
             Flag::Visible(v) => app.doc.doc.set_visible(id, v),
-            Flag::Locked(l) => app.doc.doc.set_locked(id, l),
+            Flag::Lock => app.doc.doc.set_locked(id, true),
+            Flag::Unlock => app.doc.doc.unlock(id),
         };
         if let Err(err) = result {
             app.error(err.to_string());
         }
+    }
+    if relocked {
+        reselect_after_lock(app, &order);
+        // «Слой заблокирован» в строке состояния больше не к месту
+        app.info("");
     }
     app.execute_all(commands, None);
     let doc = &app.doc.doc;

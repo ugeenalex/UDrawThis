@@ -119,6 +119,33 @@ fn locked_layer_rejects_drawing() {
 }
 
 #[test]
+fn locked_or_hidden_folder_rejects_drawing() {
+    use ud_model::{
+        Node,
+        command::{AddNode, Command},
+    };
+    let mut doc = Document::default();
+    AddNode::new("", Node::folder("F"), None, None).apply(&mut doc).unwrap();
+    let folder = *doc.layers().last().unwrap();
+    AddNode::new("", Node::layer("L"), Some(folder), None).apply(&mut doc).unwrap();
+    let layer = doc.children_of(Some(folder))[0];
+    let status = |doc: &Document| {
+        let ctx = ToolCtx { layer: Some(layer), ..ctx(doc) };
+        PencilTool::default().on_event(&InputEvent::Down(ev(0.0, 0.0)), &ctx).status
+    };
+    assert_eq!(status(&doc), None);
+    doc.set_locked(folder, true).unwrap();
+    assert_eq!(status(&doc).unwrap(), "Папка «F» заблокирована");
+    // Замок у слоя снимает и блокировку папки: слой снова доступен.
+    doc.set_locked(layer, true).unwrap();
+    doc.unlock(layer).unwrap();
+    assert!(doc.is_editable(layer) && !doc.is_locked(folder));
+    assert_eq!(status(&doc), None);
+    doc.set_visible(folder, false).unwrap();
+    assert_eq!(status(&doc).unwrap(), "Папка «F» скрыта");
+}
+
+#[test]
 fn shape_tool_square_from_center() {
     use ud_tools::{ShapeKind, ShapeTool};
     let mut doc = Document::default();
