@@ -45,9 +45,8 @@ impl Swatches {
 
     pub fn save(&self) -> std::io::Result<()> {
         let dir = config::own_dir().ok_or_else(|| std::io::Error::other("не задан HOME"))?;
-        std::fs::create_dir_all(&dir)?;
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(dir.join(FILE), json)
+        uare_ui::config::write_atomic(&dir.join(FILE), json.as_bytes())
     }
 
     /// Добавляет цвет, если такого ещё нет. `true` — палитра изменилась.

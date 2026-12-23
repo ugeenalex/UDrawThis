@@ -20,9 +20,6 @@ use ud_model::{Canvas, Command, NodeId, Rgba, StrokeAlign};
 use ud_tools::align::{Align, AlignTo};
 use ud_tools::transform::{about, fit_rect, selection_bounds, snapshot, transform_snapshot};
 
-/// Шаги масштаба интерфейса в меню «Настройки».
-const UI_SCALES: [f32; 7] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75];
-
 /// Пункт меню в общем стиле `uare-ui`: название слева, сочетание справа.
 fn menu_item(ui: &mut egui::Ui, text: &str, shortcut: &str) -> bool {
     menu::item(ui, tr(text), shortcut).clicked()
@@ -117,7 +114,7 @@ fn recent_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut open = None;
     let mut clear = false;
     ui.add_enabled_ui(!app.recent.is_empty(), |ui| {
-        ui.menu_button(tr("Недавние файлы"), |ui| {
+        uare_ui::menu::submenu(ui, tr("Недавние файлы"), |ui| {
             ui.set_min_width(MENU_W * 1.4);
             for path in app.recent.paths() {
                 let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
@@ -200,16 +197,16 @@ fn settings_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
     ui.set_min_width(MENU_W);
     let ctx = ui.ctx().clone();
     let config = app.config;
-    ui.menu_button(tr("Масштаб интерфейса"), |ui| {
+    uare_ui::menu::submenu(ui, tr("Масштаб интерфейса"), |ui| {
         ui.set_min_width(MENU_W * 0.7);
-        for scale in UI_SCALES {
+        for scale in uare_ui::config::UI_SCALES {
             let label = format!("{:.0} %", scale * 100.0);
             if menu::row(ui, true, Mark::Radio((config.ui_scale - scale).abs() < 0.01), &label, "").clicked() {
                 app.update_config(&ctx, |c| c.ui_scale = scale);
             }
         }
     });
-    ui.menu_button(tr("Тема"), |ui| {
+    uare_ui::menu::submenu(ui, tr("Тема"), |ui| {
         ui.set_min_width(MENU_W * 0.7);
         for (theme, name) in [(Theme::Dark, "Тёмная"), (Theme::Light, "Светлая")] {
             if menu::row(ui, true, Mark::Radio(config.theme == theme), tr(name), "").clicked() {
@@ -218,7 +215,7 @@ fn settings_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
         }
     });
     // названия языков не переводятся: каждый ищет свой
-    ui.menu_button("Язык / Language", |ui| {
+    uare_ui::menu::submenu(ui, "Язык / Language", |ui| {
         ui.set_min_width(MENU_W * 0.7);
         for lang in [Language::Ru, Language::En] {
             if menu::row(ui, true, Mark::Radio(config.language == lang), lang.native_name(), "").clicked() {
@@ -599,6 +596,7 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
 }
 
 pub fn status_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    app.status.expire(ui.ctx());
     let p = theme::palette(ui.ctx());
     let hint = app
         .tools
@@ -614,10 +612,6 @@ pub fn status_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
             if let Some(pos) = app.canvas.cursor_doc {
                 ui.label(RichText::new(format!("X {:.0}  Y {:.0}", pos.x, pos.y)).color(p.text_weak).monospace());
             }
-        }
-        if !app.status.text.is_empty() && widgets::icon_button(ui, icons::CLOSE, true, tr("Скрыть сообщение")).clicked()
-        {
-            app.status.text.clear();
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let (text, color) = if app.status.text.is_empty() && app.start.is_some() {

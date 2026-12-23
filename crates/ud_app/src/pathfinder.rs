@@ -124,24 +124,19 @@ impl UDrawApp {
 
 /// Пункты подменю для меню «Правка» и правой кнопки на холсте.
 pub fn menu_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    use crate::edit::item;
     let nodes = app.tools.kind() == ToolKind::Nodes;
-    if ui.add_enabled(nodes, egui::Button::new(tr("Разрезать в узле")).shortcut_text("C")).clicked() {
+    if item(ui, nodes, "Разрезать в узле", "C") {
         app.split_at_node();
-        ui.close();
     }
-    if ui
-        .add_enabled(nodes || app.has_selection(), egui::Button::new(tr("Соединить")).shortcut_text("Ctrl+J"))
-        .clicked()
-    {
+    if item(ui, nodes || app.has_selection(), "Соединить", &uare_ui::shortcuts::JOIN.label()) {
         app.join_paths();
-        ui.close();
     }
-    if ui.add_enabled(app.outline_ready(), egui::Button::new(tr("Обводку в объект"))).clicked() {
+    if item(ui, app.outline_ready(), "Обводку в объект", "") {
         app.outline_stroke();
-        ui.close();
     }
     ui.add_enabled_ui(app.pathfinder_ready(), |ui| {
-        ui.menu_button(tr("Обработка контуров"), |ui| {
+        uare_ui::menu::submenu(ui, tr("Обработка контуров"), |ui| {
             for op in BoolOp::ALL {
                 let (icon, text) = describe(op);
                 if ui
@@ -173,13 +168,13 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
             uare_ui::controls::help(ui, tr("Результат берёт оформление верхней фигуры, при вычитании — нижней"));
         },
         |ui| {
+            let items = BoolOp::ALL.map(|op| {
+                let (icon, text) = describe(op);
+                (icon, true, tr(text))
+            });
             ui.horizontal(|ui| {
-                for op in BoolOp::ALL {
-                    let (icon, text) = describe(op);
-                    if widgets::icon_button(ui, icon, true, tr(text)).clicked() {
-                        chosen = Some(op);
-                    }
-                }
+                ui.set_min_height(uare_ui::theme::CARD_ROW_H);
+                chosen = uare_ui::controls::icon_cells(ui, &items).map(|i| BoolOp::ALL[i]);
             });
         },
     );

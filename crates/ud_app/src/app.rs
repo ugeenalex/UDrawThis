@@ -2,7 +2,7 @@ use crate::about::AboutWindow;
 use crate::brushes::BrushesPanel;
 use crate::canvas::{CanvasView, InputMode};
 use crate::color::ColorUi;
-use crate::config::{AppConfig, PanelState, Panels};
+use crate::config::{AppConfig, Panels};
 use crate::doc_state::DocState;
 use crate::edit::Arrange;
 use crate::file_actions::PendingAction;
@@ -14,7 +14,7 @@ use crate::settings::ToolSettings;
 use crate::tabs::Tabs;
 use crate::theme;
 use crate::toolbox::{ToolBox, ToolKind};
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
+use eframe::egui::{self, Key, Modifiers};
 use eframe::egui_wgpu;
 use std::path::PathBuf;
 use uare_ui::shortcuts as sc;
@@ -31,6 +31,28 @@ const ZOOM_STEP: f64 = 1.25;
 pub struct Status {
     pub text: String,
     pub is_error: bool,
+    /// Когда гаснет; `None` — ещё не показано.
+    pub until: Option<f64>,
+}
+
+impl Status {
+    fn new(text: String, is_error: bool) -> Self {
+        Self { text, is_error, until: None }
+    }
+
+    /// Сообщение само уступает место подсказке инструмента: ошибка — позже, её дольше читать.
+    pub fn expire(&mut self, ctx: &egui::Context) {
+        if self.text.is_empty() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let until = *self.until.get_or_insert(now + if self.is_error { 15.0 } else { 6.0 });
+        if now >= until {
+            *self = Self::default();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+        }
+    }
 }
 
 /// Область окна, с которой работали последней.
@@ -180,13 +202,13 @@ impl UDrawApp {
     }
 
     pub(crate) fn info(&mut self, text: impl Into<String>) {
-        self.status = Status { text: text.into(), is_error: false };
+        self.status = Status::new(text.into(), false);
     }
 
     pub(crate) fn error(&mut self, text: impl Into<String>) {
         let text = text.into();
         log::error!("{text}");
-        self.status = Status { text, is_error: true };
+        self.status = Status::new(text, true);
     }
 
     pub(crate) fn execute(&mut self, cmd: Box<dyn Command>) {
@@ -334,7 +356,7 @@ impl UDrawApp {
 
     fn apply_tool_output(&mut self, out: ToolOutput) {
         if let Some(status) = out.status {
-            self.error(crate::i18n::tr_message(&status));
+            self.error(status);
         }
         if let Some(selection) = out.select {
             self.select(selection);
@@ -430,13 +452,12 @@ impl UDrawApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // Пока открыт вопрос о несохранённых изменениях, вкладки и файлы не трогаем:
-        // ответ относится к вкладке, о которой спросили.
-        if self.pending.is_some() {
+        // ответ относится к вкладке, о которой спросили. Окну экспорта клавиши тоже не мешают:
+        // «V» или Delete под ним сменили бы инструмент или удалили рисунок.
+        if self.pending.is_some() || self.export_dialog.open {
             return;
         }
         let typing = ctx.egui_wants_keyboard_input();
-        let cmd = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
-        let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
         // общая таблица сочетаний UDrawThis и UKeyAnimate; модификаторы сравниваются точно
         let on = |s: &uare_ui::shortcuts::Shortcut| s.pressed(ctx);
         if self.start.is_some() {
@@ -486,7 +507,7 @@ impl UDrawApp {
         if on(&sc::IMPORT) && self.start.is_none() {
             self.pick_import();
         }
-        if !typing && pressed(cmd(Key::J)) {
+        if !typing && on(&sc::JOIN) {
             self.join_paths();
         }
         if !typing {
@@ -575,9 +596,7 @@ impl UDrawApp {
 
     /// Буфер обмена, порядок и выделение; не срабатывают, пока вводится текст.
     fn handle_edit_shortcuts(&mut self, ctx: &egui::Context) {
-        let cmd = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
-        let cmd_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
-        let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
+        let on = |s: &uare_ui::shortcuts::Shortcut| s.pressed(ctx);
         // egui отдаёт Ctrl+C/X/V событиями буфера обмена, а не нажатиями клавиш.
         let (copy, cut, paste, image) = ctx.input_mut(|i| {
             let mut found: (bool, bool, Option<String>, Option<uare_ui::image::RgbaImage>) = (false, false, None, None);
@@ -618,29 +637,29 @@ impl UDrawApp {
         {
             self.paste();
         }
-        if pressed(cmd(Key::D)) {
+        if on(&sc::DUPLICATE) {
             self.duplicate();
         }
-        if sc::SELECT_ALL.pressed(ctx) {
+        if on(&sc::SELECT_ALL) {
             self.select_all();
         }
         // Ctrl+G: в панели «Слои» — папка из выбранных слоёв, на холсте — группа объектов.
-        if pressed(cmd_shift(Key::G)) || pressed(cmd(Key::U)) {
+        if on(&sc::UNGROUP_ALT) || on(&sc::UNGROUP) {
             self.ungroup_selection();
-        } else if pressed(cmd(Key::G)) {
+        } else if on(&sc::GROUP) {
             match self.focus {
                 Focus::Layers => crate::layers_panel::group_into_folder(self),
                 Focus::Canvas => self.group_selection(),
             }
         }
-        if pressed(cmd_shift(Key::CloseBracket)) {
+        if on(&sc::BRING_TO_FRONT) {
             self.arrange(Arrange::ToFront);
-        } else if pressed(cmd(Key::CloseBracket)) {
+        } else if on(&sc::BRING_FORWARD) {
             self.arrange(Arrange::Forward);
         }
-        if pressed(cmd_shift(Key::OpenBracket)) {
+        if on(&sc::SEND_TO_BACK) {
             self.arrange(Arrange::ToBack);
-        } else if pressed(cmd(Key::OpenBracket)) {
+        } else if on(&sc::SEND_BACKWARD) {
             self.arrange(Arrange::Backward);
         }
     }
@@ -668,6 +687,10 @@ impl UDrawApp {
     /// холста, как в UKeyAnimate.
     fn viewport_buttons(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         let free = self.canvas.free.map_or(rect, |f| f.intersect(rect));
+        self.canvas.buttons.clear();
+        if !uare_ui::float::fits_view_buttons(free) {
+            return;
+        }
         let ruler = if self.config.view.rulers { crate::guides::RULER } else { 0.0 };
         let top = free.top().max(rect.top() + ruler) + 10.0;
         let btn = egui::Rect::from_min_size(egui::pos2(free.right() - 40.0, top), egui::vec2(30.0, 28.0));
@@ -867,7 +890,7 @@ impl eframe::App for UDrawApp {
         let ruler = if self.config.view.rulers { crate::guides::RULER } else { 0.0 };
         let inner = egui::Rect::from_min_max(area.min + egui::vec2(ruler, ruler), area.max);
         let before = self.panels_pending.unwrap_or(self.config.panels);
-        let (mut dl, mut dr) = (before.left.dock(), before.right.dock());
+        let (mut dl, mut dr) = (before.left, before.right);
         // поля «Свойств» по сетке с обозначениями и единицами не помещаются в панель уже RIGHT_MIN
         dr.size = dr.size.max(RIGHT_MIN);
         let place = uare_ui::float::place(inner, dl, dr, None);
@@ -947,33 +970,12 @@ impl eframe::App for UDrawApp {
                 _ => panels::project_section(self, ui),
             });
         }
-        egui::Area::new(egui::Id::unique("udraw-toolstrip"))
-            .order(egui::Order::Middle)
-            .fixed_pos(strip_pos)
-            .movable(false)
-            .show(&ctx, |ui| {
-                let p = theme::palette(&ctx);
-                egui::Frame::new()
-                    .fill(p.panel)
-                    .corner_radius(12)
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        if theme::current(&ctx) == theme::Theme::Light {
-                            egui::Color32::from_black_alpha(26)
-                        } else {
-                            egui::Color32::from_white_alpha(26)
-                        },
-                    ))
-                    // та же лёгкая тень, что у плавающих панелей
-                    .shadow(uare_ui::theme::panel_shadow())
-                    .inner_margin(egui::Margin::symmetric(8, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(strip_w - 16.0);
-                        panels::toolbar(self, ui);
-                    });
-            });
+        fl::card(&ctx, "udraw-toolstrip", strip_pos, 8, |ui| {
+            ui.set_width(strip_w - 16.0);
+            panels::toolbar(self, ui);
+        });
 
-        let now = Panels { left: PanelState::from_dock(dl), right: PanelState::from_dock(dr) };
+        let now = Panels { left: dl.rounded(), right: dr.rounded() };
         let dragging = ctx.input(|i| i.pointer.any_down());
         if now != self.config.panels {
             let toggled =

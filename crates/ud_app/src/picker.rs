@@ -163,9 +163,8 @@ impl ColorPicker {
         for (i, response) in self.core.swatches(ui, colors).into_iter().enumerate() {
             if removable {
                 response.context_menu(|ui| {
-                    if ui.button(tr("Удалить образец")).clicked() {
+                    if crate::edit::item(ui, true, "Удалить образец", "") {
                         actions.push(Action::RemoveSwatch(i));
-                        ui.close();
                     }
                 });
             }

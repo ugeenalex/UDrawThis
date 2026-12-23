@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.20.0" date="2026-12-23">
+      <description>
+        <p>Large drawings pan, zoom and edit noticeably faster; layer thumbnails no longer stall the window. Safer saving, consistent menus and export layout, readable text fields in the light theme.</p>
+      </description>
+    </release>
     <release version="0.19.4" date="2026-12-23">
       <description>
         <p>The Size lock now keeps proportions when dragging the frame handles too; Shift temporarily does the opposite.</p>

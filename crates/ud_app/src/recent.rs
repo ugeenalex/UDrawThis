@@ -37,11 +37,8 @@ impl RecentFiles {
 
     pub fn save(&self) -> std::io::Result<()> {
         let path = file_path().ok_or_else(|| std::io::Error::other("не задан HOME"))?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, json)
+        uare_ui::config::write_atomic(&path, json.as_bytes())
     }
 
     #[must_use]

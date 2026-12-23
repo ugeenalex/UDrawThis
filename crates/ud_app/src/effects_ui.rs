@@ -50,9 +50,13 @@ fn noise_seed(id: NodeId, index: usize) -> u32 {
 /// Пункты эффектов в контекстном меню строки слоя или папки.
 pub fn layer_menu(ui: &mut egui::Ui, doc: &Document, id: NodeId, actions: &mut Vec<EffectAction>) {
     let Some(node) = doc.node(id).filter(|n| n.is_layer()) else { return };
-    if !node.effects().is_empty() && ui.button(tr("Удалить все эффекты")).clicked() {
+    if node.effects().is_empty() {
+        return;
+    }
+    if crate::edit::item(ui, true, "Удалить все эффекты", "") {
         actions.push(EffectAction::RemoveAll(id));
     }
+    ui.separator();
 }
 
 /// Цвет тени слоя для окна «Цвет»; `None` — у слоя нет тени.

@@ -218,9 +218,8 @@ pub fn swatches_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                     chosen = Some(Some(color));
                 }
                 response.context_menu(|ui| {
-                    if ui.button(tr("Удалить образец")).clicked() {
+                    if crate::edit::item(ui, true, "Удалить образец", "") {
                         removed = Some(i);
-                        ui.close();
                     }
                 });
             }

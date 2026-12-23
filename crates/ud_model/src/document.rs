@@ -197,17 +197,6 @@ impl Document {
         out
     }
 
-    /// Слой верхнего уровня, которому принадлежит узел.
-    #[must_use]
-    pub fn root_layer_of(&self, mut id: NodeId) -> Option<NodeId> {
-        loop {
-            match self.nodes.get(&id)?.parent {
-                Some(parent) => id = parent,
-                None => return Some(id),
-            }
-        }
-    }
-
     /// Узел и все его предки видимы и не заблокированы.
     #[must_use]
     pub fn is_editable(&self, id: NodeId) -> bool {
@@ -342,11 +331,6 @@ impl Document {
             None => &self.root_layers,
             Some(id) => self.nodes.get(&id).map_or(&[], Node::children),
         }
-    }
-
-    #[must_use]
-    pub fn node_count(&self) -> usize {
-        self.nodes.len()
     }
 
     /// Уникальное имя вида `«{base} N»` среди слоёв и папок.

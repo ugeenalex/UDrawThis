@@ -33,6 +33,10 @@ impl UDrawApp {
     pub(crate) fn handle_drop(&mut self, ctx: &egui::Context) {
         import::drop_overlay(ctx, tr("Отпустите, чтобы импортировать"));
         let (docs, files) = dropped(ctx);
+        // открыт вопрос о несохранённом: он про текущую вкладку, менять её нельзя
+        if self.pending.is_some() {
+            return;
+        }
         for path in docs {
             self.open_path(&path);
         }

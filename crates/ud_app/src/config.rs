@@ -8,6 +8,8 @@ use crate::i18n::Language;
 use crate::theme::Theme;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use uare_ui::config::write_atomic;
+use uare_ui::float::Dock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,34 +30,17 @@ pub struct AppConfig {
     pub panels: Panels,
 }
 
-/// Состояние плавающей панели в настройках.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PanelState {
-    pub open: bool,
-    pub size: f32,
-}
-
-impl PanelState {
-    pub fn dock(self) -> uare_ui::float::Dock {
-        uare_ui::float::Dock { open: self.open, size: self.size }
-    }
-
-    pub fn from_dock(d: uare_ui::float::Dock) -> Self {
-        Self { open: d.open, size: d.size.round() }
-    }
-}
-
 /// «Слои» слева, «Свойства» справа.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Panels {
-    pub left: PanelState,
-    pub right: PanelState,
+    pub left: Dock,
+    pub right: Dock,
 }
 
 impl Default for Panels {
     fn default() -> Self {
-        Self { left: PanelState { open: true, size: 300.0 }, right: PanelState { open: true, size: 420.0 } }
+        Self { left: Dock::new(300.0), right: Dock::new(420.0) }
     }
 }
 
@@ -129,9 +114,8 @@ impl AppConfig {
 
     pub fn save(&self) -> std::io::Result<()> {
         let dir = own_dir().ok_or_else(|| std::io::Error::other("не задан HOME"))?;
-        std::fs::create_dir_all(&dir)?;
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(dir.join(FILE), json)
+        write_atomic(&dir.join(FILE), json.as_bytes())
     }
 }
 

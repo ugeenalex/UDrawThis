@@ -2,6 +2,7 @@
 //! SVG перекрашены в белый, цвет задаётся оттенком (`tint`) при выводе.
 
 use eframe::egui::{ImageSource, include_image};
+pub use uare_ui::icons::{EYEDROPPER, HOME as FIT, ROTATE_CCW, ROTATE_CW};
 
 pub const SELECT: ImageSource<'static> = include_image!("../../../assets/icons/pointer.svg");
 pub const NODES: ImageSource<'static> = include_image!("../../../assets/icons/vector.svg");
@@ -22,14 +23,11 @@ pub const TRASH: ImageSource<'static> = include_image!("../../../assets/icons/tr
 pub const COPY: ImageSource<'static> = include_image!("../../../assets/icons/copy.svg");
 pub const CHEVRON_DOWN: ImageSource<'static> = include_image!("../../../assets/icons/chevron-down.svg");
 pub const CHEVRON_RIGHT: ImageSource<'static> = include_image!("../../../assets/icons/chevron-right.svg");
-pub const CLOSE: ImageSource<'static> = include_image!("../../../assets/icons/x.svg");
 pub const FEATHER: ImageSource<'static> = include_image!("../../../assets/icons/feather.svg");
 pub const FOLDER: ImageSource<'static> = include_image!("../../../assets/icons/folder.svg");
 pub const FOLDER_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/folder-plus.svg");
 pub const LAYER_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/square-plus.svg");
 pub const SWAP: ImageSource<'static> = include_image!("../../../assets/icons/arrows-exchange.svg");
-pub const ROTATE_CW: ImageSource<'static> = include_image!("../../../assets/icons/rotate-clockwise.svg");
-pub const ROTATE_CCW: ImageSource<'static> = include_image!("../../../assets/icons/rotate.svg");
 pub const FLIP_H: ImageSource<'static> = include_image!("../../../assets/icons/flip-horizontal.svg");
 pub const FLIP_V: ImageSource<'static> = include_image!("../../../assets/icons/flip-vertical.svg");
 pub const PHOTO_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/photo-plus.svg");
@@ -38,13 +36,11 @@ pub const GRADIENT: ImageSource<'static> = include_image!("../../../assets/icons
 pub const TEXTURE: ImageSource<'static> = include_image!("../../../assets/icons/texture.svg");
 pub const PALETTE: ImageSource<'static> = include_image!("../../../assets/icons/palette.svg");
 pub const BRUSH: ImageSource<'static> = include_image!("../../../assets/icons/brush.svg");
-pub const FIT: ImageSource<'static> = include_image!("../../../assets/icons/focus-centered.svg");
 pub const UNION: ImageSource<'static> = include_image!("../../../assets/icons/layers-union.svg");
 pub const SUBTRACT: ImageSource<'static> = include_image!("../../../assets/icons/layers-subtract.svg");
 pub const INTERSECT: ImageSource<'static> = include_image!("../../../assets/icons/layers-intersect.svg");
 pub const EXCLUDE: ImageSource<'static> = include_image!("../../../assets/icons/layers-difference.svg");
 pub const MINUS: ImageSource<'static> = include_image!("../../../assets/icons/minus.svg");
-pub const EYEDROPPER: ImageSource<'static> = include_image!("../../../assets/icons/color-picker.svg");
 pub const PASTE: ImageSource<'static> = include_image!("../../../assets/icons/clipboard.svg");
 pub const EFFECTS: ImageSource<'static> = include_image!("../../../assets/icons/sparkles.svg");
 pub const ALIGN_LEFT: ImageSource<'static> = include_image!("../../../assets/icons/layout-align-left.svg");

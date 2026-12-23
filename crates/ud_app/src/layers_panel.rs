@@ -34,6 +34,8 @@ const THUMB: Vec2 = Vec2::new(36.0, 26.0);
 const INDENT: f32 = 16.0;
 /// Как часто перерисовывать миниатюры, пока документ меняется, секунды.
 const THUMB_INTERVAL: f64 = 0.25;
+/// Сколько времени кадра можно потратить на миниатюры.
+const THUMBS_BUDGET: std::time::Duration = std::time::Duration::from_millis(6);
 
 /// Куда бросить перетаскиваемый слой.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -520,12 +522,10 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
             response.context_menu(|ui| {
                 effects_ui::layer_menu(ui, doc, id, &mut effect_actions);
-                ui.separator();
-                if ui.button(tr("Экспортировать…")).clicked() {
+                if crate::edit::item(ui, true, "Экспортировать…", "") {
                     // Правая кнопка уже выбрала слой, если он не был среди выделенных.
                     let chosen = if panel.selected.contains(&id) { panel.selected.clone() } else { vec![id] };
                     export = Some(outermost(doc, &order, &chosen));
-                    ui.close();
                 }
             });
         }
@@ -785,7 +785,7 @@ impl LayersPanel {
         let now = ctx.input(|i| i.time);
         let layers = doc.drawing_layers();
         self.thumbs.retain(|id, _| layers.contains(id));
-        let stale: Vec<NodeId> =
+        let mut stale: Vec<NodeId> =
             layers.into_iter().filter(|id| self.thumbs.get(id).is_none_or(|(rev, _)| *rev != doc.revision())).collect();
         if stale.is_empty() {
             return;
@@ -795,11 +795,21 @@ impl LayersPanel {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(THUMB_INTERVAL - waited));
             return;
         }
-        self.thumbs_time = now;
+        // Миниатюр может быть много: за кадр рисуется, сколько успеется, самые старые — первыми
+        // (ревизии растут), активный слой — сразу.
+        stale.sort_by_key(|id| (Some(*id) != self.seen_active, self.thumbs.get(id).map(|(rev, _)| *rev)));
+        let started = std::time::Instant::now();
+        let mut left = stale.len();
         for id in stale {
             let texture = render_thumb(ctx, doc, id);
             self.thumbs.insert(id, (doc.revision(), texture));
+            left -= 1;
+            if left > 0 && started.elapsed() > THUMBS_BUDGET {
+                ctx.request_repaint();
+                return;
+            }
         }
+        self.thumbs_time = now;
     }
 
     /// Миниатюра: холст в пропорциях документа на шахматке или его фоне.

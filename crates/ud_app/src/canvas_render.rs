@@ -6,7 +6,7 @@
 
 use eframe::egui::{self, TextureHandle, TextureId, TextureOptions};
 use eframe::egui_wgpu;
-use kurbo::{Affine, Rect, Shape};
+use kurbo::{Affine, BezPath, Rect, Shape};
 use uare_ui::export as checker;
 use ud_model::{Document, FillRule, NodeId, Rgba};
 use ud_render_cpu::{EffectBaker, render_to_pixmap};
@@ -57,6 +57,12 @@ enum Gpu {
 
 pub struct CanvasRenderer {
     gpu: Gpu,
+    /// Подложка и документ последнего кадра; первые `backdrop_len` операций — подложка.
+    ops: Vec<DrawOp>,
+    backdrop_len: usize,
+    /// Для какой ревизии (она у всех документов своя) и группы собран документ в `ops`:
+    /// зум и сдвиг холста его не пересобирают.
+    scene: Option<(u64, Option<NodeId>)>,
     cpu_texture: Option<TextureHandle>,
     /// Эффекты и на CPU — готовыми картинками: зум и сдвиг их не пересчитывают.
     cpu_baker: EffectBaker,
@@ -70,6 +76,9 @@ impl Default for CanvasRenderer {
         let force_cpu = std::env::var("UDRAWTHIS_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu"));
         Self {
             gpu: if force_cpu { Gpu::Failed } else { Gpu::Untried },
+            ops: Vec::new(),
+            backdrop_len: 0,
+            scene: None,
             cpu_texture: None,
             cpu_baker: EffectBaker::default(),
             shown: None,
@@ -103,17 +112,26 @@ impl CanvasRenderer {
         workspace: egui::Color32,
     ) {
         let [r, g, b, a] = workspace.to_normalized_gamma_f32();
-        let mut ops = backdrop(doc, view, size, f64::from(ctx.pixels_per_point()), Rgba::new(r, g, b, a));
-        ops.extend(build_document(doc, SceneOptions { background: false, focus, ..SceneOptions::default() }));
+        let backdrop = backdrop(doc, view, size, f64::from(ctx.pixels_per_point()), Rgba::new(r, g, b, a));
+        let mut ops = std::mem::take(&mut self.ops);
+        let len = backdrop.len();
+        let scene = Some((doc.revision(), focus));
+        if self.scene == scene {
+            ops.splice(..self.backdrop_len, backdrop);
+        } else {
+            ops = backdrop;
+            ops.extend(build_document(doc, SceneOptions { background: false, focus, ..SceneOptions::default() }));
+        }
 
         if let Some(rs) = render_state
             && self.render_gpu(rs, &ops, view, size)
         {
             self.active = BackendKind::Gpu;
-            return;
+        } else {
+            self.render_cpu(ctx, &ops, view, size);
+            self.active = BackendKind::Cpu;
         }
-        self.render_cpu(ctx, &ops, view, size);
-        self.active = BackendKind::Cpu;
+        (self.ops, self.backdrop_len, self.scene) = (ops, len, scene);
     }
 
     fn render_gpu(&mut self, rs: &egui_wgpu::RenderState, ops: &[DrawOp], view: Affine, size: [u32; 2]) -> bool {
@@ -209,7 +227,8 @@ fn backdrop(doc: &Document, view: Affine, size: [u32; 2], ppp: f64, workspace: R
                 let gray = |v: u8| Rgba::from_rgba8([v, v, v, 255]);
                 let cell = f64::from(checker::CHECKER_CELL) * ppp / scale;
                 ops.push(fill(area, gray(checker::CHECKER_LIGHT)));
-                ops.extend(checker_cells(canvas, area, cell).map(|r| fill(r, gray(checker::CHECKER_DARK))));
+                let dark = gray(checker::CHECKER_DARK);
+                ops.push(DrawOp::solid(checker_cells(canvas, area, cell), FillRule::EvenOdd, dark));
             }
             if let Some(bg) = background {
                 ops.push(fill(canvas, bg));
@@ -219,20 +238,29 @@ fn backdrop(doc: &Document, view: Affine, size: [u32; 2], ppp: f64, workspace: R
     ops
 }
 
-/// Тёмные клетки шахматки, привязанной к углу холста, только в видимой части.
-fn checker_cells(canvas: Rect, area: Rect, cell: f64) -> impl Iterator<Item = Rect> {
-    #[allow(clippy::cast_possible_truncation)]
-    let index = |v: f64| (v / cell).floor() as i64;
-    let (c0, c1) = (index(area.x0 - canvas.x0), index(area.x1 - canvas.x0) + 1);
-    let (r0, r1) = (index(area.y0 - canvas.y0), index(area.y1 - canvas.y0) + 1);
-    (r0..r1).flat_map(move |row| {
-        (c0..c1).filter(move |col| (row + col) % 2 == 0).filter_map(move |col| {
+/// Тёмные клетки шахматки, привязанной к углу холста, только в видимой части: чётные строки
+/// и нечётные столбцы полосами под правило `EvenOdd`. По клетке на операцию их были бы тысячи.
+fn checker_cells(canvas: Rect, area: Rect, cell: f64) -> BezPath {
+    let mut out = BezPath::new();
+    let mut stripes = |parity: i64, from: f64, to: f64, rect: &dyn Fn(f64, f64) -> Rect| {
+        #[allow(clippy::cast_possible_truncation)]
+        let index = |v: f64| (v / cell).floor() as i64;
+        for i in (index(from)..=index(to)).filter(|i| i.rem_euclid(2) == parity) {
             #[allow(clippy::cast_precision_loss)]
-            let (x, y) = (canvas.x0 + col as f64 * cell, canvas.y0 + row as f64 * cell);
-            let r = Rect::new(x, y, x + cell, y + cell).intersect(area);
-            (r.area() > 0.0).then_some(r)
-        })
-    })
+            let start = i as f64 * cell;
+            let stripe = rect(start, start + cell).intersect(area);
+            if stripe.area() > 0.0 {
+                out.extend(stripe.path_elements(0.1));
+            }
+        }
+    };
+    stripes(0, area.y0 - canvas.y0, area.y1 - canvas.y0, &|a, b| {
+        Rect::new(area.x0, canvas.y0 + a, area.x1, canvas.y0 + b)
+    });
+    stripes(1, area.x0 - canvas.x0, area.x1 - canvas.x0, &|a, b| {
+        Rect::new(canvas.x0 + a, area.y0, canvas.x0 + b, area.y1)
+    });
+    out
 }
 
 #[cfg(test)]
@@ -242,9 +270,13 @@ mod tests {
     #[test]
     fn checker_covers_only_visible_area() {
         let canvas = Rect::new(0.0, 0.0, 100.0, 100.0);
-        let area = Rect::new(0.0, 0.0, 40.0, 20.0);
-        let cells: Vec<_> = checker_cells(canvas, area, 10.0).collect();
-        assert_eq!(cells.len(), 4);
-        assert!(cells.iter().all(|c| area.union(*c) == area));
+        let area = Rect::new(5.0, 0.0, 40.0, 25.0);
+        let path = checker_cells(canvas, area, 10.0);
+        assert_eq!(path.bounding_box(), area);
+        for (x, y) in (0..40).flat_map(|x| (0..25).map(move |y| (x, y))) {
+            let p = kurbo::Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let dark = area.contains(p) && (x / 10 + y / 10) % 2 == 0;
+            assert_eq!(path.winding(p) % 2 != 0, dark, "{p:?}");
+        }
     }
 }

@@ -5,6 +5,7 @@ use crate::app::UDrawApp;
 use crate::i18n::{tf, tr};
 use eframe::egui;
 use std::f64::consts::{FRAC_PI_2, PI};
+use uare_ui::shortcuts as sc;
 use ud_model::command::{AddNode, RemoveNode, ReorderChildren, ReparentNode, TranslateNodes};
 use ud_model::kurbo::{Affine, Point, Vec2};
 use ud_model::{Command, Document, GroupKey, Node, NodeId, NodeTree};
@@ -23,11 +24,11 @@ pub enum Arrange {
 }
 
 impl Arrange {
-    const ALL: [(Self, &'static str, &'static str); 4] = [
-        (Self::ToFront, "На передний план", "Ctrl+Shift+]"),
-        (Self::Forward, "Переместить вперёд", "Ctrl+]"),
-        (Self::Backward, "Переместить назад", "Ctrl+["),
-        (Self::ToBack, "На задний план", "Ctrl+Shift+["),
+    const ALL: [(Self, &'static str, sc::Shortcut); 4] = [
+        (Self::ToFront, "На передний план", sc::BRING_TO_FRONT),
+        (Self::Forward, "Переместить вперёд", sc::BRING_FORWARD),
+        (Self::Backward, "Переместить назад", sc::SEND_BACKWARD),
+        (Self::ToBack, "На задний план", sc::SEND_TO_BACK),
     ];
 }
 
@@ -404,27 +405,22 @@ impl UDrawApp {
     }
 }
 
-/// Пункт меню с сочетанием клавиш справа.
 /// Пункт меню в общем стиле `uare-ui`: название слева, сочетание справа; по клику меню закрывается.
-fn item(ui: &mut egui::Ui, enabled: bool, text: &str, shortcut: &str) -> bool {
+pub(crate) fn item(ui: &mut egui::Ui, enabled: bool, text: &str, shortcut: &str) -> bool {
     uare_ui::menu::item_if(ui, enabled, tr(text), shortcut).clicked()
 }
 
 /// Отменить/Повторить с подписью последнего действия.
 pub fn history_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let undo = app.doc.history.undo_label().map(|l| tf("Отменить {}", &[&tr(l)]));
-    let enabled = undo.is_some();
-    let text = undo.unwrap_or_else(|| tr("Отменить").to_owned());
-    if ui.add_enabled(enabled, egui::Button::new(text).shortcut_text("Ctrl+Z")).clicked() {
+    let text = undo.as_deref().unwrap_or_else(|| tr("Отменить"));
+    if uare_ui::menu::action(ui, undo.is_some(), text, &sc::UNDO).clicked() {
         app.undo();
-        ui.close();
     }
     let redo = app.doc.history.redo_label().map(|l| tf("Повторить {}", &[&tr(l)]));
-    let enabled = redo.is_some();
-    let text = redo.unwrap_or_else(|| tr("Повторить").to_owned());
-    if ui.add_enabled(enabled, egui::Button::new(text).shortcut_text("Ctrl+Shift+Z")).clicked() {
+    let text = redo.as_deref().unwrap_or_else(|| tr("Повторить"));
+    if uare_ui::menu::action(ui, redo.is_some(), text, &sc::REDO).clicked() {
         app.redo();
-        ui.close();
     }
 }
 
@@ -432,29 +428,29 @@ pub fn history_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
 pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let has = app.has_selection();
     let can_paste = app.clipboard.is_some() && app.insert_target().is_some();
-    if item(ui, has, "Вырезать", "Ctrl+X") {
+    if item(ui, has, "Вырезать", &sc::CUT.label()) {
         app.cut();
     }
-    if item(ui, has, "Копировать", "Ctrl+C") {
+    if item(ui, has, "Копировать", &sc::COPY.label()) {
         app.copy();
     }
-    if item(ui, can_paste, "Вставить", "Ctrl+V") {
+    if item(ui, can_paste, "Вставить", &sc::PASTE.label()) {
         app.paste();
     }
-    if item(ui, has, "Дублировать", "Ctrl+D") {
+    if item(ui, has, "Дублировать", &sc::DUPLICATE.label()) {
         app.duplicate();
     }
-    if item(ui, has, "Удалить", "Del") {
+    if item(ui, has, "Удалить", &sc::DELETE.label()) {
         app.delete_selection();
     }
     ui.separator();
-    if item(ui, app.can_group(), "Сгруппировать", "Ctrl+G") {
+    if item(ui, app.can_group(), "Сгруппировать", &sc::GROUP.label()) {
         app.group_selection();
     }
-    if item(ui, app.can_ungroup(), "Разгруппировать", "Ctrl+U") {
+    if item(ui, app.can_ungroup(), "Разгруппировать", &sc::UNGROUP.label()) {
         app.ungroup_selection();
     }
-    if app.isolation.is_some() && item(ui, true, "Выйти из группы", "Esc") {
+    if app.isolation.is_some() && item(ui, true, "Выйти из группы", &sc::DESELECT.label()) {
         app.exit_isolation();
     }
     ui.separator();
@@ -466,7 +462,7 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     ui.separator();
     ui.add_enabled_ui(has, |ui| {
-        ui.menu_button(tr("Трансформировать"), |ui| {
+        uare_ui::menu::submenu(ui, tr("Трансформировать"), |ui| {
             let transforms: [(&str, &'static str, Affine); 5] = [
                 ("Повернуть на 90° по часовой", "поворот", Affine::rotate(FRAC_PI_2)),
                 ("Повернуть на 90° против часовой", "поворот", Affine::rotate(-FRAC_PI_2)),
@@ -480,14 +476,14 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 }
             }
         });
-        ui.menu_button(tr("Упорядочить"), |ui| {
+        uare_ui::menu::submenu(ui, tr("Упорядочить"), |ui| {
             for (how, text, shortcut) in Arrange::ALL {
-                if item(ui, true, text, shortcut) {
+                if item(ui, true, text, &shortcut.label()) {
                     app.arrange(how);
                 }
             }
         });
-        ui.menu_button(tr("Переместить в слой"), |ui| {
+        uare_ui::menu::submenu(ui, tr("Переместить в слой"), |ui| {
             let doc = &app.doc.doc;
             let layers: Vec<(NodeId, String)> = doc
                 .drawing_layers()
@@ -496,21 +492,20 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 .filter_map(|id| doc.node(id).map(|n| (id, n.name.clone())))
                 .collect();
             for (id, name) in layers {
-                if ui.button(name).clicked() {
+                if uare_ui::menu::item(ui, &name, "").clicked() {
                     app.move_selection_to_layer(id);
-                    ui.close();
                 }
             }
         });
     });
-    ui.menu_button(tr("Выделить"), |ui| {
-        if item(ui, true, "Все", "Ctrl+A") {
+    uare_ui::menu::submenu(ui, tr("Выделить"), |ui| {
+        if item(ui, true, "Все", &sc::SELECT_ALL.label()) {
             app.select_all();
         }
         if item(ui, app.active_layer.is_some(), "Все в активном слое", "") {
             app.select_all_in_layer();
         }
-        if item(ui, has, "Снять выделение", "Esc") {
+        if item(ui, has, "Снять выделение", &sc::DESELECT.label()) {
             app.selection.clear();
         }
     });

@@ -68,7 +68,7 @@ struct LastRun {
 /// Состояние окна между кадрами; настройки живут до конца сеанса.
 #[derive(Debug)]
 pub struct ExportDialog {
-    open: bool,
+    pub(crate) open: bool,
     kind: ExportKind,
     /// Выделенное на момент открытия: объекты холста или слои панели.
     nodes: Vec<NodeId>,

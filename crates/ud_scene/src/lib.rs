@@ -4,14 +4,14 @@
 //! с тем, что видно на экране. Обводки разворачиваются в заливки здесь,
 //! бэкенды умеют только заливать пути.
 
-use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
-use std::collections::VecDeque;
-use std::hash::{DefaultHasher, Hash, Hasher};
+mod outline;
+
+use kurbo::{Affine, BezPath, Point, Rect, Shape};
 use std::sync::Mutex;
-use ud_geom::boolean::{BoolOp, Region, combine_paths};
+use ud_geom::boolean::BoolOp;
 use ud_model::{
-    BlendMode, BrushKind, Document, Effect, FillRule, GradientKind, GradientStop, ImageId, LineCap, LineJoin, NodeId,
-    NodeKind, Paint, Pixels, Rgba, StrokeAlign, StrokeStyle, Style,
+    BlendMode, BrushKind, Document, Effect, FillRule, Geometry, GradientKind, GradientStop, ImageId, NodeId, NodeKind,
+    Paint, Pixels, Rgba, StrokeAlign, StrokeStyle, Style,
 };
 
 /// Операция отрисовки, независимая от бэкенда.
@@ -114,13 +114,6 @@ impl Default for SceneOptions {
 /// Во сколько раз бледнее рисуются фигуры вне группы, в которую вошли.
 pub const UNFOCUSED_OPACITY: f32 = 0.3;
 
-/// Допуск аппроксимации обводок в единицах документа.
-const STROKE_TOLERANCE: f64 = 0.05;
-
-/// Допуск сплющивания при обрезке обводки контуром: мельче, чем у самой обводки,
-/// чтобы грани ломаной не были видны при увеличении.
-const CLIP_TOLERANCE: f64 = 0.01;
-
 /// Сцена всего документа (холст).
 #[must_use]
 pub fn build_document(doc: &Document, opts: SceneOptions) -> Vec<DrawOp> {
@@ -191,10 +184,7 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
             let brush = style.stroke.as_ref().and_then(|s| s.brush).and_then(|id| doc.brush(id)).map(|b| &b.kind);
             let dimmed = opts.focus.is_some_and(|focus| !doc.is_inside(id, focus));
             let opacity = if dimmed { opacity * UNFOCUSED_OPACITY } else { opacity };
-            let pressure = match geometry {
-                ud_model::Geometry::Freehand { samples, .. } => ud_brush::PressureProfile::from_samples(samples),
-                _ => None,
-            };
+            let pressure = pressure_of(geometry);
             push_shape_with_pressure(&path, style, brush, pressure.as_ref(), opacity, doc, ops);
         }
     }
@@ -208,106 +198,21 @@ pub fn stroke_area(doc: &Document, id: NodeId) -> Option<BezPath> {
     let stroke = style.stroke.as_ref().filter(|s| s.width > 0.0)?;
     let path = geometry.to_bezpath();
     let brush = stroke.brush.and_then(|b| doc.brush(b)).map(|b| &b.kind);
-    let pressure = match geometry {
-        ud_model::Geometry::Freehand { samples, .. } => ud_brush::PressureProfile::from_samples(samples),
-        _ => None,
-    };
+    let pressure = pressure_of(geometry);
     if matches!(brush, Some(BrushKind::Stamp { .. })) {
         return None;
     }
     let align = stroke.align_on(&path);
-    let band = stroke_band(&path, stroke, align, brush, pressure.as_ref());
-    Some(match align {
-        StrokeAlign::Center => band,
-        StrokeAlign::Inside => clip(&band, &path, style.fill_rule, BoolOp::Intersect),
-        StrokeAlign::Outside => clip(&band, &path, style.fill_rule, BoolOp::Subtract),
-    })
+    let band = outline::band(&path, stroke, align, brush, pressure.as_ref());
+    Some(outline::aligned(band, &path, style.fill_rule, align))
 }
 
-/// Полоса обводки вокруг контура. Для обводки внутри или снаружи она вдвое шире:
-/// лишнюю половину потом закрывает или отрезает сама фигура.
-fn stroke_band(
-    path: &BezPath,
-    stroke: &StrokeStyle,
-    align: StrokeAlign,
-    brush: Option<&BrushKind>,
-    pressure: Option<&ud_brush::PressureProfile>,
-) -> BezPath {
-    let width = if align == StrokeAlign::Center { stroke.width } else { stroke.width * 2.0 };
-    match (brush, pressure) {
-        (Some(kind), _) => ud_brush::outline_with_pressure(path, width, kind, pressure, STROKE_TOLERANCE),
-        (None, Some(_)) => {
-            ud_brush::outline_with_pressure(path, width, &PLAIN_PRESSURE_STROKE, pressure, STROKE_TOLERANCE)
-        }
-        (None, None) => stroke_outline(path, stroke, width),
+/// Нажим пера вдоль карандашного штриха.
+fn pressure_of(geometry: &Geometry) -> Option<ud_brush::PressureProfile> {
+    match geometry {
+        Geometry::Freehand { samples, .. } => ud_brush::PressureProfile::from_samples(samples),
+        _ => None,
     }
-}
-
-/// Что и чем обрезано: ключ [`CLIPS`].
-#[derive(PartialEq)]
-struct ClipKey {
-    a: BezPath,
-    b: BezPath,
-    even_odd: [bool; 2],
-    op: BoolOp,
-}
-
-/// Обрезанные обводки: сцена собирается заново на каждую правку, а меняется в ней
-/// обычно одна фигура. Недавние — в конце, вытесняются самые старые.
-static CLIPS: Mutex<VecDeque<(u64, ClipKey, BezPath)>> = Mutex::new(VecDeque::new());
-const CLIP_CACHE_SIZE: usize = 1024;
-
-/// `a` и `b` (со своим правилом заливки) под операцией `op`; результат — ломаные
-/// под ненулевое правило.
-fn overlay(a: &BezPath, a_rule: FillRule, b: &BezPath, b_rule: FillRule, op: BoolOp) -> BezPath {
-    let key = ClipKey { a: a.clone(), b: b.clone(), even_odd: [a_rule, b_rule].map(|r| r == FillRule::EvenOdd), op };
-    let hash = path_hash(&[a, b]);
-    let lock = || CLIPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    {
-        let mut cache = lock();
-        if let Some(entry) = cache.iter().position(|(h, k, _)| *h == hash && *k == key).and_then(|i| cache.remove(i)) {
-            let out = entry.2.clone();
-            cache.push_back(entry);
-            return out;
-        }
-    }
-    let out = polygons(&combine_paths(a, b, key.even_odd, op, CLIP_TOLERANCE));
-    let mut cache = lock();
-    if cache.len() >= CLIP_CACHE_SIZE {
-        cache.pop_front();
-    }
-    cache.push_back((hash, key, out.clone()));
-    out
-}
-
-/// Отпечаток координат: по нему кэш ищется без сравнения самих путей.
-fn path_hash(paths: &[&BezPath]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    let mut point = |p: Point| (p.x.to_bits(), p.y.to_bits()).hash(&mut hasher);
-    for el in paths.iter().flat_map(|p| p.elements()) {
-        match *el {
-            PathEl::MoveTo(p) | PathEl::LineTo(p) => point(p),
-            PathEl::QuadTo(a, b) => [a, b].into_iter().for_each(&mut point),
-            PathEl::CurveTo(a, b, c) => [a, b, c].into_iter().for_each(&mut point),
-            PathEl::ClosePath => {}
-        }
-    }
-    hasher.finish()
-}
-
-fn clip(band: &BezPath, shape: &BezPath, rule: FillRule, op: BoolOp) -> BezPath {
-    overlay(band, FillRule::NonZero, shape, rule, op)
-}
-
-fn polygons(region: &Region) -> BezPath {
-    let mut out = BezPath::new();
-    for contour in region.iter().flatten() {
-        for (i, &[x, y]) in contour.iter().enumerate() {
-            if i == 0 { out.move_to((x, y)) } else { out.line_to((x, y)) }
-        }
-        out.close_path();
-    }
-    out
 }
 
 /// Перекрывает ли краска всё, что под ней.
@@ -364,7 +269,7 @@ pub fn push_shape_with_pressure(
         return;
     };
     let align = stroke.align_on(path);
-    let band = stroke_band(path, stroke, align, brush, pressure);
+    let band = outline::band(path, stroke, align, brush, pressure);
     // Заливка и обрезанная по тому же краю обводка сглаживались бы порознь, и на стыке
     // просвечивал бы фон или кайма заливки. Непрозрачные краски поэтому кладутся внахлёст.
     match (align, fill) {
@@ -374,18 +279,13 @@ pub fn push_shape_with_pressure(
         }
         (StrokeAlign::Inside, Some(fill)) if is_opaque(&paint) && brush.is_none() => {
             push(path.clone(), rule, paint);
-            push(overlay(path, rule, &band, FillRule::NonZero, BoolOp::Subtract), FillRule::NonZero, fill);
+            push(outline::overlay(path, rule, &band, FillRule::NonZero, BoolOp::Subtract), FillRule::NonZero, fill);
         }
         (align, fill) => {
             if let Some(fill) = fill {
                 push(path.clone(), rule, fill);
             }
-            let outline = match align {
-                StrokeAlign::Center => band,
-                StrokeAlign::Inside => clip(&band, path, rule, BoolOp::Intersect),
-                StrokeAlign::Outside => clip(&band, path, rule, BoolOp::Subtract),
-            };
-            push(outline, FillRule::NonZero, paint);
+            push(outline::aligned(band, path, rule, align), FillRule::NonZero, paint);
         }
     }
 }
@@ -445,7 +345,7 @@ fn push_stamps(
         (_, Paint::Texture(t)) => (pixels.clone(), t.opacity * opacity),
     };
     let unit = Rect::new(0.0, 0.0, w, h);
-    for stamp in ud_brush::stamps(path, step, STROKE_TOLERANCE) {
+    for stamp in ud_brush::stamps(path, step, outline::STROKE_TOLERANCE) {
         let scale = stroke.width * pressure.map_or(1.0, |p| p.factor(stamp.t)) / h;
         let angle = if rotate { stamp.angle } else { 0.0 };
         let transform = Affine::translate(stamp.center.to_vec2())
@@ -481,37 +381,6 @@ fn tinted(pixels: &Pixels, color: Rgba) -> Pixels {
     }
     cache.push((pixels.key(), rgba, out.clone()));
     out
-}
-
-/// Простая обводка с нажимом: круглый кончик без сужений.
-const PLAIN_PRESSURE_STROKE: BrushKind = BrushKind::Profile { taper_start: 0.0, taper_end: 0.0, taper_min: 1.0 };
-
-fn stroke_outline(path: &BezPath, stroke: &StrokeStyle, width: f64) -> BezPath {
-    kurbo::stroke(
-        path.iter(),
-        &kurbo::Stroke::new(width)
-            .with_join(map_join(stroke.join))
-            .with_start_cap(map_cap(stroke.cap))
-            .with_end_cap(map_cap(stroke.cap)),
-        &kurbo::StrokeOpts::default(),
-        STROKE_TOLERANCE,
-    )
-}
-
-const fn map_cap(cap: LineCap) -> kurbo::Cap {
-    match cap {
-        LineCap::Butt => kurbo::Cap::Butt,
-        LineCap::Round => kurbo::Cap::Round,
-        LineCap::Square => kurbo::Cap::Square,
-    }
-}
-
-const fn map_join(join: LineJoin) -> kurbo::Join {
-    match join {
-        LineJoin::Miter => kurbo::Join::Miter,
-        LineJoin::Round => kurbo::Join::Round,
-        LineJoin::Bevel => kurbo::Join::Bevel,
-    }
 }
 
 /// Габариты непустых заливок сцены. Слой с размытием или тенью расширяет габариты

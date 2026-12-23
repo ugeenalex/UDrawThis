@@ -76,18 +76,6 @@ pub fn tr(ru: &str) -> &str {
     DICT.get(ru).copied().unwrap_or(ru)
 }
 
-/// Готовое сообщение из крейтов без перевода: имя в «…» подставляется в шаблон с `{}`.
-#[must_use]
-pub fn tr_message(ru: &str) -> String {
-    match (ru.find('«'), ru.rfind('»')) {
-        (Some(a), Some(b)) if a < b => {
-            let name = a + '«'.len_utf8();
-            tf(&format!("{}{{}}{}", &ru[..name], &ru[b..]), &[&&ru[name..b]])
-        }
-        _ => tr(ru).to_owned(),
-    }
-}
-
 /// Перевод строки, которая по-русски совпадает с другой, а по-английски нет:
 /// ключ словаря `рус|контекст`, по-русски показывается часть до `|`.
 #[must_use]

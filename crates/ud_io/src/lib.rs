@@ -130,7 +130,8 @@ fn write_zip(path: &Path, body: &str, doc: &Document) -> Result<(), IoError> {
         zip.start_file(asset_entry(id, &asset.format), stored)?;
         zip.write_all(&asset.source)?;
     }
-    zip.finish()?.flush()?;
+    // на диск до переименования: иначе после сбоя питания на месте файла мог бы остаться пустой
+    zip.finish()?.into_inner().map_err(std::io::IntoInnerError::into_error)?.sync_all()?;
     Ok(())
 }
 
