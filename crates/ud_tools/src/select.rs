@@ -1,6 +1,9 @@
 use crate::corners::{self, CornerGrab, Corners};
-use crate::hit::{object_bounds, shape_at, shapes_in_rect};
-use crate::transform::{HandleDir, Snapshot, about, rotation_center, selection_bounds, snapshot, transform_snapshot};
+use crate::hit::{shape_at, shapes_in_rect};
+use crate::transform::{
+    Frame, HandleDir, MAX_SKEW, Snapshot, about, rotation_center, selection_bounds, selection_frame, snapshot,
+    transform_snapshot,
+};
 use crate::{
     InputEvent, Overlay, OverlayHandle, PointerEvent, SnapLine, Tool, ToolCtx, ToolCursor, ToolKey, ToolOutput,
     next_group,
@@ -15,7 +18,9 @@ pub(crate) const HIT_TOLERANCE_PX: f64 = 4.0;
 const HANDLE_GRAB_PX: f64 = 6.0;
 /// Зона поворота за углом рамки, экранные пиксели.
 const ROTATE_ZONE_PX: f64 = 22.0;
-/// Шаг поворота с Shift.
+/// Зона наклона за стороной рамки, экранные пиксели.
+const SKEW_ZONE_PX: f64 = 12.0;
+/// Шаг поворота и наклона с Shift.
 const ROTATE_SNAP: f64 = std::f64::consts::PI / 12.0;
 /// Наименьший масштаб: рамка не схлопывается в линию.
 const MIN_SCALE: f64 = 1e-3;
@@ -25,6 +30,8 @@ const MIN_SCALE: f64 = 1e-3;
 enum Grip {
     Scale(HandleDir),
     Rotate,
+    /// Сторона рамки.
+    Skew(HandleDir),
 }
 
 #[derive(Debug)]
@@ -36,9 +43,11 @@ enum Gesture {
     /// Рамка; `additive` — добавить к текущему выделению (Shift).
     Marquee { start: Point, end: Point, additive: bool },
     /// Масштаб за ручку; геометрия считается от исходной, чтобы не копить ошибку.
-    Scale { handle: HandleDir, bounds: Rect, original: Snapshot, group: GroupKey },
+    Scale { handle: HandleDir, frame: Frame, original: Snapshot, group: GroupKey },
     /// Поворот вокруг центра выделения.
     Rotate { center: Point, start: f64, original: Snapshot, group: GroupKey },
+    /// Наклон: сторона `side` едет вдоль себя, противоположная стоит (с Alt — центр).
+    Skew { side: HandleDir, frame: Frame, start: Point, original: Snapshot, group: GroupKey },
     /// Точка скругления: скругляет все углы фигуры разом.
     Corner { grab: CornerGrab, group: GroupKey },
 }
@@ -46,7 +55,7 @@ enum Gesture {
 /// Выбор и трансформация, как «Выделение» в Illustrator: клик — выбрать
 /// объект (фигуру или группу целиком), Shift — добавить/убрать, протяжка по
 /// объекту — перенести (с Alt — тянуть копию), по пустому месту — рамка.
-/// Ручки рамки меняют размер, за углами — поворот. Delete удаляет.
+/// Ручки рамки меняют размер, за углами — поворот, за сторонами — наклон. Delete удаляет.
 #[derive(Debug, Default)]
 pub struct SelectTool {
     gesture: Option<Gesture>,
@@ -59,16 +68,29 @@ pub struct SelectTool {
 impl SelectTool {
     /// Ручка или зона поворота под точкой.
     fn grip_at(pos: Point, ctx: &ToolCtx<'_>) -> Option<Grip> {
-        let bounds = selection_bounds(ctx.doc, ctx.selection)?;
+        let frame = selection_frame(ctx.doc, ctx.selection)?;
         let grab = ctx.screen_px(HANDLE_GRAB_PX);
-        if let Some(&dir) = HandleDir::ALL.iter().find(|d| (d.point(bounds) - pos).hypot() <= grab) {
+        if let Some(&dir) = HandleDir::ALL.iter().find(|&&d| (frame.point(d) - pos).hypot() <= grab) {
             return Some(Grip::Scale(dir));
         }
-        let zone = ctx.screen_px(ROTATE_ZONE_PX);
-        let outside = !bounds.contains(pos);
-        let near_corner =
-            HandleDir::ALL.iter().filter(|d| d.is_corner()).any(|d| (d.point(bounds) - pos).hypot() <= zone);
-        (outside && near_corner).then_some(Grip::Rotate)
+        if frame.rect.contains(frame.local(pos)) {
+            return None;
+        }
+        let corner_zone = ctx.screen_px(ROTATE_ZONE_PX);
+        let side = HandleDir::ALL.into_iter().filter(|d| !d.is_corner()).find(|&d| {
+            let [a, b] = d.side_ends().map(|end| frame.point(end));
+            let (edge, len) = (b - a, (b - a).hypot());
+            // у углов стороны — поворот; на короткой ему остаётся по четверти
+            let margin = corner_zone.min(len / 4.0);
+            let along = (pos - a).dot(edge) / len;
+            let off = ((pos - a).cross(edge) / len).abs();
+            frame.span(d) > 1e-9 && off <= ctx.screen_px(SKEW_ZONE_PX) && (margin..=len - margin).contains(&along)
+        });
+        if let Some(side) = side {
+            return Some(Grip::Skew(side));
+        }
+        let near_corner = frame.corners().iter().any(|&c| (c - pos).hypot() <= corner_zone);
+        near_corner.then_some(Grip::Rotate)
     }
 
     /// Точка скругления под указателем у единственной выделенной фигуры.
@@ -83,14 +105,16 @@ impl SelectTool {
             return ToolOutput::default();
         }
         if let Some(grip) = Self::grip_at(p.pos, ctx)
-            && let Some(bounds) = selection_bounds(ctx.doc, ctx.selection)
+            && let Some(frame) = selection_frame(ctx.doc, ctx.selection)
         {
             let original = snapshot(ctx.doc, ctx.selection);
             let group = next_group();
             self.gesture = Some(match grip {
-                Grip::Scale(handle) => Gesture::Scale { handle, bounds, original, group },
+                Grip::Scale(handle) => Gesture::Scale { handle, frame, original, group },
+                Grip::Skew(side) => Gesture::Skew { side, frame, start: p.pos, original, group },
                 Grip::Rotate => {
-                    let center = rotation_center(ctx.doc, ctx.selection).unwrap_or_else(|| bounds.center());
+                    let center = rotation_center(ctx.doc, ctx.selection)
+                        .unwrap_or_else(|| frame.pose.basis() * frame.rect.center());
                     Gesture::Rotate { center, start: angle(center, p.pos), original, group }
                 }
             });
@@ -161,7 +185,7 @@ impl SelectTool {
                 *end = p.pos;
                 ToolOutput::default()
             }
-            Some(Gesture::Scale { handle, bounds, original, group }) => {
+            Some(Gesture::Scale { handle, frame, original, group }) => {
                 let pos = match ctx.snapper(p.mods) {
                     Some(snapper) => {
                         let (pos, lines) = snapper.snap_point(p.pos);
@@ -170,15 +194,23 @@ impl SelectTool {
                     }
                     None => p.pos,
                 };
-                let a = scale_affine(*handle, *bounds, pos, p.mods.shift != ctx.keep_proportions, p.mods.alt);
-                transform_snapshot("масштаб", original, a)
+                // рамка тянется вдоль осей объекта, а не холста: повёрнутый не перекашивается
+                let uniform = p.mods.shift != ctx.keep_proportions;
+                let a = scale_affine(*handle, frame.rect, frame.local(pos), uniform, p.mods.alt);
+                transform_snapshot("масштаб", original, frame.in_doc(a))
+                    .map_or_else(ToolOutput::default, |cmd| ToolOutput::command(cmd).grouped(*group))
+            }
+            Some(Gesture::Skew { side, frame, start, original, group }) => {
+                let shift = frame.local(p.pos) - frame.local(*start);
+                let a = skew_affine(*side, frame, shift, p.mods.shift, p.mods.alt);
+                transform_snapshot("наклон", original, frame.in_doc(a))
                     .map_or_else(ToolOutput::default, |cmd| ToolOutput::command(cmd).grouped(*group))
             }
             Some(Gesture::Rotate { center, start, original, group }) => {
                 let mut turn = angle(*center, p.pos) - *start;
                 if p.mods.shift {
                     // к круглому углу приводится сам объект, а не пройденный поворот
-                    let was = original.angle.to_radians();
+                    let was = original.pose.angle.to_radians();
                     turn = ((was + turn) / ROTATE_SNAP).round() * ROTATE_SNAP - was;
                 }
                 let a = about(center.to_vec2(), Affine::rotate(turn));
@@ -217,7 +249,8 @@ impl SelectTool {
         }
         self.hover = match Self::grip_at(pos, ctx) {
             Some(Grip::Rotate) => Some(ToolCursor::Rotate),
-            Some(Grip::Scale(dir)) => Some(resize_cursor(dir)),
+            Some(Grip::Skew(_)) => Some(ToolCursor::Skew),
+            Some(Grip::Scale(dir)) => Some(resize_cursor(dir, ctx)),
             None => shape_at(ctx.doc, ctx.isolation, pos, ctx.screen_px(HIT_TOLERANCE_PX)).map(|_| ToolCursor::Move),
         };
     }
@@ -237,13 +270,34 @@ fn angle(center: Point, p: Point) -> f64 {
     (p - center).atan2()
 }
 
-fn resize_cursor(dir: HandleDir) -> ToolCursor {
-    match (dir.x, dir.y) {
-        (0, _) => ToolCursor::ResizeVertical,
-        (_, 0) => ToolCursor::ResizeHorizontal,
-        (x, y) if x == y => ToolCursor::ResizeNwSe,
+/// Стрелка вдоль направления, в котором ручка тянет рамку, с её поворотом.
+fn resize_cursor(dir: HandleDir, ctx: &ToolCtx<'_>) -> ToolCursor {
+    let basis = selection_frame(ctx.doc, ctx.selection).map_or(Affine::IDENTITY, |f| f.pose.basis());
+    let along = (basis * Point::new(f64::from(dir.x), f64::from(dir.y))).to_vec2();
+    #[allow(clippy::cast_possible_truncation)]
+    let eighth = (along.angle() / std::f64::consts::FRAC_PI_4).round() as i64;
+    match eighth.rem_euclid(4) {
+        0 => ToolCursor::ResizeHorizontal,
+        1 => ToolCursor::ResizeNwSe,
+        2 => ToolCursor::ResizeVertical,
         _ => ToolCursor::ResizeNeSw,
     }
+}
+
+/// Наклон в осях объекта: сторона `side` сдвигается вдоль себя на свою часть `shift`,
+/// неподвижна противоположная (с Alt — середина). `snap` — шаг 15°.
+fn skew_affine(side: HandleDir, frame: &Frame, shift: Vec2, snap: bool, from_center: bool) -> Affine {
+    let anchor = if from_center { frame.rect.center() } else { side.opposite().point(frame.rect) };
+    let span = side.point(frame.rect) - anchor;
+    let limit = MAX_SKEW.to_radians().tan();
+    let round = |k: f64| ((k.atan() / ROTATE_SNAP).round() * ROTATE_SNAP).tan();
+    let horizontal = side.x == 0;
+    // у верхней и нижней стороны наклон складывается с тем, что уже есть
+    let was = if horizontal { -frame.pose.skew.to_radians().tan() } else { 0.0 };
+    let k = was + if horizontal { shift.x / span.y } else { shift.y / span.x };
+    let k = (if snap { round(k) } else { k }).clamp(-limit, limit) - was;
+    let shear = if horizontal { [1.0, 0.0, k, 1.0, 0.0, 0.0] } else { [1.0, k, 0.0, 1.0, 0.0, 0.0] };
+    about(anchor.to_vec2(), Affine::new(shear))
 }
 
 /// Масштаб за ручку `handle`: неподвижна противоположная ручка (с Alt — центр),
@@ -280,7 +334,7 @@ impl Tool for SelectTool {
     }
 
     fn hint(&self) -> &'static str {
-        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести (Alt — копию, Shift — по оси, Ctrl — без привязки) или выбрать рамкой. Стрелки — сдвиг на 1 px (Shift — на 10). Двойной клик — войти в группу. Ручки рамки — размер (Shift — пропорционально, а при включённом замке у «Размера» — свободно, Alt — от центра), за углом — поворот (Shift — шаг 15°). Кружки в углах — скругление всех углов (один угол — в «Редакторе точек»). Delete — удалить."
+        "Клик — выбрать, Shift — добавить/убрать, протяжка — перенести (Alt — копию, Shift — по оси, Ctrl — без привязки) или выбрать рамкой. Стрелки — сдвиг на 1 px (Shift — на 10). Двойной клик — войти в группу. Ручки рамки — размер (Shift — пропорционально, а при включённом замке у «Размера» — свободно, Alt — от центра), за углом — поворот, за стороной — наклон (Shift — шаг 15°, Alt — наклон от центра). Кружки в углах — скругление всех углов (один угол — в «Редакторе точек»). Delete — удалить."
     }
 
     fn on_event(&mut self, ev: &InputEvent, ctx: &ToolCtx<'_>) -> ToolOutput {
@@ -310,11 +364,13 @@ impl Tool for SelectTool {
         }
         // Рамка у каждого объекта, если их несколько; выделение слоя или папки — одной рамкой.
         if ctx.selection.len() > 1 && !ctx.merged {
-            overlay.boxes.extend(ctx.selection.iter().filter_map(|&id| object_bounds(ctx.doc, id)));
+            let frames = ctx.selection.iter().filter_map(|&id| selection_frame(ctx.doc, &[id]));
+            overlay.boxes.extend(frames.map(|f| f.corners()));
         }
-        if let Some(bounds) = selection_bounds(ctx.doc, ctx.selection) {
-            overlay.boxes.push(bounds);
-            overlay.handles.extend(HandleDir::ALL.iter().map(|d| OverlayHandle::Transform { pos: d.point(bounds) }));
+        if let Some(frame) = selection_frame(ctx.doc, ctx.selection) {
+            overlay.boxes.push(frame.corners());
+            let handle = |&d: &HandleDir| OverlayHandle::Transform { pos: frame.point(d), angle: frame.pose.angle };
+            overlay.handles.extend(HandleDir::ALL.iter().map(handle));
         }
         if let Some((_, prim)) = corners::selected_target(ctx) {
             overlay.handles.extend(corners::handles(prim, Corners::All, ctx));
@@ -344,7 +400,9 @@ impl Tool for SelectTool {
 
     fn cursor(&self) -> Option<ToolCursor> {
         match &self.gesture {
-            Some(Gesture::Scale { handle, .. }) => Some(resize_cursor(*handle)),
+            // стрелка — та же, что была над ручкой до нажатия
+            Some(Gesture::Scale { .. }) => self.hover,
+            Some(Gesture::Skew { .. }) => Some(ToolCursor::Skew),
             Some(Gesture::Rotate { .. }) => Some(ToolCursor::Rotate),
             Some(Gesture::Move { .. }) => Some(ToolCursor::Move),
             Some(Gesture::Corner { .. }) => Some(ToolCursor::CornerHandle),
@@ -362,6 +420,7 @@ impl Tool for SelectTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ud_model::Pose;
 
     #[test]
     fn corner_scale_keeps_opposite_corner() {
@@ -391,5 +450,23 @@ mod tests {
         assert!((a * Point::new(10.0, 10.0) - Point::new(30.0, 30.0)).hypot() < 1e-9);
         let a = scale_affine(HandleDir { x: 1, y: 0 }, bounds, Point::new(20.0, 99.0), false, false);
         assert!((a * Point::new(10.0, 10.0) - Point::new(20.0, 10.0)).hypot() < 1e-9);
+    }
+
+    #[test]
+    fn skew_moves_one_side_and_keeps_the_other() {
+        let frame = Frame { pose: Pose::default(), rect: Rect::new(0.0, 0.0, 10.0, 20.0) };
+        let top = HandleDir { x: 0, y: -1 };
+        let a = skew_affine(top, &frame, Vec2::new(5.0, 99.0), false, false);
+        assert!((a * Point::new(10.0, 20.0) - Point::new(10.0, 20.0)).hypot() < 1e-9);
+        assert!((a * Point::new(0.0, 0.0) - Point::new(5.0, 0.0)).hypot() < 1e-9);
+        assert!(frame.pose.after(a).skew > 0.0, "верх вправо — плюс");
+        let right = HandleDir { x: 1, y: 0 };
+        let a = skew_affine(right, &frame, Vec2::new(99.0, 3.0), false, true);
+        assert!((a * Point::new(10.0, 0.0) - Point::new(10.0, 3.0)).hypot() < 1e-9);
+        assert!((a * Point::new(0.0, 0.0) - Point::new(0.0, -3.0)).hypot() < 1e-9);
+        // с Shift и у уже наклонённой фигуры итоговый наклон круглый
+        let leaned = Frame { pose: Pose { angle: 30.0, skew: 7.0 }, ..frame };
+        let a = skew_affine(top, &leaned, Vec2::new(3.0, 0.0), true, false);
+        assert!((leaned.pose.after(leaned.in_doc(a)).skew - 15.0).abs() < 1e-6);
     }
 }

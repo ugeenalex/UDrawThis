@@ -767,6 +767,7 @@ impl UDrawApp {
             Some(ToolCursor::ResizeNwSe) => (egui::CursorIcon::ResizeNwSe, None),
             Some(ToolCursor::ResizeNeSw) => (egui::CursorIcon::ResizeNeSw, None),
             Some(ToolCursor::Rotate) => (egui::CursorIcon::Default, Some(crate::icons::ROTATE_CW)),
+            Some(ToolCursor::Skew) => (egui::CursorIcon::Default, Some(crate::icons::SKEW)),
             Some(ToolCursor::AddNode) => (egui::CursorIcon::Default, Some(crate::icons::PLUS)),
             Some(ToolCursor::RemoveNode) => (egui::CursorIcon::Default, Some(crate::icons::MINUS)),
             Some(ToolCursor::GradientHandle | ToolCursor::CornerHandle) => (egui::CursorIcon::Grab, None),

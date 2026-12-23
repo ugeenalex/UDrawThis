@@ -345,9 +345,7 @@ impl Tool for GradientTool {
             let circle = kurbo::Circle::new(g.start, g.start.distance(g.end));
             overlay.guides.push(kurbo::Shape::to_path(&circle, 0.1));
         }
-        if let Some((geometry, _)) = ctx.doc.shape(id) {
-            overlay.boxes.push(kurbo::Shape::bounding_box(&geometry.to_bezpath()));
-        }
+        overlay.boxes.extend(crate::transform::selection_frame(ctx.doc, &[id]).map(|f| f.corners()));
         overlay.gradient = Some(GradientOverlay {
             start: g.start,
             end: g.end,

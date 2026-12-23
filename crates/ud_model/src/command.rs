@@ -2,7 +2,7 @@
 
 use crate::{
     BrushDef, BrushId, Canvas, Document, DocumentError, Effect, Geometry, Node, NodeId, NodeKind, NodeProps, NodeTree,
-    RemovedSubtree, Style,
+    Pose, RemovedSubtree, Style,
 };
 use kurbo::Vec2;
 use std::any::Any;
@@ -429,14 +429,14 @@ impl Command for SetGeometry {
 pub struct SetGeometries {
     label: &'static str,
     items: Vec<(NodeId, Geometry, Style)>,
-    /// Новые углы повёрнутых фигур и групп.
-    angles: Vec<(NodeId, f64)>,
+    /// Новые поворот и наклон фигур и групп.
+    poses: Vec<(NodeId, Pose)>,
 }
 
 impl SetGeometries {
     #[must_use]
-    pub const fn new(label: &'static str, items: Vec<(NodeId, Geometry, Style)>, angles: Vec<(NodeId, f64)>) -> Self {
-        Self { label, items, angles }
+    pub const fn new(label: &'static str, items: Vec<(NodeId, Geometry, Style)>, poses: Vec<(NodeId, Pose)>) -> Self {
+        Self { label, items, poses }
     }
 
     fn swap(&mut self, doc: &mut Document) -> Result<(), CommandError> {
@@ -445,10 +445,10 @@ impl SetGeometries {
             std::mem::swap(g, geometry);
             std::mem::swap(s, style);
         }
-        for (id, angle) in &mut self.angles {
+        for (id, pose) in &mut self.poses {
             let node = doc.node_mut(*id)?;
-            let old = node.angle();
-            node.angle = Some(std::mem::replace(angle, old));
+            let old = node.pose();
+            node.set_pose(std::mem::replace(pose, old));
         }
         doc.touch();
         Ok(())

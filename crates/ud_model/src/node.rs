@@ -1,4 +1,4 @@
-use crate::{BlendMode, Effect, Geometry, NodeId, Style};
+use crate::{BlendMode, Effect, Geometry, NodeId, Pose, Style};
 use serde::{Deserialize, Serialize};
 
 /// Узел дерева документа: слой, фигура или группа фигур.
@@ -11,10 +11,13 @@ pub struct Node {
     /// Непрозрачность 0..=1.
     pub opacity: f32,
     pub blend: BlendMode,
-    /// Поворот объекта, градусы (см. [`Node::angle`]). Сама геометрия хранится уже повёрнутой.
+    /// Поворот объекта, градусы (см. [`Pose`]).
     /// `None` — файл старой версии: угол восстанавливает [`crate::Document::restore_angles`].
     #[serde(default)]
     pub(crate) angle: Option<f64>,
+    /// Наклон объекта, градусы.
+    #[serde(default)]
+    pub(crate) skew: f64,
     pub kind: NodeKind,
 }
 
@@ -106,20 +109,26 @@ impl Node {
             opacity: 1.0,
             blend: BlendMode::Normal,
             angle: Some(0.0),
+            skew: 0.0,
             kind,
         }
     }
 
-    /// Поворот объекта, градусы по часовой, −180..=180: на сколько он повёрнут всеми способами.
+    /// Поворот и наклон объекта: сколько набралось всеми способами.
     #[must_use]
-    pub fn angle(&self) -> f64 {
-        self.angle.unwrap_or(0.0)
+    pub fn pose(&self) -> Pose {
+        Pose { angle: self.angle.unwrap_or(0.0), skew: self.skew }
     }
 
     #[must_use]
-    pub const fn with_angle(mut self, degrees: f64) -> Self {
-        self.angle = Some(degrees);
+    pub const fn with_pose(mut self, pose: Pose) -> Self {
+        self.set_pose(pose);
         self
+    }
+
+    pub(crate) const fn set_pose(&mut self, pose: Pose) {
+        self.angle = Some(pose.angle);
+        self.skew = pose.skew;
     }
 
     #[must_use]

@@ -28,6 +28,8 @@ pub const FOLDER: ImageSource<'static> = include_image!("../../../assets/icons/f
 pub const FOLDER_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/folder-plus.svg");
 pub const LAYER_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/square-plus.svg");
 pub const SWAP: ImageSource<'static> = include_image!("../../../assets/icons/arrows-exchange.svg");
+/// Параллелограмм (свой рисунок в стиле Tabler): наклон.
+pub const SKEW: ImageSource<'static> = include_image!("../../../assets/icons/skew.svg");
 pub const FLIP_H: ImageSource<'static> = include_image!("../../../assets/icons/flip-horizontal.svg");
 pub const FLIP_V: ImageSource<'static> = include_image!("../../../assets/icons/flip-vertical.svg");
 pub const PHOTO_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/photo-plus.svg");

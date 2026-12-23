@@ -64,13 +64,13 @@ pub fn pathfinder(doc: &Document, selection: &[NodeId], op: BoolOp) -> Result<Ve
     };
     let name = doc.node(source).map_or_else(String::new, |n| n.name.clone());
     // одинаково повёрнутые фигуры и дают повёрнутый результат
-    let angle_of = |id: NodeId| doc.node(id).map_or(0.0, Node::angle);
-    let angle =
-        Some(angle_of(source)).filter(|a| shapes.iter().all(|&id| (angle_of(id) - a).abs() < 1e-6)).unwrap_or(0.0);
+    let pose_of = |id: NodeId| doc.node(id).map_or_else(Default::default, Node::pose);
+    let pose = pose_of(source);
+    let pose = if shapes.iter().all(|&id| pose_of(id) == pose) { pose } else { Default::default() };
     let (parent, index) = doc.position_of(source).ok_or(PathfinderError::NeedTwoShapes)?;
     let mut commands: Vec<Box<dyn Command>> = vec![Box::new(AddNode::new(
         label(op),
-        Node::shape(name, geometry, style).with_angle(angle),
+        Node::shape(name, geometry, style).with_pose(pose),
         parent,
         Some(index + 1),
     ))];

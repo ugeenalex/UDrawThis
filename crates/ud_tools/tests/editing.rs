@@ -192,7 +192,8 @@ fn group_is_selected_and_moved_as_one() {
     };
     let overlay = tool.overlay(&ctx);
     assert_eq!(overlay.outlines.len(), 2);
-    assert_eq!(overlay.boxes, vec![Rect::new(10.0, 20.0, 130.0, 40.0)]);
+    let corners = [(10.0, 20.0), (130.0, 20.0), (130.0, 40.0), (10.0, 40.0)].map(Point::from);
+    assert_eq!(overlay.boxes, vec![corners]);
 
     // Внутри группы выбирается отдельная фигура, а то, что вне группы, недоступно.
     let c = h.add(rect(0.0, 100.0), filled());
@@ -582,7 +583,7 @@ fn node_tool_selects_several_rectangle_corners() {
 #[test]
 fn mouse_panel_and_undo_share_one_angle() {
     use kurbo::ParamCurve;
-    use ud_tools::transform::{mirror, rotate_by, rotation_center, selection_angle};
+    use ud_tools::transform::{mirror, rotate_by, rotation_center, selection_pose};
     let mut h = Harness::new();
     // несимметричная фигура: середина её рамки при повороте смещается, центр поворота — нет
     let path = kurbo::BezPath::from_svg("M0 0 L20 0 L0 20 Z").unwrap();
@@ -591,19 +592,19 @@ fn mouse_panel_and_undo_share_one_angle() {
     let start = h.geometry(a);
     let mut tool = SelectTool::default();
     h.drag(&mut tool, Point::new(30.0, -10.0), Point::new(30.0, 30.0), NONE);
-    assert!((selection_angle(&h.doc, &[a]) - 90.0).abs() < 1e-6, "мышь меняет угол объекта");
+    assert!((selection_pose(&h.doc, &[a]).angle - 90.0).abs() < 1e-6, "мышь меняет угол объекта");
     h.history.undo(&mut h.doc).unwrap();
-    assert_eq!(selection_angle(&h.doc, &[a]), 0.0, "отмена возвращает и угол");
+    assert_eq!(selection_pose(&h.doc, &[a]).angle, 0.0, "отмена возвращает и угол");
     h.history.redo(&mut h.doc).unwrap();
 
     // панель: 90 → 30 → 0 возвращает фигуру точно на место
     let center = rotation_center(&h.doc, &[a]).unwrap();
     for to in [30.0, 0.0] {
-        let turn = to - selection_angle(&h.doc, &[a]);
+        let turn = to - selection_pose(&h.doc, &[a]).angle;
         let command = rotate_by(&h.doc, &[a], turn).unwrap();
         h.history.execute(&mut h.doc, Box::new(command)).unwrap();
         assert!((rotation_center(&h.doc, &[a]).unwrap() - center).hypot() < 1e-6);
-        assert!((selection_angle(&h.doc, &[a]) - to).abs() < 1e-6);
+        assert!((selection_pose(&h.doc, &[a]).angle - to).abs() < 1e-6);
     }
     let (now, was) = (h.geometry(a).to_bezpath(), start.to_bezpath());
     assert!(now.segments().zip(was.segments()).all(|(n, w)| (n.start() - w.start()).hypot() < 1e-6), "{now:?}");
@@ -612,7 +613,7 @@ fn mouse_panel_and_undo_share_one_angle() {
     h.history.execute(&mut h.doc, Box::new(command)).unwrap();
     let command = mirror(&h.doc, &[a], kurbo::Affine::FLIP_X).unwrap();
     h.history.execute(&mut h.doc, Box::new(command)).unwrap();
-    assert!((selection_angle(&h.doc, &[a]) + 40.0).abs() < 1e-6, "отражение меняет знак угла");
+    assert!((selection_pose(&h.doc, &[a]).angle + 40.0).abs() < 1e-6, "отражение меняет знак угла");
 }
 
 #[test]
@@ -624,6 +625,39 @@ fn shift_turns_the_object_to_a_round_angle() {
     h.history.execute(&mut h.doc, Box::new(turn)).unwrap();
     let mut tool = SelectTool::default();
     h.drag(&mut tool, Point::new(30.0, -10.0), Point::new(34.0, 6.0), Modifiers { shift: true, ..NONE });
-    let angle = ud_tools::transform::selection_angle(&h.doc, &[a]);
+    let angle = ud_tools::transform::selection_pose(&h.doc, &[a]).angle;
     assert!((angle / 15.0 - (angle / 15.0).round()).abs() < 1e-6 && angle.abs() > 1.0, "{angle}");
+}
+
+#[test]
+fn frame_turns_with_the_object_and_resizes_along_its_axes() {
+    use ud_tools::transform::{rotate_by, selection_frame, selection_pose};
+    let mut h = Harness::new();
+    let a = h.add(Geometry::Primitive(Primitive::rect(Rect::new(0.0, 0.0, 40.0, 200.0))), filled());
+    h.selection = vec![a];
+    let turn = rotate_by(&h.doc, &[a], 30.0).unwrap();
+    h.history.execute(&mut h.doc, Box::new(turn)).unwrap();
+    let frame = selection_frame(&h.doc, &[a]).unwrap();
+    assert!((frame.rect.width() - 40.0).abs() < 1e-6 && (frame.rect.height() - 200.0).abs() < 1e-6, "{frame:?}");
+
+    // правая сторона на 10 вдоль оси объекта: растёт только ширина, прямые углы остаются
+    let right = ud_tools::transform::HandleDir { x: 1, y: 0 };
+    let from = frame.point(right);
+    let mut tool = SelectTool::default();
+    h.drag(&mut tool, from, from + kurbo::Vec2::from_angle(30.0_f64.to_radians()) * 10.0, NONE);
+    let wide = selection_frame(&h.doc, &[a]).unwrap();
+    assert!((wide.rect.width() - 50.0).abs() < 1e-6 && (wide.rect.height() - 200.0).abs() < 1e-6, "{wide:?}");
+    assert!((h.geometry(a).guess_angle() - 30.0).abs() < 1e-6, "фигура не перекосилась");
+
+    // за верхней стороной — наклон; поле «Наклон» возвращает его в 0
+    let [p, q, ..] = wide.corners();
+    let top = p.lerp(q, 0.3) + kurbo::Vec2::from_angle(-60.0_f64.to_radians()) * 8.0;
+    h.drag(&mut tool, top, top + kurbo::Vec2::from_angle(30.0_f64.to_radians()) * 50.0, NONE);
+    let pose = selection_pose(&h.doc, &[a]);
+    assert!((pose.angle - 30.0).abs() < 1e-6 && (pose.skew - 0.25_f64.atan().to_degrees()).abs() < 1e-6, "{pose:?}");
+    let back = ud_tools::transform::skew_to(&h.doc, &[a], 0.0).unwrap();
+    h.history.execute(&mut h.doc, Box::new(back)).unwrap();
+    assert!((h.geometry(a).guess_angle() - 30.0).abs() < 1e-6);
+    let straight = selection_frame(&h.doc, &[a]).unwrap().rect;
+    assert!((straight.width() - 50.0).abs() < 1e-6 && (straight.height() - 200.0).abs() < 1e-6, "{straight:?}");
 }

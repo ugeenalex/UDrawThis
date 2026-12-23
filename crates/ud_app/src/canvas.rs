@@ -459,8 +459,8 @@ impl CanvasView {
             }
         }
         for bounds in &overlay.boxes {
-            let r = Rect::from_two_pos(to_screen(bounds.origin()), to_screen(Point::new(bounds.x1, bounds.y1)));
-            painter.rect_stroke(r, 0.0, Stroke::new(1.0, accent.gamma_multiply(0.6)), egui::StrokeKind::Outside);
+            let points = bounds.iter().map(|&p| to_screen(p)).collect();
+            painter.add(egui::Shape::closed_line(points, Stroke::new(1.0, accent.gamma_multiply(0.6))));
         }
         let snaps = overlay.snaps.iter().chain(&self.pointer_snaps);
         paint_snaps(painter, painter.clip_rect(), snaps, to_screen, accent);
@@ -489,9 +489,12 @@ impl CanvasView {
                     painter.circle(to_screen(pos), 4.0, fill, Stroke::new(1.0, accent));
                     painter.circle_filled(to_screen(pos), 1.5, if selected { handle_fill } else { accent });
                 }
-                OverlayHandle::Transform { pos } => {
-                    let r = Rect::from_center_size(to_screen(pos), Vec2::splat(7.0));
-                    painter.rect(r, 0.0, handle_fill, Stroke::new(1.0, accent), egui::StrokeKind::Middle);
+                OverlayHandle::Transform { pos, angle } => {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let turn = egui::emath::Rot2::from_angle(angle.to_radians() as f32);
+                    let corners = [(-3.5, -3.5), (3.5, -3.5), (3.5, 3.5), (-3.5, 3.5)];
+                    let points = corners.map(|(x, y)| to_screen(pos) + turn * Vec2::new(x, y)).to_vec();
+                    painter.add(egui::Shape::convex_polygon(points, handle_fill, Stroke::new(1.0, accent)));
                 }
                 OverlayHandle::Node { pos, highlighted } => {
                     let fill = if highlighted { active } else { handle_fill };

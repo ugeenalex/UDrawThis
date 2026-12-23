@@ -19,7 +19,10 @@ use ud_model::command::SetCanvas;
 use ud_model::kurbo::Affine;
 use ud_model::{Canvas, Command, NodeId, Rgba, StrokeAlign};
 use ud_tools::align::{Align, AlignTo};
-use ud_tools::transform::{fit_rect, rotate_by, selection_angle, selection_bounds, snapshot, transform_snapshot};
+use ud_tools::transform::{
+    MAX_SKEW, fit_rect, rotate_by, selection_bounds, selection_frame, selection_pose, skew_to, snapshot,
+    transform_snapshot,
+};
 
 /// Пункт меню в общем стиле `uare-ui`: название слева, сочетание справа.
 fn menu_item(ui: &mut egui::Ui, text: &str, shortcut: &str) -> bool {
@@ -413,14 +416,15 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
 /// Положение, размер и поворот выделения.
 fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let doc = &app.doc.doc;
-    let Some(bounds) = selection_bounds(doc, &app.selection) else { return };
+    // рамка поворачивается вместе с объектом: размер — его собственный, позиция — его левый верхний угол
+    let Some(frame) = selection_frame(doc, &app.selection) else { return };
     fn field<'a>(v: &'a mut f64, prefix: &str) -> uare_ui::number::Number<'a> {
         uare_ui::number::Number::new(v).prefix(prefix).suffix(" px").max_decimals(1)
     }
     // Команда — только по правке поля пользователем. Сравнение пересобранного
     // прямоугольника с исходным давало ложные «изменения» и пустой шаг истории каждый кадр.
-    let (mut x, mut y) = (bounds.x0, bounds.y0);
-    let (mut w, mut h) = (bounds.width(), bounds.height());
+    let (mut x, mut y) = (frame.origin().x, frame.origin().y);
+    let (mut w, mut h) = (frame.rect.width(), frame.rect.height());
     let moved = widgets::prop_row(ui, tr("Позиция"), |ui| {
         let x_changed = ui.add(field(&mut x, "X ")).changed();
         ui.add(field(&mut y, "Y ")).changed() || x_changed
@@ -450,8 +454,8 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
         },
     );
     // угол — свойство объекта: его же меняют мышь, меню и отмена
-    let before_angle = selection_angle(doc, &app.selection);
-    let mut angle = before_angle;
+    let pose = selection_pose(doc, &app.selection);
+    let mut angle = pose.angle;
     let mut quick = None;
     let rotated = widgets::prop_row(ui, tr("Поворот"), |ui| {
         let changed =
@@ -467,19 +471,30 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
         quick = uare_ui::controls::icon_row(ui, &items).map(|i| buttons[i].2);
         changed
     });
+    let mut skew = pose.skew;
+    let skewed = widgets::prop_row(ui, tr("Наклон"), |ui| {
+        let field = uare_ui::number::Number::new(&mut skew).suffix(" °").max_decimals(1).speed(0.5);
+        ui.add(field.range(-MAX_SKEW..=MAX_SKEW).clamp_existing_to_range(false)).changed()
+    });
     if let Some(turn) = quick {
         app.turn_selection(turn);
         return;
     }
     let mut commands: Vec<Box<dyn Command>> = Vec::new();
     if moved || resized {
-        let edit = ud_model::kurbo::Rect::from_origin_size((x, y), (w, h));
+        let edit = ud_model::kurbo::Rect::from_origin_size(frame.rect.origin(), (w, h));
+        // меняется размер — левый верхний угол стоит, меняется позиция — он едет в неё
+        let shift = Affine::translate(ud_model::kurbo::Point::new(x, y) - frame.origin());
+        let a = shift * frame.in_doc(fit_rect(frame.rect, edit));
         let label = if resized { "масштаб" } else { "перемещение" };
-        commands.extend(transform_about(doc, &app.selection, label, fit_rect(bounds, edit)));
+        commands.extend(transform_about(doc, &app.selection, label, a));
     }
-    if rotated && (angle - before_angle).abs() > f64::EPSILON {
-        let turn = rotate_by(doc, &app.selection, angle - before_angle);
+    if rotated && (angle - pose.angle).abs() > f64::EPSILON {
+        let turn = rotate_by(doc, &app.selection, angle - pose.angle);
         commands.extend(turn.map(|c| Box::new(c) as Box<dyn Command>));
+    }
+    if skewed && (skew - pose.skew).abs() > f64::EPSILON {
+        commands.extend(skew_to(doc, &app.selection, skew).map(|c| Box::new(c) as Box<dyn Command>));
     }
     if !commands.is_empty() {
         app.execute_ui_edit(commands);

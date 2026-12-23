@@ -203,21 +203,40 @@ fn normalized(degrees: f64) -> f64 {
     if a == 0.0 { 0.0 } else { a }
 }
 
-/// Поворот объекта после преобразования `a`: куда повернулась его собственная ось X.
-/// Отражение меняет знак угла, масштаб прямого объекта его не трогает.
-#[must_use]
-pub fn turned(degrees: f64, a: Affine) -> f64 {
-    let axis = (linear_part(a) * Vec2::from_angle(degrees.to_radians()).to_point()).to_vec2();
-    if axis.hypot2() == 0.0 {
-        return degrees;
+/// Положение собственных осей объекта: поворот и наклон, градусы. Сама геометрия хранится уже
+/// преобразованной; по осям строятся рамка и её размер.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pose {
+    /// По часовой, −180..=180.
+    pub angle: f64,
+    /// Наклон вбок, как у курсива: плюс — верх уходит вправо.
+    pub skew: f64,
+}
+
+impl Pose {
+    /// Из осей объекта в документ (без сдвига и масштаба).
+    #[must_use]
+    pub fn basis(self) -> Affine {
+        Affine::rotate(self.angle.to_radians()) * Affine::new([1.0, 0.0, -self.skew.to_radians().tan(), 1.0, 0.0, 0.0])
     }
-    let angle = axis.angle().to_degrees();
-    if a.determinant() >= 0.0 {
-        return normalized(angle);
+
+    /// Оси после преобразования `a`: любое раскладывается на масштаб, наклон и поворот.
+    /// Отражение меняет знаки углов, масштаб вдоль собственных осей их не трогает.
+    #[must_use]
+    pub fn after(self, a: Affine) -> Self {
+        let [ux, uy, vx, vy, _, _] = (linear_part(a) * self.basis()).as_coeffs();
+        let (u, v) = (Vec2::new(ux, uy), Vec2::new(vx, vy));
+        let (len, det) = (u.hypot(), u.cross(v));
+        if len < 1e-12 || det.abs() < 1e-12 * len {
+            return self;
+        }
+        let skew = normalized(-(u.dot(v) / det).atan().to_degrees());
+        let angle = u.angle().to_degrees();
+        // ось X отражённого объекта смотрит в обе стороны: берётся та, что ближе к −угол
+        let [one, two] = [normalized(angle), normalized(angle + 180.0)];
+        let mirrored = det < 0.0 && normalized(two + self.angle).abs() < normalized(one + self.angle).abs();
+        Self { angle: if mirrored { two } else { one }, skew }
     }
-    // ось X отражённого объекта смотрит в обе стороны: берётся та, что ближе к −угол
-    let [one, two] = [normalized(angle), normalized(angle + 180.0)];
-    if normalized(one + degrees).abs() <= normalized(two + degrees).abs() { one } else { two }
 }
 
 /// Матрица без сдвига.
@@ -538,6 +557,11 @@ mod tests {
     #[test]
     fn angle_follows_turns_mirrors_and_scale() {
         let turn = |d: f64| Affine::rotate(d.to_radians());
+        let turned = |angle: f64, a: Affine| {
+            let pose = Pose { angle, skew: 0.0 }.after(a);
+            assert_eq!(pose.skew, 0.0);
+            pose.angle
+        };
         assert_eq!(turned(0.0, turn(14.0)), 14.0);
         assert_eq!(turned(170.0, turn(20.0)), -170.0);
         assert_eq!(turned(14.0, turn(-14.0)), 0.0);
@@ -546,6 +570,19 @@ mod tests {
         }
         assert_eq!(turned(0.0, Affine::scale_non_uniform(3.0, 0.5)), 0.0);
         assert_eq!(turned(25.0, Affine::translate((5.0, 7.0)) * Affine::scale(2.0)), 25.0);
+    }
+
+    #[test]
+    fn skew_survives_turns_and_own_axis_scale() {
+        let lean = Pose { angle: 0.0, skew: 20.0 };
+        assert!((lean.basis() * Point::new(0.0, -10.0)).x > 0.0, "верх уходит вправо");
+        assert_eq!(Pose::default().after(lean.basis()), lean);
+        let turned = lean.after(Affine::rotate(0.5_f64.to_radians()));
+        assert_eq!(turned, Pose { angle: 0.5, skew: 20.0 });
+        // растягивание вдоль собственных осей
+        let own = turned.basis() * Affine::scale_non_uniform(3.0, 0.4) * turned.basis().inverse();
+        assert_eq!(turned.after(own), turned);
+        assert_eq!(turned.after(Affine::FLIP_X), Pose { angle: -0.5, skew: -20.0 });
     }
 
     #[test]

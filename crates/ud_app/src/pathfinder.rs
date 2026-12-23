@@ -92,11 +92,11 @@ impl UDrawApp {
                 continue;
             };
             let Some((parent, index)) = doc.position_of(id) else { continue };
-            let (name, angle) = doc.node(id).map_or_else(Default::default, |n| (n.name.clone(), n.angle()));
+            let (name, pose) = doc.node(id).map_or_else(Default::default, |n| (n.name.clone(), n.pose()));
             let outlined = Style { fill: Some(stroke.paint), fill_rule, stroke: None };
             commands.push(Box::new(AddNode::new(
                 "обводка в объект",
-                Node::shape(name, geometry, outlined).with_angle(angle),
+                Node::shape(name, geometry, outlined).with_pose(pose),
                 parent,
                 Some(index + 1),
             )));
