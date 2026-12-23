@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.21.1" date="2026-12-23">
+      <description>
+        <p>Submenus fit their items, the Properties cards stay inside the panel with a gradient, even margins around tabs.</p>
+      </description>
+    </release>
     <release version="0.21.0" date="2026-12-23">
       <description>
         <p>Unsaved work is restored after a crash. A simple status bar with a zoom list, a shorter canvas menu, layer actions on right click, and the Size lock is remembered.</p>

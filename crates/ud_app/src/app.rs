@@ -853,12 +853,7 @@ impl eframe::App for UDrawApp {
         // над стартовым экраном — только если есть открытые файлы.
         if self.start.is_none() || !self.blank {
             egui::Panel::top("tabs")
-                .frame(egui::Frame::new().fill(palette.bg).inner_margin(egui::Margin {
-                    left: 12,
-                    right: 12,
-                    top: 4,
-                    bottom: 0,
-                }))
+                .frame(egui::Frame::new().fill(palette.bg).inner_margin(uare_ui::tabs::MARGIN))
                 .resizable(false)
                 .show(ui, |ui| crate::tabs::tab_bar(self, ui));
         }

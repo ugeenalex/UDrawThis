@@ -162,7 +162,13 @@ fn editor(
     };
     let index = active.unwrap_or(0).min(stops.len() - 1);
     let stop = stops[index];
-    widgets::prop_row(ui, tr("Цвет"), |ui| {
+    let can_remove = stops.len() > 2;
+    let mut remove = false;
+    // корзина точки — в конце колонки подписи: справа от поля места под неё нет
+    let trash = |ui: &mut egui::Ui| {
+        remove = widgets::icon_button(ui, icons::TRASH, can_remove, tr("Удалить точку")).clicked() && can_remove;
+    };
+    uare_ui::widgets::row_tool(ui, tr("Цвет"), trash, |ui| {
         // Цвет точки правится в общем окне цвета: HEX/RGB, вставка, пипетка, образцы.
         // образец — во всю первую колонку сетки, положение — во второй
         let (rect, response) =
@@ -191,14 +197,13 @@ fn editor(
             *active = Some(moved);
             action = set(Edit::Stops(g.stops), true);
         }
-        let can_remove = stops.len() > 2;
-        if widgets::icon_button(ui, icons::TRASH, can_remove, tr("Удалить точку")).clicked() {
-            let mut g = Gradient { stops: stops.clone(), ..gradient.clone() };
-            g.remove_stop(index);
-            *active = Some(index.saturating_sub(1));
-            action = set(Edit::Stops(g.stops), false);
-        }
     });
+    if remove {
+        let mut g = Gradient { stops: stops.clone(), ..gradient.clone() };
+        g.remove_stop(index);
+        *active = Some(index.saturating_sub(1));
+        action = set(Edit::Stops(g.stops), false);
+    }
     widgets::prop_row(ui, tr("Тип"), |ui| {
         let mut kind = gradient.kind;
         egui::ComboBox::from_id_salt("gradient-kind") // uare-ui: исключение — по просьбе: тип градиента списком
