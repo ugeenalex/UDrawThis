@@ -54,7 +54,15 @@ pub fn rasterize_layer(doc: &Document, layer: NodeId) -> Result<LayerRaster, Exp
     let ops = build_layer_with_folders(
         doc,
         layer,
-        SceneOptions { background: false, hidden_layers: true, layer_effects: false, focus: None, references: true },
+        SceneOptions {
+            background: false,
+            hidden_layers: true,
+            layer_effects: false,
+            focus: None,
+            references: true,
+            own: true,
+            clip: false,
+        },
     );
     let pixmap = render_to_pixmap(&ops, w, h, Affine::IDENTITY).ok_or(ExportError::Canvas(w, h))?;
     let content = alpha_bounds(&pixmap);

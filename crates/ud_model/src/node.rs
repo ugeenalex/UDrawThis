@@ -19,7 +19,8 @@ pub struct Node {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum NodeKind {
     /// Слой с фигурами или папка (`folder`) со слоями. Слой экспортируется
-    /// в UKeyAnimate отдельной частью, папка только объединяет слои.
+    /// в UKeyAnimate отдельной частью, папка только объединяет слои. В слой тоже можно
+    /// вложить слои — так работает маска; они рисуются над его фигурами.
     Layer {
         children: Vec<NodeId>,
         #[serde(default)]
@@ -30,6 +31,9 @@ pub enum NodeKind {
         /// Эффекты: действуют на всё содержимое слоя или папки.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         effects: Vec<Effect>,
+        /// Маска: фигуры слоя не рисуются, а обрезают вложенные в него слои.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mask: bool,
     },
     Shape {
         geometry: Geometry,
@@ -47,7 +51,7 @@ impl Node {
     pub fn layer(name: impl Into<String>) -> Self {
         Self::with_kind(
             name,
-            NodeKind::Layer { children: Vec::new(), folder: false, reference: false, effects: Vec::new() },
+            NodeKind::Layer { children: Vec::new(), folder: false, reference: false, effects: Vec::new(), mask: false },
         )
     }
 
@@ -56,7 +60,7 @@ impl Node {
     pub fn folder(name: impl Into<String>) -> Self {
         Self::with_kind(
             name,
-            NodeKind::Layer { children: Vec::new(), folder: true, reference: false, effects: Vec::new() },
+            NodeKind::Layer { children: Vec::new(), folder: true, reference: false, effects: Vec::new(), mask: false },
         )
     }
 
@@ -67,7 +71,13 @@ impl Node {
             opacity: 0.5,
             ..Self::with_kind(
                 name,
-                NodeKind::Layer { children: Vec::new(), folder: false, reference: true, effects: Vec::new() },
+                NodeKind::Layer {
+                    children: Vec::new(),
+                    folder: false,
+                    reference: true,
+                    effects: Vec::new(),
+                    mask: false,
+                },
             )
         }
     }
@@ -134,6 +144,17 @@ impl Node {
     #[must_use]
     pub const fn is_reference(&self) -> bool {
         matches!(self.kind, NodeKind::Layer { reference: true, .. })
+    }
+
+    #[must_use]
+    pub const fn is_mask(&self) -> bool {
+        matches!(self.kind, NodeKind::Layer { mask: true, .. })
+    }
+
+    /// Слой, который можно сделать маской: со своими фигурами, не папка и не референс.
+    #[must_use]
+    pub const fn can_mask(&self) -> bool {
+        matches!(self.kind, NodeKind::Layer { folder: false, reference: false, .. })
     }
 
     #[must_use]

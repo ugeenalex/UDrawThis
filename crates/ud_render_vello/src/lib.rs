@@ -110,6 +110,11 @@ fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) ->
                 scene.push_layer(Fill::NonZero, map_blend(*blend), *opacity, Affine::IDENTITY, &screen);
                 depth += 1;
             }
+            DrawOp::PushMask => {
+                let mask = PenikoBlend::new(Mix::Normal, Compose::DestIn);
+                scene.push_layer(Fill::NonZero, mask, 1.0, Affine::IDENTITY, &screen);
+                depth += 1;
+            }
             DrawOp::Fill { path, rule, paint: OpPaint::Solid(color) } => {
                 scene.fill(map_rule(*rule), transform, to_color(*color), None, path);
             }

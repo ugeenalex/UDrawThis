@@ -25,6 +25,8 @@ struct LayerFrame {
     blend: BlendMode,
     opacity: f32,
     effects: Vec<Effect>,
+    /// Маска: оставляет от слоя под собой то, что закрывает.
+    mask: bool,
 }
 
 impl RenderBackend for CpuBackend {
@@ -40,7 +42,23 @@ impl RenderBackend for CpuBackend {
             match op {
                 DrawOp::PushLayer { blend, opacity, effects } => {
                     let Some(pixmap) = Pixmap::new(w, h) else { continue };
-                    stack.push(LayerFrame { pixmap, blend: *blend, opacity: *opacity, effects: effects.clone() });
+                    stack.push(LayerFrame {
+                        pixmap,
+                        blend: *blend,
+                        opacity: *opacity,
+                        effects: effects.clone(),
+                        mask: false,
+                    });
+                }
+                DrawOp::PushMask => {
+                    let Some(pixmap) = Pixmap::new(w, h) else { continue };
+                    stack.push(LayerFrame {
+                        pixmap,
+                        blend: BlendMode::Normal,
+                        opacity: 1.0,
+                        effects: Vec::new(),
+                        mask: true,
+                    });
                 }
                 DrawOp::PopLayer => {
                     let Some(mut frame) = stack.pop() else { continue };
@@ -94,7 +112,7 @@ fn compose(dst: &mut Pixmap, layer: &LayerFrame, shape: Option<&Pixmap>, to_doc:
     }
     let paint = PixmapPaint {
         opacity: layer.opacity.clamp(0.0, 1.0),
-        blend_mode: map_blend(layer.blend),
+        blend_mode: if layer.mask { tiny_skia::BlendMode::DestinationIn } else { map_blend(layer.blend) },
         ..PixmapPaint::default()
     };
     dst.draw_pixmap(0, 0, layer.pixmap.as_ref(), &paint, Transform::identity(), None);

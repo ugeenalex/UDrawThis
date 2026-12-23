@@ -1,7 +1,7 @@
 //! Команды — единственный способ изменить документ.
 
 use crate::{
-    BrushDef, BrushId, Canvas, Document, DocumentError, Effect, Geometry, Node, NodeId, NodeProps, NodeTree,
+    BrushDef, BrushId, Canvas, Document, DocumentError, Effect, Geometry, Node, NodeId, NodeKind, NodeProps, NodeTree,
     RemovedSubtree, Style,
 };
 use kurbo::Vec2;
@@ -201,6 +201,43 @@ impl Command for SetEffects {
     /// Ползунок шлёт команду каждый кадр: в шаге остаётся первая, она помнит исходный список.
     fn absorb(&mut self, next: &dyn Command) -> bool {
         (next as &dyn Any).downcast_ref::<Self>().is_some_and(|n| n.id == self.id)
+    }
+}
+
+/// Сделать слой маской или обычным слоем.
+#[derive(Debug)]
+pub struct SetMask {
+    id: NodeId,
+    mask: bool,
+}
+
+impl SetMask {
+    #[must_use]
+    pub const fn new(id: NodeId, mask: bool) -> Self {
+        Self { id, mask }
+    }
+
+    fn swap(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        match &mut doc.node_mut(self.id)?.kind {
+            NodeKind::Layer { folder: false, mask, .. } => std::mem::swap(mask, &mut self.mask),
+            _ => return Err(DocumentError::NotALayer(self.id)),
+        }
+        doc.touch();
+        Ok(())
+    }
+}
+
+impl Command for SetMask {
+    fn label(&self) -> &str {
+        "маска"
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc)
     }
 }
 

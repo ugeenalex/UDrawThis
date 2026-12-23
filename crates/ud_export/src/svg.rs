@@ -21,8 +21,8 @@ pub fn document(ops: &[DrawOp], view: Rect, size: [u32; 2]) -> (String, bool) {
     for op in ops {
         w.op(op);
     }
-    for _ in 0..w.depth {
-        w.body.push_str("</g>\n");
+    while !w.open.is_empty() {
+        w.pop();
     }
     let mut out = String::new();
     let _ = write!(
@@ -50,8 +50,15 @@ struct Writer {
     defs: String,
     body: String,
     next_id: usize,
-    depth: usize,
+    /// Открытые слои и маски.
+    open: Vec<Open>,
     effects: bool,
+}
+
+/// Открытый слой: с какого места тела начинается его содержимое; у маски — тело слоя под ней.
+enum Open {
+    Layer { start: usize },
+    Mask { below: String },
 }
 
 impl Writer {
@@ -109,16 +116,54 @@ impl Writer {
                     let _ = write!(self.body, " style=\"{style}\"");
                 }
                 self.body.push_str(">\n");
-                self.depth += 1;
+                self.open.push(Open::Layer { start: self.body.len() });
             }
-            DrawOp::PopLayer => {
-                if self.depth > 0 {
-                    self.body.push_str("</g>\n");
-                    self.depth -= 1;
-                }
-            }
+            DrawOp::PushMask => self.open.push(Open::Mask { below: std::mem::take(&mut self.body) }),
+            DrawOp::PopLayer => self.pop(),
             DrawOp::Fill { path, rule, paint } => self.fill(path, *rule, paint),
         }
+    }
+
+    fn pop(&mut self) {
+        match self.open.pop() {
+            Some(Open::Layer { .. }) => self.body.push_str("</g>\n"),
+            Some(Open::Mask { below }) => {
+                // содержимое слоя заворачивается в группу с маской
+                let shape = std::mem::replace(&mut self.body, below);
+                let id = self.id("m");
+                let _ = writeln!(
+                    self.defs,
+                    "<mask id=\"{id}\" maskUnits=\"userSpaceOnUse\" x=\"-100000\" y=\"-100000\" width=\"200000\" height=\"200000\">\n{shape}</mask>"
+                );
+                let start = match self.open.last() {
+                    Some(Open::Layer { start }) => *start,
+                    _ => 0,
+                };
+                self.body.insert_str(start, &format!("<g mask=\"url(#{id})\">\n"));
+                self.body.push_str("</g>\n");
+            }
+            None => {}
+        }
+    }
+
+    /// Цвет заливки. Маска в SVG работает по яркости, а в программе — по прозрачности: фигуры
+    /// маски пишутся белыми.
+    fn color(&self, c: Rgba) -> (String, f64) {
+        if self.in_mask() { ("#ffffff".to_owned(), color(c).1) } else { color(c) }
+    }
+
+    /// Фильтр, который делает картинку в маске белой, не трогая прозрачность.
+    fn whiten(&mut self) -> String {
+        let id = self.id("w");
+        let _ = writeln!(
+            self.defs,
+            "<filter id=\"{id}\" color-interpolation-filters=\"sRGB\"><feColorMatrix values=\"0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0\"/></filter>"
+        );
+        format!(" filter=\"url(#{id})\"")
+    }
+
+    fn in_mask(&self) -> bool {
+        self.open.iter().any(|o| matches!(o, Open::Mask { .. }))
     }
 
     fn fill(&mut self, path: &BezPath, rule: FillRule, paint: &OpPaint) {
@@ -129,7 +174,7 @@ impl Writer {
         let rule = if rule == FillRule::EvenOdd { " fill-rule=\"evenodd\"" } else { "" };
         match paint {
             OpPaint::Solid(c) => {
-                let (fill, alpha) = color(*c);
+                let (fill, alpha) = self.color(*c);
                 let opacity = if alpha < 1.0 { format!(" fill-opacity=\"{}\"", num(alpha)) } else { String::new() };
                 let _ = writeln!(self.body, "<path d=\"{d}\" fill=\"{fill}\"{opacity}{rule}/>");
             }
@@ -138,7 +183,7 @@ impl Writer {
                 let stops: String = stops
                     .iter()
                     .map(|s| {
-                        let (c, a) = color(s.color);
+                        let (c, a) = self.color(s.color);
                         format!(
                             "<stop offset=\"{}\" stop-color=\"{c}\" stop-opacity=\"{}\"/>",
                             num(f64::from(s.offset)),
@@ -171,6 +216,7 @@ impl Writer {
                 let Some(png) = png_data(pixels) else { return };
                 let (w, h) = (pixels.width(), pixels.height());
                 let href = format!("data:image/png;base64,{}", base64(&png));
+                let white = if self.in_mask() { self.whiten() } else { String::new() };
                 let opacity =
                     if *opacity < 1.0 { format!(" opacity=\"{}\"", num(f64::from(*opacity))) } else { String::new() };
                 if *repeat {
@@ -181,7 +227,7 @@ impl Writer {
                         "<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" width=\"{w}\" height=\"{h}\" patternTransform=\"{}\"><image width=\"{w}\" height=\"{h}\" xlink:href=\"{href}\"/></pattern>",
                         matrix(*transform)
                     );
-                    let _ = writeln!(self.body, "<path d=\"{d}\" fill=\"url(#{id})\"{opacity}{rule}/>");
+                    let _ = writeln!(self.body, "<path d=\"{d}\" fill=\"url(#{id})\"{opacity}{white}{rule}/>");
                 } else {
                     // штамп кисти и картинка в рамке — картинка, обрезанная контуром
                     let id = self.id("c");
@@ -192,7 +238,7 @@ impl Writer {
                     );
                     let _ = writeln!(
                         self.body,
-                        "<image clip-path=\"url(#{id})\" width=\"{w}\" height=\"{h}\" transform=\"{}\"{opacity} xlink:href=\"{href}\"/>",
+                        "<image clip-path=\"url(#{id})\"{white} width=\"{w}\" height=\"{h}\" transform=\"{}\"{opacity} xlink:href=\"{href}\"/>",
                         matrix(*transform)
                     );
                 }

@@ -348,7 +348,8 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
             crate::gradient::section(app, ui);
             crate::pathfinder::section(app, ui);
-            // эффекты выбранного слоя — последней карточкой
+            // маска и эффекты выбранного слоя — последними карточками
+            crate::effects_ui::mask_section(app, ui);
             crate::effects_ui::section(app, ui);
         });
     });

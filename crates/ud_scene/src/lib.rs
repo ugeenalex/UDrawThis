@@ -30,6 +30,9 @@ pub enum DrawOp {
         rule: FillRule,
         paint: OpPaint,
     },
+    /// Начать маску текущего слоя (последнее в нём); закрывается [`DrawOp::PopLayer`]. От уже
+    /// нарисованного в слое остаётся то, что под маской, с её прозрачностью.
+    PushMask,
     PopLayer,
 }
 
@@ -103,11 +106,23 @@ pub struct SceneOptions {
     pub focus: Option<NodeId>,
     /// Рисовать ли слои-референсы (на холсте видны, в экспорт рабочей области не попадают).
     pub references: bool,
+    /// Только свои фигуры слоя, без вложенных слоёв; маска рисуется как обычный слой.
+    pub own: bool,
+    /// Обрезать ли слой масками, в которые он вложен ([`build_layer_with_folders`]).
+    pub clip: bool,
 }
 
 impl Default for SceneOptions {
     fn default() -> Self {
-        Self { background: true, hidden_layers: false, layer_effects: true, focus: None, references: true }
+        Self {
+            background: true,
+            hidden_layers: false,
+            layer_effects: true,
+            focus: None,
+            references: true,
+            own: false,
+            clip: true,
+        }
     }
 }
 
@@ -139,22 +154,40 @@ pub fn build_layer(doc: &Document, layer: NodeId, opts: SceneOptions) -> Vec<Dra
 }
 
 /// Сцена слоя для экспорта отдельной картинкой: поверх своих эффектов
-/// применяются эффекты папок, в которых он лежит (от ближней к внешней).
+/// применяются маски и эффекты слоёв и папок, в которых он лежит (от ближнего к внешнему).
 /// Эффекты попиксельные, поэтому слой с эффектом папки выглядит так же,
 /// как в составе папки на холсте.
 #[must_use]
 pub fn build_layer_with_folders(doc: &Document, layer: NodeId, opts: SceneOptions) -> Vec<DrawOp> {
     let mut ops = build_layer(doc, layer, opts);
-    let mut parent = doc.node(layer).and_then(|n| n.parent);
-    while let Some(node) = parent.and_then(|id| doc.node(id)) {
+    let mut child = doc.node(layer);
+    while let Some((id, node)) = child.and_then(|c| c.parent).and_then(|id| Some((id, doc.node(id)?))) {
         let effects = ud_model::active_effects(node.effects());
-        if !effects.is_empty() {
+        // фигура самой маски ею не обрезается, только вложенные слои
+        let masked = opts.clip && node.is_mask() && child.is_some_and(ud_model::Node::is_layer);
+        if masked || !effects.is_empty() {
             ops.insert(0, DrawOp::PushLayer { blend: BlendMode::Normal, opacity: 1.0, effects });
+            if masked {
+                push_mask(doc, id, opts, &mut ops);
+            }
             ops.push(DrawOp::PopLayer);
         }
-        parent = node.parent;
+        child = Some(node);
     }
     ops
+}
+
+/// Маска текущего слоя: свои фигуры слоя `id`.
+fn push_mask(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<DrawOp>) {
+    ops.push(DrawOp::PushMask);
+    for child in own_objects(doc, id) {
+        build_node(doc, child, SceneOptions { focus: None, ..opts }, ops);
+    }
+    ops.push(DrawOp::PopLayer);
+}
+
+fn own_objects(doc: &Document, id: NodeId) -> impl Iterator<Item = NodeId> {
+    doc.children_of(Some(id)).iter().copied().filter(|&c| doc.node(c).is_some_and(ud_model::Node::is_object))
 }
 
 fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<DrawOp>) {
@@ -164,15 +197,24 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
     }
     let (opacity, blend) = if opts.layer_effects { (node.opacity, node.blend) } else { (1.0, BlendMode::Normal) };
     match &node.kind {
-        NodeKind::Layer { children, .. } | NodeKind::Group { children } => {
-            let effects = ud_model::active_effects(node.effects());
+        NodeKind::Layer { .. } | NodeKind::Group { .. } => {
+            let mask = node.is_mask();
+            // эффекты маски — у того, что она обрезает, а не у её формы
+            let effects = if mask && opts.own { Vec::new() } else { ud_model::active_effects(node.effects()) };
+            let masking = mask && !opts.own;
             // Обычный слой без прозрачности и эффектов не требует отдельного буфера.
-            let isolated = blend != BlendMode::Normal || opacity < 1.0 || !effects.is_empty();
+            let isolated = masking || blend != BlendMode::Normal || opacity < 1.0 || !effects.is_empty();
             if isolated {
                 ops.push(DrawOp::PushLayer { blend, opacity, effects });
             }
-            for &child in children {
-                build_node(doc, child, opts, ops);
+            for child in doc.paint_children(Some(id)) {
+                let nested = node.is_layer() && doc.node(child).is_some_and(ud_model::Node::is_layer);
+                if if nested { !opts.own } else { !masking } {
+                    build_node(doc, child, opts, ops);
+                }
+            }
+            if masking {
+                push_mask(doc, id, opts, ops);
             }
             if isolated {
                 ops.push(DrawOp::PopLayer);
@@ -190,21 +232,50 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
     }
 }
 
+/// Область обводки фигуры: полоса вокруг контура и то, чем она обрезана.
+#[derive(Clone, Debug)]
+pub struct StrokeArea {
+    pub band: BezPath,
+    /// Контур самой фигуры и его правило заливки.
+    pub shape: BezPath,
+    pub rule: FillRule,
+    pub align: StrokeAlign,
+}
+
+impl StrokeArea {
+    /// Чем обрезать полосу: фигура, заливка по чётности и операция; `None` — обводка по центру.
+    #[must_use]
+    pub fn clip(&self) -> Option<(&BezPath, bool, BoolOp)> {
+        let op = match self.align {
+            StrokeAlign::Center => return None,
+            StrokeAlign::Inside => BoolOp::Intersect,
+            StrokeAlign::Outside => BoolOp::Subtract,
+        };
+        Some((&self.shape, self.rule == FillRule::EvenOdd, op))
+    }
+
+    /// Готовый контур, как он рисуется.
+    #[must_use]
+    pub fn outline(&self) -> BezPath {
+        outline::aligned(self.band.clone(), &self.shape, self.rule, self.align)
+    }
+}
+
 /// Область обводки фигуры (как она рисуется: с кистью и нажимом пера) — для «Обводку
 /// в объект». `None` — нет обводки, нулевая толщина или кисть из штампов-картинок.
 #[must_use]
-pub fn stroke_area(doc: &Document, id: NodeId) -> Option<BezPath> {
+pub fn stroke_area(doc: &Document, id: NodeId) -> Option<StrokeArea> {
     let (geometry, style) = doc.shape(id)?;
     let stroke = style.stroke.as_ref().filter(|s| s.width > 0.0)?;
-    let path = geometry.to_bezpath();
+    let shape = geometry.to_bezpath();
     let brush = stroke.brush.and_then(|b| doc.brush(b)).map(|b| &b.kind);
     let pressure = pressure_of(geometry);
     if matches!(brush, Some(BrushKind::Stamp { .. })) {
         return None;
     }
-    let align = stroke.align_on(&path);
-    let band = outline::band(&path, stroke, align, brush, pressure.as_ref());
-    Some(outline::aligned(band, &path, style.fill_rule, align))
+    let align = stroke.align_on(&shape);
+    let band = outline::band(&shape, stroke, align, brush, pressure.as_ref());
+    Some(StrokeArea { band, shape, rule: style.fill_rule, align })
 }
 
 /// Нажим пера вдоль карандашного штриха.
@@ -387,11 +458,20 @@ fn tinted(pixels: &Pixels, color: Rgba) -> Pixels {
 /// своего содержимого на их вылет.
 #[must_use]
 pub fn bounds(ops: &[DrawOp]) -> Option<Rect> {
-    // на каждом уровне вложенности — габариты содержимого и вылет эффектов слоя
-    let mut stack: Vec<(Option<Rect>, f64)> = vec![(None, 0.0)];
+    // на каждом уровне вложенности — габариты содержимого и вылет эффектов слоя; у маски вылета нет
+    let mut stack: Vec<(Option<Rect>, Option<f64>)> = vec![(None, Some(0.0))];
     let union = |a: Option<Rect>, b: Option<Rect>| match (a, b) {
         (Some(a), Some(b)) => Some(a.union(b)),
         (a, b) => a.or(b),
+    };
+    let close = |stack: &mut Vec<(Option<Rect>, Option<f64>)>| {
+        let (inner, margin) = stack.pop().expect("checked");
+        let top = stack.last_mut().expect("root level");
+        top.0 = match margin {
+            Some(margin) => union(top.0, inner.map(|r| r.inflate(margin, margin))),
+            // от слоя остаётся то, что под маской
+            None => top.0.zip(inner).map(|(a, b)| a.intersect(b)).filter(|r| !r.is_zero_area()),
+        };
     };
     for op in ops {
         match op {
@@ -400,19 +480,14 @@ pub fn bounds(ops: &[DrawOp]) -> Option<Rect> {
                 top.0 = union(top.0, Some(path.bounding_box()));
             }
             DrawOp::Fill { .. } => {}
-            DrawOp::PushLayer { effects, .. } => stack.push((None, ud_model::effects_margin(effects))),
-            DrawOp::PopLayer if stack.len() > 1 => {
-                let (inner, margin) = stack.pop().expect("checked");
-                let top = stack.last_mut().expect("root level");
-                top.0 = union(top.0, inner.map(|r| r.inflate(margin, margin)));
-            }
+            DrawOp::PushLayer { effects, .. } => stack.push((None, Some(ud_model::effects_margin(effects)))),
+            DrawOp::PushMask => stack.push((None, None)),
+            DrawOp::PopLayer if stack.len() > 1 => close(&mut stack),
             DrawOp::PopLayer => {}
         }
     }
     while stack.len() > 1 {
-        let (inner, margin) = stack.pop().expect("checked");
-        let top = stack.last_mut().expect("root level");
-        top.0 = union(top.0, inner.map(|r| r.inflate(margin, margin)));
+        close(&mut stack);
     }
     stack.pop().and_then(|(r, _)| r)
 }
@@ -539,7 +614,7 @@ mod tests {
                 let b = bounds(&ops).unwrap();
                 assert!((b.x0 + reach).abs() < 0.1 && (b.x1 - 100.0 - reach).abs() < 0.1, "{align:?} {b:?}");
                 // «Обводку в объект» — та же полоса
-                let area = stroke_area(&doc, id).unwrap();
+                let area = stroke_area(&doc, id).unwrap().outline();
                 for (p, ink) in points.into_iter().zip(inked) {
                     assert_eq!(area.winding(p.into()) != 0, ink, "{align:?} area {p:?}");
                 }

@@ -15,5 +15,9 @@ kurbo.workspace = true
 peniko.workspace = true
 log.workspace = true
 
+[dev-dependencies]
+pollster = "1"
+ud_render_cpu.workspace = true
+
 [lints]
 workspace = true

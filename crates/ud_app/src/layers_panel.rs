@@ -20,7 +20,7 @@ use crate::theme::{self, LIST_ROW_HEIGHT};
 use crate::widgets::{self, PANEL_MARGIN};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 use std::collections::{HashMap, HashSet};
-use ud_model::command::{AddNode, RemoveNode, ReparentNode, SetNodeProps};
+use ud_model::command::{AddNode, RemoveNode, ReparentNode, SetMask, SetNodeProps};
 use ud_model::kurbo::Affine;
 use ud_model::{BlendMode, Command, Document, Node, NodeId, NodeProps};
 use ud_render_cpu::render_to_pixmap;
@@ -32,6 +32,8 @@ const EYE_COLUMN: f32 = 36.0;
 const THUMB: Vec2 = Vec2::new(36.0, 26.0);
 /// Отступ вложенности в папку (§4 гайда).
 const INDENT: f32 = 16.0;
+/// Место под стрелку «свернуть».
+const CHEVRON: f32 = 18.0;
 /// Как часто перерисовывать миниатюры, пока документ меняется, секунды.
 const THUMB_INTERVAL: f64 = 0.25;
 /// Сколько времени кадра можно потратить на миниатюры.
@@ -80,8 +82,10 @@ enum Flag {
 /// Строка списка: слой или папка на своей глубине.
 struct Row {
     id: NodeId,
-    depth: usize,
+    indent: f32,
     folder: bool,
+    /// Можно вложить слои: папка, маска или слой, в котором они уже есть.
+    holds: bool,
 }
 
 /// Переименование слоя прямо в строке списка.
@@ -122,17 +126,20 @@ impl std::fmt::Debug for LayersPanel {
 
 /// Слои и папки сверху вниз, как в списке; содержимое свёрнутых папок пропускается.
 fn rows(doc: &Document, collapsed: &HashSet<NodeId>) -> Vec<Row> {
-    fn walk(doc: &Document, ids: &[NodeId], depth: usize, collapsed: &HashSet<NodeId>, out: &mut Vec<Row>) {
+    fn walk(doc: &Document, ids: &[NodeId], indent: f32, collapsed: &HashSet<NodeId>, out: &mut Vec<Row>) {
         for &id in ids.iter().rev() {
             let Some(node) = doc.node(id).filter(|n| n.is_layer()) else { continue };
-            out.push(Row { id, depth, folder: node.is_folder() });
-            if node.is_folder() && !collapsed.contains(&id) {
-                walk(doc, node.children(), depth + 1, collapsed, out);
+            let holds = doc.holds_layers(id);
+            out.push(Row { id, indent, folder: node.is_folder(), holds });
+            if holds && !collapsed.contains(&id) {
+                // у слоя миниатюра правее значка папки: вложенные встают под неё
+                let step = if node.is_folder() { INDENT } else { INDENT + CHEVRON };
+                walk(doc, node.children(), indent + step, collapsed, out);
             }
         }
     }
     let mut out = Vec::new();
-    walk(doc, doc.layers(), 0, collapsed, &mut out);
+    walk(doc, doc.layers(), 0.0, collapsed, &mut out);
     out
 }
 
@@ -333,10 +340,10 @@ fn move_commands(doc: &Document, moved: &[NodeId], target: DropTarget) -> Vec<Bo
     out
 }
 
-/// Куда вставить новый слой или папку: в активную папку наверх, иначе над активным слоем.
+/// Куда вставить новый слой или папку: в активную папку или маску наверх, иначе над активным слоем.
 fn insert_place(doc: &Document, active: Option<NodeId>) -> (Option<NodeId>, Option<usize>) {
     let Some(active) = active else { return (None, None) };
-    if doc.node(active).is_some_and(Node::is_folder) {
+    if doc.node(active).is_some_and(|n| n.is_folder() || n.is_mask()) {
         return (Some(active), None);
     }
     doc.position_of(active).map_or((None, None), |(parent, index)| (parent, Some(index + 1)))
@@ -436,9 +443,8 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 painter.vline(rect.left() + EYE_COLUMN + 4.0, rect.y_range().shrink(6.0), Stroke::new(1.0, palette.bg));
             }
 
-            #[allow(clippy::cast_precision_loss)]
-            let mut x = rect.left() + EYE_COLUMN + 10.0 + row.depth as f32 * INDENT;
-            if row.folder {
+            let mut x = rect.left() + EYE_COLUMN + 10.0 + row.indent;
+            if row.holds {
                 let open = !panel.collapsed.contains(&id);
                 let chevron_rect = Rect::from_center_size(Pos2::new(x + 7.0, rect.center().y), Vec2::splat(18.0));
                 let chevron = ui.interact(chevron_rect, response.id.with("open"), Sense::click());
@@ -447,15 +453,17 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 if chevron.clicked() && !panel.collapsed.remove(&id) {
                     panel.collapsed.insert(id);
                 }
-                x += 18.0;
+                x += CHEVRON;
+            }
+            if row.folder {
                 let folder_rect = Rect::from_center_size(Pos2::new(x + 10.0, rect.center().y), Vec2::splat(16.0));
                 egui::Image::new(icons::FOLDER).tint(palette.text).paint_at(ui, folder_rect);
-                paint_effects_badge(ui, folder_rect.expand(3.0), node);
+                paint_badges(ui, folder_rect.expand(3.0), node);
                 x += 26.0;
             } else {
                 let thumb_rect = Rect::from_min_size(Pos2::new(x, rect.center().y - THUMB.y / 2.0), THUMB);
                 panel.paint_thumb(ui, thumb_rect, doc, id);
-                paint_effects_badge(ui, thumb_rect, node);
+                paint_badges(ui, thumb_rect, node);
                 x += THUMB.x + 8.0;
             }
             if node.is_reference() {
@@ -525,7 +533,7 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 && rect.contains(p)
             {
                 let t = (p.y - rect.top()) / rect.height();
-                let target = if row.folder && (0.25..0.75).contains(&t) {
+                let target = if row.holds && (0.25..0.75).contains(&t) {
                     DropTarget::Into(id)
                 } else if t < 0.5 {
                     DropTarget::Above(id)
@@ -575,6 +583,14 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 if crate::edit::item(ui, true, if locked { "Разблокировать" } else { "Заблокировать" }, "")
                 {
                     flags.extend(chosen.iter().map(|&l| (l, if locked { Flag::Unlock } else { Flag::Lock })));
+                }
+                if node.can_mask() {
+                    let label = if node.is_mask() { "Обычный слой" } else { "Сделать маской" };
+                    if crate::edit::item(ui, true, label, "") {
+                        let maskable = chosen.iter().filter(|&&l| doc.node(l).is_some_and(Node::can_mask));
+                        commands
+                            .extend(maskable.map(|&l| Box::new(SetMask::new(l, !node.is_mask())) as Box<dyn Command>));
+                    }
                 }
                 effects_ui::layer_menu(ui, doc, id, &mut effect_actions);
                 ui.separator();
@@ -659,17 +675,22 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Значок эффектов в левом нижнем углу миниатюры: у слоя есть включённые эффекты —
-/// один значок, сколько бы их ни было.
-fn paint_effects_badge(ui: &egui::Ui, thumb: Rect, node: &ud_model::Node) {
-    if !node.effects().iter().any(|e| e.enabled) {
-        return;
-    }
+/// Значки на миниатюре: в левом нижнем углу — у слоя есть включённые эффекты (один значок,
+/// сколько бы их ни было), в правом нижнем — слой работает маской.
+fn paint_badges(ui: &egui::Ui, thumb: Rect, node: &ud_model::Node) {
     let p = theme::palette(ui.ctx());
-    let badge = Rect::from_center_size(thumb.left_bottom() + Vec2::new(3.0, -3.0), Vec2::splat(16.0));
-    ui.painter().circle_filled(badge.center(), 8.5, p.panel);
-    ui.painter().circle_filled(badge.center(), 7.0, p.accent);
-    egui::Image::new(icons::EFFECTS).tint(egui::Color32::WHITE).paint_at(ui, badge.shrink(3.5));
+    let badge = |corner: Pos2, icon: egui::ImageSource<'static>| {
+        let rect = Rect::from_center_size(corner, Vec2::splat(16.0));
+        ui.painter().circle_filled(corner, 8.5, p.panel);
+        ui.painter().circle_filled(corner, 7.0, p.accent);
+        egui::Image::new(icon).tint(egui::Color32::WHITE).paint_at(ui, rect.shrink(3.5));
+    };
+    if node.effects().iter().any(|e| e.enabled) {
+        badge(thumb.left_bottom() + Vec2::new(3.0, -3.0), icons::EFFECTS);
+    }
+    if node.is_mask() {
+        badge(thumb.right_bottom() + Vec2::new(-3.0, -3.0), uare_ui::icons::MASK);
+    }
 }
 
 fn paint_drop_marker(ui: &egui::Ui, rect: Rect, target: DropTarget, accent: Color32) {
@@ -910,10 +931,17 @@ fn paint_checker(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-/// Слой без собственных эффектов на прозрачном фоне, в двойном разрешении миниатюры.
+/// Свои фигуры слоя на прозрачном фоне, в двойном разрешении миниатюры.
 fn render_thumb(ctx: &egui::Context, doc: &Document, id: NodeId) -> TextureHandle {
-    let opts =
-        SceneOptions { background: false, hidden_layers: true, layer_effects: false, focus: None, references: true };
+    let opts = SceneOptions {
+        background: false,
+        hidden_layers: true,
+        layer_effects: false,
+        focus: None,
+        references: true,
+        own: true,
+        clip: false,
+    };
     let ops = build_layer(doc, id, opts);
     let scale = 2.0 * ctx.pixels_per_point();
     let size = fit_rect(Rect::from_min_size(Pos2::ZERO, THUMB), doc).size() * scale;

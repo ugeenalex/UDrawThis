@@ -2,12 +2,14 @@
 //! их одной новой фигурой. Как в Illustrator, результат берёт оформление
 //! верхней фигуры, а при вычитании — нижней (из неё и вычитают).
 
-use ud_geom::BoolOp;
-use ud_geom::boolean::{combine, fit_region, region};
+use kurbo::BezPath;
+use ud_geom::boolean::{fit_region, region};
+use ud_geom::{BoolOp, boolean};
 use ud_model::command::{AddNode, RemoveNode};
 use ud_model::{BezierPath, Command, Document, FillRule, Geometry, Node, NodeId};
+use ud_scene::StrokeArea;
 
-/// Допуск сплющивания кривых перед операцией и подгонки результата, в единицах документа.
+/// Допуск сплющивания и подгонки кривых для мазков кисти, в единицах документа.
 const FLATTEN_TOLERANCE: f64 = 0.05;
 const FIT_TOLERANCE: f64 = 0.1;
 
@@ -23,7 +25,7 @@ pub enum PathfinderError {
 pub(crate) fn paint_order(doc: &Document, selection: &[NodeId]) -> Vec<NodeId> {
     let selected = doc.expand_shapes(selection);
     let mut out = Vec::new();
-    for layer in doc.drawing_layers() {
+    for &layer in doc.layers() {
         doc.visit_shapes(layer, &mut |id, _| {
             if selected.contains(&id) && doc.is_editable(id) {
                 out.push(id);
@@ -39,13 +41,13 @@ pub fn pathfinder(doc: &Document, selection: &[NodeId], op: BoolOp) -> Result<Ve
     if shapes.len() < 2 {
         return Err(PathfinderError::NeedTwoShapes);
     }
-    let regions = shapes
+    let paths: Vec<(BezPath, bool)> = shapes
         .iter()
         .filter_map(|&id| doc.shape(id))
-        .map(|(g, s)| region(&g.to_bezpath(), s.fill_rule == FillRule::EvenOdd, FLATTEN_TOLERANCE))
+        .map(|(g, s)| (g.to_bezpath(), s.fill_rule == FillRule::EvenOdd))
         .collect();
-    let mut contours: Vec<BezierPath> =
-        fit_region(&combine(regions, op), FIT_TOLERANCE).iter().map(|c| BezierPath::closed_from_cubics(c)).collect();
+    let paths: Vec<(&BezPath, bool)> = paths.iter().map(|(p, even_odd)| (p, *even_odd)).collect();
+    let mut contours: Vec<BezierPath> = boolean(&paths, op).iter().map(|c| BezierPath::closed_from_cubics(c)).collect();
     if contours.is_empty() {
         return Err(PathfinderError::EmptyResult);
     }
@@ -68,15 +70,27 @@ pub fn pathfinder(doc: &Document, selection: &[NodeId], op: BoolOp) -> Result<Ve
     Ok(commands)
 }
 
-/// Область (контур обводки) — чистые замкнутые контуры без самопересечений: объединение
-/// с самой собой. Несколько контуров (с дырками) — составной контур с чётностью.
+/// Мазок кисти — ломаная из сотен коротких граней: его контур проще заново подогнать кривыми,
+/// чем делать узел из каждой.
+fn is_brush_outline(area: &BezPath) -> bool {
+    area.elements().len() > 200 && area.segments().all(|s| matches!(s, kurbo::PathSeg::Line(_)))
+}
+
+/// Область обводки — чистые замкнутые контуры без самопересечений. Несколько контуров
+/// (с дырками) — составной контур с чётностью.
 #[must_use]
-pub fn clean_area(area: &kurbo::BezPath) -> Option<(Geometry, FillRule)> {
-    // `region` уже сводит самоналожения (стыки и петли обводки) по ненулевому правилу
-    let mut contours: Vec<BezierPath> = fit_region(&region(area, false, FLATTEN_TOLERANCE), FIT_TOLERANCE)
-        .iter()
-        .map(|c| BezierPath::closed_from_cubics(c))
-        .collect();
+pub fn clean_area(area: &StrokeArea) -> Option<(Geometry, FillRule)> {
+    let curves = if is_brush_outline(&area.band) {
+        fit_region(&region(&area.outline(), false, FLATTEN_TOLERANCE), FIT_TOLERANCE)
+    } else {
+        // объединение с собой: стыки и петли обводки сводятся по ненулевому правилу
+        let band = boolean(&[(&area.band, false)], BoolOp::Union);
+        match area.clip() {
+            None => band,
+            Some((shape, even_odd, op)) => boolean(&[(&ud_geom::to_path(&band), false), (shape, even_odd)], op),
+        }
+    };
+    let mut contours: Vec<BezierPath> = curves.iter().map(|c| BezierPath::closed_from_cubics(c)).collect();
     match contours.len() {
         0 => None,
         1 => Some((Geometry::Bezier(contours.pop().expect("один контур")), FillRule::NonZero)),
@@ -99,7 +113,7 @@ pub const fn label(op: BoolOp) -> &'static str {
 mod tests {
     use super::*;
     use kurbo::{Rect, Shape};
-    use ud_model::{History, Paint, Primitive, Rgba, Style};
+    use ud_model::{History, Paint, Primitive, Rgba, StrokeAlign, Style};
 
     fn add_rect(doc: &mut Document, history: &mut History, rect: Rect, color: Rgba) -> NodeId {
         let layer = doc.layers()[0];
@@ -114,7 +128,9 @@ mod tests {
         // обводка квадрата 100×100 толщиной 10: кольцо — внешний контур и дырка
         let square = Rect::new(0.0, 0.0, 100.0, 100.0).to_path(0.1);
         let area = kurbo::stroke(square.iter(), &kurbo::Stroke::new(10.0), &kurbo::StrokeOpts::default(), 0.01);
-        let (geometry, rule) = clean_area(&area).unwrap();
+        let (geometry, rule) =
+            clean_area(&StrokeArea { band: area, shape: square, rule: FillRule::NonZero, align: StrokeAlign::Center })
+                .unwrap();
         assert_eq!(rule, FillRule::EvenOdd);
         let Geometry::Compound(paths) = &geometry else { panic!("кольцо") };
         assert_eq!(paths.len(), 2);

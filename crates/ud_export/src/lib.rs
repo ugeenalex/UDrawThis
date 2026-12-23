@@ -6,7 +6,7 @@ pub mod image;
 mod png_layers;
 mod raster;
 mod slug;
-mod svg;
+pub mod svg;
 pub mod ukey;
 
 pub use image::{

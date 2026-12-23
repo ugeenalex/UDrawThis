@@ -174,8 +174,8 @@ fn enclosing(ops: &[DrawOp], at: usize) -> usize {
     for i in (0..at).rev() {
         match ops[i] {
             DrawOp::PopLayer => depth += 1,
-            DrawOp::PushLayer { .. } if depth == 0 => return i + 1,
-            DrawOp::PushLayer { .. } => depth -= 1,
+            DrawOp::PushLayer { .. } | DrawOp::PushMask if depth == 0 => return i + 1,
+            DrawOp::PushLayer { .. } | DrawOp::PushMask => depth -= 1,
             DrawOp::Fill { .. } => {}
         }
     }
@@ -191,7 +191,7 @@ fn matching_pop(ops: &[DrawOp], start: usize) -> usize {
     let mut depth = 0usize;
     for (i, op) in ops.iter().enumerate().skip(start) {
         match op {
-            DrawOp::PushLayer { .. } => depth += 1,
+            DrawOp::PushLayer { .. } | DrawOp::PushMask => depth += 1,
             DrawOp::PopLayer => {
                 depth -= 1;
                 if depth == 0 {
@@ -232,7 +232,7 @@ fn render_group(group: &[DrawOp], below: &[DrawOp], scale: f64, area: Rect) -> O
     // фона она даёт точный итог, а там, где только тень (M = 0), остаётся просто тенью.
     let mut under = Pixmap::new(w, h)?;
     CpuBackend.render(below, local, &mut under);
-    let layer = LayerFrame { pixmap, blend: *blend, opacity: *opacity, effects: effects.clone() };
+    let layer = LayerFrame { pixmap, blend: *blend, opacity: *opacity, effects: effects.clone(), mask: false };
     let mut full = under.clone();
     compose(&mut full, &layer, shape.as_ref(), local.inverse());
     let shape = shape?;

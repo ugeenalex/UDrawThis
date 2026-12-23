@@ -2,7 +2,7 @@ use crate::slug::slug;
 use crate::{CroppedSprite, ExportError, ExportReport, Exporter, rasterize_layer, write_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 use ud_model::{BlendMode, Document, NodeId};
@@ -38,6 +38,10 @@ struct Sidecar {
     /// Ключ папки → её часть-родитель (у группы нет спрайта, по нему её не найти).
     #[serde(default)]
     folders: BTreeMap<u64, PartId>,
+    /// Слои, которые были масками: сняли маску здесь — она снимается и в проекте, а маску,
+    /// назначенную в UKeyAnimate, экспорт не трогает.
+    #[serde(default)]
+    masks: BTreeSet<u64>,
 }
 
 impl Sidecar {
@@ -53,8 +57,9 @@ struct PreparedLayer<'a> {
     name: &'a str,
     visible: bool,
     opacity: f32,
-    /// Папка, в которой лежит слой: её часть станет родителем.
+    /// Папка или слой, в котором лежит слой: его часть станет родителем.
     folder: Option<NodeId>,
+    mask: bool,
     sprite: String,
     image: CroppedSprite,
 }
@@ -110,6 +115,7 @@ impl Exporter for UkeyExporter {
         let (previous_sprites, folders) = merge(&mut project, &items, &sprite_dir, &sidecar, &mut report);
         format::validate(&project).map_err(ExportError::UkeyInvalid)?;
         sidecar.folders = folders;
+        sidecar.masks.clear();
 
         fs::create_dir_all(&abs_sprite_dir).map_err(ExportError::io(&abs_sprite_dir))?;
         let layers = items.iter().filter_map(|item| match item {
@@ -121,6 +127,9 @@ impl Exporter for UkeyExporter {
             write_atomic(&file, &layer.image.png)?;
             report.files.push(file);
             sidecar.offsets.insert(layer.id.raw(), layer.image.offset);
+            if layer.mask {
+                sidecar.masks.insert(layer.id.raw());
+            }
         }
         write_atomic(&sidecar_path, serde_json::to_string_pretty(&sidecar)?.as_bytes())?;
         // Слой переименовали — старый PNG больше никем не используется.
@@ -193,7 +202,7 @@ fn prepare<'a>(
     ) -> Result<(), ExportError> {
         for &id in ids {
             let Some(node) = doc.node(id) else { continue };
-            let folder = node.parent.filter(|p| doc.node(*p).is_some_and(ud_model::Node::is_folder));
+            let folder = node.parent.filter(|p| doc.node(*p).is_some_and(ud_model::Node::is_layer));
             if node.blend != BlendMode::Normal && (node.is_folder() || exported.contains(&id)) {
                 report.warnings.push(format!(
                     "режим «{}» слоя «{}» в .ukey не переносится",
@@ -230,9 +239,12 @@ fn prepare<'a>(
                     visible: node.visible,
                     opacity: node.opacity,
                     folder,
+                    mask: node.is_mask(),
                     sprite: format!("{sprite_dir}/{}_{}.png", id.raw(), slug(&node.name)),
                     image: rasterize_layer(doc, id)?.cropped(&node.name)?,
                 }));
+                // вложенные в слой — его дочерние части
+                walk(doc, node.children(), exported, sprite_dir, report, out)?;
             }
         }
         Ok(())
@@ -383,9 +395,15 @@ fn merge(
                     ensure_parent(&mut project.rig, id, parent);
                     let Some(part) = project.rig.get_mut(id) else { continue };
                     part.name = layer.name.to_owned();
+                    if layer.mask {
+                        part.extra.insert("mask".into(), Value::Bool(true));
+                    } else if sidecar.masks.contains(&key) {
+                        part.extra.remove("mask");
+                    }
                     if part.sprite.as_deref() != Some(layer.sprite.as_str()) {
                         stale.extend(part.sprite.replace(layer.sprite.clone()));
                     }
+                    parts.insert(layer.id, id);
                     report.updated += 1;
                     continue;
                 }
@@ -405,8 +423,15 @@ fn merge(
                     base: Transform::at([x0 + pivot[0] - origin[0] - space[0], y0 + pivot[1] - origin[1] - space[1]]),
                     z: next_z,
                     visible: layer.visible,
-                    extra: alpha_extra(layer.opacity),
+                    extra: {
+                        let mut extra = alpha_extra(layer.opacity);
+                        if layer.mask {
+                            extra.insert("mask".into(), Value::Bool(true));
+                        }
+                        extra
+                    },
                 });
+                parts.insert(layer.id, id);
                 attach(&mut project.rig, id, parent);
                 next_z += 1;
                 report.created += 1;

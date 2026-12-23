@@ -93,7 +93,7 @@ fn paint_order(doc: &Document) -> Vec<NodeId> {
     fn walk(doc: &Document, ids: &[NodeId], out: &mut Vec<NodeId>) {
         for &id in ids {
             out.push(id);
-            walk(doc, doc.children_of(Some(id)), out);
+            walk(doc, &doc.paint_children(Some(id)), out);
         }
     }
     let mut out = Vec::new();
@@ -316,7 +316,7 @@ impl UDrawApp {
         let doc = &self.doc.doc;
         let objects: Vec<NodeId> = match self.isolation {
             Some(group) => doc.children_of(Some(group)).to_vec(),
-            None => doc.drawing_layers().into_iter().flat_map(|layer| doc.objects_in(layer)).collect(),
+            None => doc.layers().iter().flat_map(|&layer| doc.objects_in(layer)).collect(),
         };
         let objects = objects.into_iter().filter(|&id| doc.is_editable(id)).collect();
         self.select(objects);
@@ -335,9 +335,9 @@ impl UDrawApp {
         let commands: Vec<Box<dyn Command>> = by_parent(doc, &self.selection)
             .into_iter()
             .filter_map(|(parent, ids)| {
-                let order = doc.children_of(parent);
+                let order = &doc.paint_children(parent);
                 let new = arranged(order, &ids, how);
-                (new != order).then(|| Box::new(ReorderChildren::new(parent, new)) as Box<dyn Command>)
+                (new != *order).then(|| Box::new(ReorderChildren::new(parent, new)) as Box<dyn Command>)
             })
             .collect();
         self.execute_all(commands, None);

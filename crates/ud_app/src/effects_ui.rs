@@ -10,7 +10,7 @@ use crate::app::UDrawApp;
 use crate::i18n::{tr, tr_ctx};
 use crate::widgets;
 use eframe::egui;
-use ud_model::command::SetEffects;
+use ud_model::command::{SetEffects, SetMask};
 use ud_model::{Command, Document, Effect, EffectKind, EffectType, NodeId, NoiseDistribution};
 
 /// Что пользователь сделал с эффектами в меню строки «Слоёв».
@@ -84,6 +84,33 @@ fn shown_layer(app: &UDrawApp) -> Option<NodeId> {
     match app.layers_panel.selected.as_slice() {
         [id] => Some(*id).filter(|&id| app.doc.doc.node(id).is_some_and(ud_model::Node::is_layer)),
         _ => None,
+    }
+}
+
+/// Карточка «Слой»: тумблер «Маска» у единственного выбранного слоя с фигурами.
+pub fn mask_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    let Some(layer) = shown_layer(app) else { return };
+    let Some(node) = app.doc.doc.node(layer).filter(|n| n.can_mask()) else { return };
+    let was = node.is_mask();
+    let mut on = was;
+    widgets::section(
+        ui,
+        "layer",
+        tr("Слой"),
+        |ui| {
+            uare_ui::controls::help(
+                ui,
+                tr(
+                    "Маска не рисуется, а обрезает по своей форме слои, вложенные в неё: перетащите их на маску в «Слоях». Полупрозрачное в маске видно частично",
+                ),
+            );
+        },
+        |ui| {
+            uare_ui::controls::switch_row(ui, tr("Маска"), &mut on);
+        },
+    );
+    if on != was {
+        app.execute(Box::new(SetMask::new(layer, on)));
     }
 }
 

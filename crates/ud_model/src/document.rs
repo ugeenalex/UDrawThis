@@ -333,6 +333,33 @@ impl Document {
         }
     }
 
+    /// Дети узла в порядке отрисовки, снизу вверх: слои, вложенные в слой, лежат над его фигурами.
+    #[must_use]
+    pub fn paint_children(&self, parent: Option<NodeId>) -> Vec<NodeId> {
+        let children = self.children_of(parent).iter().copied();
+        let (mut out, layers): (Vec<_>, Vec<_>) =
+            children.partition(|c| self.nodes.get(c).is_some_and(Node::is_object));
+        out.extend(layers);
+        out
+    }
+
+    /// Вложены ли в узел слои: у папки и маски — всегда можно вложить, даже если пока пусто.
+    #[must_use]
+    pub fn holds_layers(&self, id: NodeId) -> bool {
+        self.nodes.get(&id).is_some_and(|n| {
+            n.is_folder()
+                || n.is_mask()
+                || (n.is_layer() && n.children().iter().any(|c| self.nodes.get(c).is_some_and(Node::is_layer)))
+        })
+    }
+
+    /// Слои-маски, которые обрезают узел: он лежит в слое, вложенном в маску.
+    pub fn masks_over(&self, id: NodeId) -> impl Iterator<Item = NodeId> {
+        self.with_ancestors(id)
+            .filter(|(_, n)| n.is_layer())
+            .filter_map(|(_, n)| n.parent.filter(|p| self.nodes.get(p).is_some_and(Node::is_mask)))
+    }
+
     /// Уникальное имя вида `«{base} N»` среди слоёв и папок.
     #[must_use]
     pub fn unique_layer_name(&self, base: &str) -> String {
@@ -383,14 +410,17 @@ impl Document {
         }
     }
 
-    /// Слои с фигурами (без папок) снизу вверх, с учётом вложенности в папки.
+    /// Слои с фигурами (без папок) снизу вверх, с учётом вложенности в папки и слои.
     #[must_use]
     pub fn drawing_layers(&self) -> Vec<NodeId> {
         fn walk(doc: &Document, ids: &[NodeId], out: &mut Vec<NodeId>) {
             for &id in ids {
                 match doc.nodes.get(&id) {
                     Some(n) if n.is_folder() => walk(doc, n.children(), out),
-                    Some(n) if n.is_layer() => out.push(id),
+                    Some(n) if n.is_layer() => {
+                        out.push(id);
+                        walk(doc, n.children(), out);
+                    }
                     _ => {}
                 }
             }
@@ -595,8 +625,8 @@ impl Document {
         };
         match node.kind {
             NodeKind::Shape { .. } => f(root, node),
-            NodeKind::Layer { ref children, .. } | NodeKind::Group { ref children } => {
-                for &child in children {
+            NodeKind::Layer { .. } | NodeKind::Group { .. } => {
+                for child in self.paint_children(Some(root)) {
                     self.visit_shapes(child, f);
                 }
             }
@@ -633,17 +663,14 @@ impl Document {
         id
     }
 
-    /// Объекты верхнего уровня (фигуры и группы) слоя или всех слоёв папки,
+    /// Объекты верхнего уровня (фигуры и группы) слоя и всех слоёв, вложенных в него или в папку,
     /// снизу вверх.
     #[must_use]
     pub fn objects_in(&self, id: NodeId) -> Vec<NodeId> {
         let Some(node) = self.nodes.get(&id) else { return Vec::new() };
         match &node.kind {
-            NodeKind::Layer { children, folder: true, .. } => {
-                children.iter().flat_map(|&child| self.objects_in(child)).collect()
-            }
-            NodeKind::Layer { children, .. } => {
-                children.iter().copied().filter(|c| self.nodes.get(c).is_some_and(Node::is_object)).collect()
+            NodeKind::Layer { .. } => {
+                self.paint_children(Some(id)).into_iter().flat_map(|child| self.objects_in(child)).collect()
             }
             NodeKind::Shape { .. } | NodeKind::Group { .. } => vec![id],
         }

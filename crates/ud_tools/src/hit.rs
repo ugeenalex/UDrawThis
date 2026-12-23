@@ -51,7 +51,18 @@ fn stroke_reach(style: &ud_model::Style, path: &BezPath) -> (f64, f64) {
 /// Верхняя редактируемая фигура под курсором.
 #[must_use]
 pub fn shape_at(doc: &Document, scope: Option<NodeId>, pos: Point, tol: f64) -> Option<NodeId> {
-    shapes_top_down(doc, scope).into_iter().find(|&id| doc.is_editable(id) && hits_shape(doc, id, pos, tol))
+    shapes_top_down(doc, scope)
+        .into_iter()
+        .find(|&id| doc.is_editable(id) && hits_shape(doc, id, pos, tol) && !masked_out(doc, id, pos))
+}
+
+/// Срезана ли точка фигуры маской: там фигуры не видно, и щелчок достаётся тому, что под ней.
+fn masked_out(doc: &Document, id: NodeId, pos: Point) -> bool {
+    let covers = |mask: NodeId| {
+        let own = doc.children_of(Some(mask)).iter().filter(|&&c| doc.node(c).is_some_and(ud_model::Node::is_object));
+        own.flat_map(|&c| doc.shapes_in(c)).any(|s| hits_shape(doc, s, pos, 0.0))
+    };
+    doc.masks_over(id).any(|mask| !covers(mask))
 }
 
 /// Каждый подпуть замкнут прямой — так заливается открытый контур при отрисовке.
@@ -87,6 +98,7 @@ pub fn closed_subpaths(path: &BezPath) -> BezPath {
 pub fn shape_at_interior(doc: &Document, scope: Option<NodeId>, pos: Point, tol: f64) -> Option<NodeId> {
     shapes_top_down(doc, scope).into_iter().find(|&id| {
         doc.is_editable(id)
+            && !masked_out(doc, id, pos)
             && (doc.shape(id).is_some_and(|(g, _)| closed_subpaths(&g.to_bezpath()).contains(pos))
                 || hits_shape(doc, id, pos, tol))
     })
@@ -126,4 +138,35 @@ pub fn shapes_in_rect(doc: &Document, scope: Option<NodeId>, rect: Rect) -> Vec<
         .collect();
     out.reverse();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ud_model::command::{AddNode, SetMask};
+    use ud_model::{Geometry, History, Node, Paint, Primitive, Rgba, Style};
+
+    #[test]
+    fn clicks_pass_through_what_the_mask_cuts_off() {
+        let (mut doc, mut history) = (Document::default(), History::default());
+        let mask = doc.layers()[0];
+        let mut add = |node: Node, parent: NodeId| {
+            let before = doc.children_of(Some(parent)).to_vec();
+            history.execute(&mut doc, Box::new(AddNode::new("", node, Some(parent), None))).unwrap();
+            *doc.children_of(Some(parent)).iter().find(|c| !before.contains(c)).unwrap()
+        };
+        let rect = |x1: f64| {
+            let style = Style { fill: Some(Paint::Solid(Rgba::BLACK)), stroke: None, ..Style::default() };
+            Node::shape("r", Geometry::Primitive(Primitive::rect(Rect::new(0.0, 0.0, x1, 50.0))), style)
+        };
+        let shape = add(rect(50.0), mask);
+        let inner = add(Node::layer("внутри"), mask);
+        let picture = add(rect(100.0), inner);
+        let at = |doc: &Document, x: f64| shape_at(doc, None, Point::new(x, 25.0), 1.0);
+        assert_eq!((at(&doc, 20.0), at(&doc, 80.0)), (Some(picture), Some(picture)));
+        history.execute(&mut doc, Box::new(SetMask::new(mask, true))).unwrap();
+        assert_eq!((at(&doc, 20.0), at(&doc, 80.0)), (Some(picture), None));
+        assert_eq!(doc.shapes_in(mask), [shape, picture]);
+        assert_eq!(doc.drawing_layers(), [mask, inner]);
+    }
 }

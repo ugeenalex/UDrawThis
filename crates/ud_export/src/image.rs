@@ -195,7 +195,15 @@ fn artboard(doc: &Document, background: bool, px: Px) -> Result<RasterImage, Exp
     let (w, h) = scaled_canvas(doc, px.scale)?;
     let ops = build_document(
         doc,
-        SceneOptions { background, hidden_layers: false, layer_effects: true, focus: None, references: false },
+        SceneOptions {
+            background,
+            hidden_layers: false,
+            layer_effects: true,
+            focus: None,
+            references: false,
+            own: false,
+            clip: true,
+        },
     );
     let pixmap = render_to_pixmap(&ops, w, h, Affine::scale(px.scale)).ok_or(ExportError::TooLarge(w, h))?;
     Ok(RasterImage { pixmap, offset: [0, 0], scene: ops })
@@ -206,7 +214,15 @@ fn artboard(doc: &Document, background: bool, px: Px) -> Result<RasterImage, Exp
 fn artboard_trimmed(doc: &Document, background: bool, px: Px) -> Result<RasterImage, ExportError> {
     let ops = build_document(
         doc,
-        SceneOptions { background: false, hidden_layers: false, layer_effects: true, focus: None, references: false },
+        SceneOptions {
+            background: false,
+            hidden_layers: false,
+            layer_effects: true,
+            focus: None,
+            references: false,
+            own: false,
+            clip: true,
+        },
     );
     let mut image = render_cropped(&ops, px)?.ok_or(ExportError::Empty)?;
     if let Some(bg) = doc.canvas.background.filter(|_| background) {
@@ -367,14 +383,15 @@ struct ManifestLayer<'a> {
 }
 
 fn plan_layers(doc: &Document, opts: &ImageOptions, px: Px, plan: &mut Plan) -> Result<(), ExportError> {
-    // Папки не экспортируются: их видимость, прозрачность и эффекты переходят на вложенные слои.
+    // Папки и маски не экспортируются: их видимость, прозрачность, эффекты и форма маски
+    // переходят на вложенные слои.
     for (z, id) in doc.export_layers().into_iter().enumerate() {
-        let Some(node) = doc.node(id) else { continue };
+        let Some(node) = doc.node(id).filter(|n| !n.is_mask()) else { continue };
         let (visible, _) = doc.effective_visibility(id);
         if opts.visible_only && !visible {
             continue;
         }
-        let ops = node_scene(doc, id, !opts.visible_only);
+        let ops = node_scene(doc, id, !opts.visible_only, true);
         let image = if opts.crop {
             match render_cropped(&ops, px)? {
                 Some(image) => image,
@@ -449,14 +466,24 @@ fn node_name(doc: &Document, id: Option<NodeId>) -> String {
 
 /// Сцена выбранных узлов снизу вверх.
 fn nodes_scene(doc: &Document, ids: &[NodeId]) -> Vec<DrawOp> {
-    paint_order(doc, ids).into_iter().flat_map(|id| node_scene(doc, id, !doc.effective_visibility(id).0)).collect()
+    paint_order(doc, ids)
+        .into_iter()
+        .flat_map(|id| node_scene(doc, id, !doc.effective_visibility(id).0, false))
+        .collect()
 }
 
-/// Сцена узла, как он выглядит на холсте: его прозрачность и режим, эффекты
-/// слоёв и папок над ним и их прозрачность.
-fn node_scene(doc: &Document, id: NodeId, hidden: bool) -> Vec<DrawOp> {
-    let opts =
-        SceneOptions { background: false, hidden_layers: hidden, layer_effects: true, focus: None, references: true };
+/// Сцена узла, как он выглядит на холсте: его прозрачность и режим, маски, эффекты
+/// слоёв и папок над ним и их прозрачность. `own` — без слоёв, вложенных в него.
+fn node_scene(doc: &Document, id: NodeId, hidden: bool, own: bool) -> Vec<DrawOp> {
+    let opts = SceneOptions {
+        background: false,
+        hidden_layers: hidden,
+        layer_effects: true,
+        focus: None,
+        references: true,
+        own,
+        clip: true,
+    };
     let mut ops = build_layer_with_folders(doc, id, opts);
     let mut inherited = 1.0;
     let mut parent = doc.node(id).and_then(|n| n.parent);

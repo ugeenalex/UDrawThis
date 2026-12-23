@@ -1,12 +1,12 @@
 //! Булевы операции над заливками фигур, как «Обработка контуров» в Illustrator.
 //!
-//! Кривые сплющиваются в многоугольники, операцию считает `i_overlay`, а
-//! контуры результата снова подгоняются кривыми Безье: углы (резкие изломы
-//! ломаной) сохраняются как угловые узлы, гладкие участки — фиттингом.
+//! Здесь — ломаные: обрезка обводок для отрисовки и подгонка кривых к контурам, которые и
+//! были ломаными (мазок кисти). Операции над самими фигурами — [`crate::boolean`]: они
+//! сохраняют исходные кривые и узлы.
 
 use crate::fit_cubics;
-use i_overlay::core::fill_rule::FillRule;
-use i_overlay::core::overlay_rule::OverlayRule;
+pub(crate) use i_overlay::core::fill_rule::FillRule;
+pub(crate) use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
 use kurbo::{BezPath, CubicBez, PathEl, Point};
 
@@ -26,7 +26,7 @@ pub enum BoolOp {
 impl BoolOp {
     pub const ALL: [Self; 4] = [Self::Union, Self::Subtract, Self::Intersect, Self::Exclude];
 
-    const fn rule(self) -> OverlayRule {
+    pub(crate) const fn rule(self) -> OverlayRule {
         match self {
             Self::Union => OverlayRule::Union,
             Self::Subtract => OverlayRule::Difference,
@@ -81,17 +81,6 @@ pub fn combine_paths(a: &BezPath, b: &BezPath, even_odd: [bool; 2], op: BoolOp, 
         }
     };
     contours(a, even_odd[0]).overlay(&contours(b, even_odd[1]), op.rule(), FillRule::NonZero)
-}
-
-/// Сводит области операцией `op`; `regions` — снизу вверх.
-#[must_use]
-pub fn combine(regions: Vec<Region>, op: BoolOp) -> Region {
-    let mut iter = regions.into_iter();
-    let Some(mut acc) = iter.next() else { return Vec::new() };
-    for next in iter {
-        acc = acc.overlay(&next, op.rule(), FillRule::NonZero);
-    }
-    acc
 }
 
 /// Контуры области кривыми Безье: каждый контур — замкнутая цепочка сегментов.
@@ -156,27 +145,13 @@ mod tests {
         region.iter().map(|shape| ring(&shape[0]) - shape[1..].iter().map(ring).sum::<f64>()).sum()
     }
 
-    fn square(x: f64, y: f64) -> Region {
-        region(&Rect::new(x, y, x + 10.0, y + 10.0).to_path(0.1), false, 0.05)
-    }
-
-    #[test]
-    fn operations_on_overlapping_squares() {
-        let (a, b) = (square(0.0, 0.0), square(5.0, 0.0));
-        let close = |r: Region, want: f64| assert!((area(&r) - want).abs() < 1e-6, "{} != {want}", area(&r));
-        close(combine(vec![a.clone(), b.clone()], BoolOp::Union), 150.0);
-        close(combine(vec![a.clone(), b.clone()], BoolOp::Subtract), 50.0);
-        close(combine(vec![a.clone(), b.clone()], BoolOp::Intersect), 50.0);
-        close(combine(vec![a, b], BoolOp::Exclude), 100.0);
-    }
-
     #[test]
     fn hole_survives_and_fitting_keeps_corners() {
-        let outer = square(0.0, 0.0);
-        let inner = region(&Rect::new(3.0, 3.0, 7.0, 7.0).to_path(0.1), false, 0.05);
-        let ring = combine(vec![outer, inner], BoolOp::Subtract);
+        let [outer, inner] = [Rect::new(0.0, 0.0, 10.0, 10.0), Rect::new(3.0, 3.0, 7.0, 7.0)].map(|r| r.to_path(0.1));
+        let ring = combine_paths(&outer, &inner, [false; 2], BoolOp::Subtract, 0.05);
         assert_eq!(ring.len(), 1);
         assert_eq!(ring[0].len(), 2, "внешний контур и дыра");
+        assert!((area(&ring) - 84.0).abs() < 1e-6);
         let curves = fit_region(&ring, 0.1);
         assert_eq!(curves.len(), 2);
         assert!(curves.iter().all(|c| c.len() == 4), "у квадрата четыре стороны: {curves:?}");
