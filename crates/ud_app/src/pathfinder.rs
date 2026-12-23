@@ -122,36 +122,31 @@ impl UDrawApp {
     }
 }
 
-/// Пункты подменю для меню «Правка» и правой кнопки на холсте.
+/// Есть ли в подменю «Контуры» хоть один доступный пункт.
+pub fn available(app: &UDrawApp) -> bool {
+    app.tools.kind() == ToolKind::Nodes || app.has_selection()
+}
+
+/// Подменю «Контуры» для меню «Правка» и правой кнопки на холсте.
 pub fn menu_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
     use crate::edit::item;
     let nodes = app.tools.kind() == ToolKind::Nodes;
     if item(ui, nodes, "Разрезать в узле", "C") {
         app.split_at_node();
     }
-    if item(ui, nodes || app.has_selection(), "Соединить", &uare_ui::shortcuts::JOIN.label()) {
+    if item(ui, true, "Соединить", &uare_ui::shortcuts::JOIN.label()) {
         app.join_paths();
     }
     if item(ui, app.outline_ready(), "Обводку в объект", "") {
         app.outline_stroke();
     }
-    ui.add_enabled_ui(app.pathfinder_ready(), |ui| {
-        uare_ui::menu::submenu(ui, tr("Обработка контуров"), |ui| {
-            for op in BoolOp::ALL {
-                let (icon, text) = describe(op);
-                if ui
-                    .add(egui::Button::image_and_text(
-                        egui::Image::new(icon).fit_to_exact_size(egui::Vec2::splat(16.0)),
-                        tr(text),
-                    ))
-                    .clicked()
-                {
-                    app.apply_pathfinder(op);
-                    ui.close();
-                }
-            }
-        });
-    });
+    ui.separator();
+    let ready = app.pathfinder_ready();
+    for op in BoolOp::ALL {
+        if item(ui, ready, describe(op).1, "") {
+            app.apply_pathfinder(op);
+        }
+    }
 }
 
 /// Секция в «Свойствах»: видна, когда выделено две фигуры и больше.

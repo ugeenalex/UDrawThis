@@ -53,10 +53,10 @@ pub fn layer_menu(ui: &mut egui::Ui, doc: &Document, id: NodeId, actions: &mut V
     if node.effects().is_empty() {
         return;
     }
+    ui.separator();
     if crate::edit::item(ui, true, "Удалить все эффекты", "") {
         actions.push(EffectAction::RemoveAll(id));
     }
-    ui.separator();
 }
 
 /// Цвет тени слоя для окна «Цвет»; `None` — у слоя нет тени.

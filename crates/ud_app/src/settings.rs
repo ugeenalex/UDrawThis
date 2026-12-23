@@ -13,8 +13,6 @@ pub struct ToolSettings {
     pub smoothing: f64,
     /// Нажим пера меняет ширину штриха карандаша.
     pub pressure: bool,
-    /// Замок у «Размера» в «Трансформации»: размер меняется пропорционально, и полями, и ручками рамки.
-    pub size_lock: bool,
     /// Кисть обводки; `None` — простая обводка.
     pub brush: Option<BrushId>,
     /// Новые многоугольники и звёзды (инструмент «Треугольник»).
@@ -36,7 +34,6 @@ impl Default for ToolSettings {
             fill_color: [0.95, 0.55, 0.25, 1.0],
             smoothing: 0.5,
             pressure: true,
-            size_lock: false,
             brush: None,
             polygon: ShapeParams::default(),
             rect_corner: 0.0,

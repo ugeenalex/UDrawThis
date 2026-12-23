@@ -17,7 +17,9 @@ use crate::toolbox::{ToolBox, ToolKind};
 use eframe::egui::{self, Key, Modifiers};
 use eframe::egui_wgpu;
 use std::path::PathBuf;
+use uare_ui::recovery::Recovery;
 use uare_ui::shortcuts as sc;
+use uare_ui::status::Status;
 use ud_model::command::TranslateNodes;
 use ud_model::kurbo::Vec2;
 use ud_model::{Command, Geometry, GroupKey, Node, NodeId, Paint, Rgba};
@@ -25,35 +27,6 @@ use ud_tools::{InputEvent, Overlay, Snapper, ToolCtx, ToolCursor, ToolKey, ToolO
 
 /// Шаг масштаба холста по Ctrl+/Ctrl−.
 const ZOOM_STEP: f64 = 1.25;
-
-/// Сообщение в строке состояния.
-#[derive(Debug, Default)]
-pub struct Status {
-    pub text: String,
-    pub is_error: bool,
-    /// Когда гаснет; `None` — ещё не показано.
-    pub until: Option<f64>,
-}
-
-impl Status {
-    fn new(text: String, is_error: bool) -> Self {
-        Self { text, is_error, until: None }
-    }
-
-    /// Сообщение само уступает место подсказке инструмента: ошибка — позже, её дольше читать.
-    pub fn expire(&mut self, ctx: &egui::Context) {
-        if self.text.is_empty() {
-            return;
-        }
-        let now = ctx.input(|i| i.time);
-        let until = *self.until.get_or_insert(now + if self.is_error { 15.0 } else { 6.0 });
-        if now >= until {
-            *self = Self::default();
-        } else {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
-        }
-    }
-}
 
 /// Область окна, с которой работали последней.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +82,8 @@ pub struct UDrawApp {
     /// Скопированное оформление («Скопировать свойства»), общее для всех вкладок.
     pub(crate) style_clipboard: Option<crate::transfer::StyleClip>,
     pub(crate) allow_close: bool,
+    /// Копии несохранённых вкладок на случай сбоя.
+    pub(crate) recovery: Recovery,
     /// Стартовый экран: размер нового файла и недавние файлы. `None` — работа с вкладками.
     pub(crate) start: Option<uare_ui::start::StartScreen>,
     /// Единственная вкладка — заглушка под стартовым экраном (запуск или закрыта последняя);
@@ -163,6 +138,7 @@ impl UDrawApp {
             tabs: Tabs::default(),
             style_clipboard: None,
             allow_close: false,
+            recovery: Recovery::start(crate::config::own_dir().map(|d| d.join("recovery")), ud_io::EXTENSION),
             start: None,
             blank: false,
             ui_group: None,
@@ -202,13 +178,13 @@ impl UDrawApp {
     }
 
     pub(crate) fn info(&mut self, text: impl Into<String>) {
-        self.status = Status::new(text.into(), false);
+        self.status = Status::info(text);
     }
 
     pub(crate) fn error(&mut self, text: impl Into<String>) {
         let text = text.into();
         log::error!("{text}");
-        self.status = Status::new(text, true);
+        self.status = Status::error(text);
     }
 
     pub(crate) fn execute(&mut self, cmd: Box<dyn Command>) {
@@ -454,7 +430,7 @@ impl UDrawApp {
         // Пока открыт вопрос о несохранённых изменениях, вкладки и файлы не трогаем:
         // ответ относится к вкладке, о которой спросили. Окну экспорта клавиши тоже не мешают:
         // «V» или Delete под ним сменили бы инструмент или удалили рисунок.
-        if self.pending.is_some() || self.export_dialog.open {
+        if self.pending.is_some() || self.export_dialog.open || self.recovery.asking() {
             return;
         }
         let typing = ctx.egui_wants_keyboard_input();
@@ -707,12 +683,13 @@ impl UDrawApp {
                 .max_rect(help)
                 .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
         );
-        uare_ui::controls::help(
-            &mut child,
-            tr(
-                "Колесо — масштаб вокруг курсора, Shift+колесо — сдвиг по горизонтали; средняя кнопка или пробел — рука; из линейки — направляющая; Ctrl при перетаскивании — без привязки",
-            ),
+        // сначала — что делает выбранный инструмент, потом управление холстом
+        let mouse = tr(
+            "Колесо — масштаб вокруг курсора, Shift+колесо — сдвиг по горизонтали; средняя кнопка или пробел — рука; из линейки — направляющая; Ctrl при перетаскивании — без привязки",
         );
+        let tool = self.tools.current_ref().map(|t| crate::i18n::tr_msg(t.hint()).into_owned());
+        let text = tool.map_or_else(|| mouse.to_owned(), |t| format!("{t}\n\n{mouse}"));
+        uare_ui::controls::help(&mut child, &text);
     }
 
     fn canvas_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
@@ -825,7 +802,7 @@ fn tool_ctx(app: &UDrawApp, kind: ToolKind) -> ToolCtx<'_> {
         selection: &app.selection,
         isolation: app.isolation,
         merged: app.merged_selection,
-        keep_proportions: app.settings.size_lock,
+        keep_proportions: app.config.size_lock,
         shape: app.settings.shape_params(kind == ToolKind::Rectangle),
         corner: app.active_corner(),
         snap: app.snapper(),
@@ -849,6 +826,13 @@ struct SnapCache {
 }
 
 impl eframe::App for UDrawApp {
+    /// Обычный выход: копии не нужны. Если несохранённое ещё есть, они остаются.
+    fn on_exit(&mut self) {
+        if self.first_dirty_tab().is_none() {
+            self.recovery.finish();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let palette = theme::palette(&ctx);
@@ -860,6 +844,8 @@ impl eframe::App for UDrawApp {
             ctx.copy_text(note);
         }
         self.update_title(&ctx);
+        self.recovery_window(&ctx);
+        self.autosave(&ctx);
 
         let bar = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(16, 3));
         egui::Panel::top("menu").frame(bar(palette.bg)).show(ui, |ui| panels::menu_bar(self, ui));
@@ -880,7 +866,7 @@ impl eframe::App for UDrawApp {
 
         if self.start.is_some() {
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| crate::start::show(self, ui));
-            self.about.ui(&ctx);
+            self.about.ui(&ctx, self.canvas.backend().label());
             self.show_pending_dialog(&ctx);
             return;
         }
@@ -992,7 +978,7 @@ impl eframe::App for UDrawApp {
         }
 
         crate::picker::window(self, &ctx);
-        self.about.ui(&ctx);
+        self.about.ui(&ctx, self.canvas.backend().label());
         if let Some(v) = self.about.take_announcement() {
             self.info(crate::i18n::tf("Доступна версия {}", &[&v]));
         }

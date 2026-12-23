@@ -4,6 +4,7 @@ mod about;
 mod about_info;
 mod app;
 mod appearance;
+mod autosave;
 mod brushes;
 mod canvas;
 mod canvas_render;

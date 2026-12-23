@@ -2,6 +2,7 @@
 //! Здесь только логотип: PNG декодируется в текстуру сам, без загрузчиков картинок egui.
 
 use crate::about_info::INFO;
+use crate::i18n::tr;
 use eframe::egui::{self, TextureHandle, TextureOptions, Vec2};
 use uare_ui::about::About;
 
@@ -51,11 +52,16 @@ impl AboutWindow {
         egui::ImageSource::Texture(egui::load::SizedTexture::new(logo, Vec2::splat(size)))
     }
 
-    pub fn ui(&mut self, ctx: &egui::Context) {
+    /// `renderer` — чем рисуется холст: видно здесь, а не в строке состояния.
+    pub fn ui(&mut self, ctx: &egui::Context, renderer: &str) {
         if !self.inner.open {
             return;
         }
         let logo = self.logo(ctx).id();
-        self.inner.window(ctx, egui::ImageSource::Texture(egui::load::SizedTexture::new(logo, Vec2::splat(96.0))));
+        self.inner.window(
+            ctx,
+            egui::ImageSource::Texture(egui::load::SizedTexture::new(logo, Vec2::splat(96.0))),
+            Some(tr(renderer)),
+        );
     }
 }

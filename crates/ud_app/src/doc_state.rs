@@ -22,6 +22,12 @@ fn next_uid() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Номер следующего документа без файла.
+fn next_untitled() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Default for DocState {
     fn default() -> Self {
         Self {
@@ -41,8 +47,14 @@ impl DocState {
     pub fn new_sized(canvas: Canvas) -> Self {
         let brushes = BrushDef::defaults_named(tr("Сужение"), tr("Каллиграфия"));
         let doc = Document::with_defaults(canvas, &format!("{} 1", tr("Слой")), brushes);
-        static UNTITLED: AtomicU32 = AtomicU32::new(1);
-        Self { doc, untitled: UNTITLED.fetch_add(1, Ordering::Relaxed), ..Self::default() }
+        Self { doc, untitled: next_untitled(), ..Self::default() }
+    }
+
+    /// Документ из копии автосохранения: не сохранён, даже если у него есть файл.
+    #[must_use]
+    pub fn recovered(doc: Document, path: Option<PathBuf>) -> Self {
+        let untitled = if path.is_none() { next_untitled() } else { 1 };
+        Self { doc, path, untitled, meta_dirty: true, ..Self::default() }
     }
 
     #[must_use]

@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.21.0" date="2026-12-23">
+      <description>
+        <p>Unsaved work is restored after a crash. A simple status bar with a zoom list, a shorter canvas menu, layer actions on right click, and the Size lock is remembered.</p>
+      </description>
+    </release>
     <release version="0.20.0" date="2026-12-23">
       <description>
         <p>Large drawings pan, zoom and edit noticeably faster; layer thumbnails no longer stall the window. Safer saving, consistent menus and export layout, readable text fields in the light theme.</p>

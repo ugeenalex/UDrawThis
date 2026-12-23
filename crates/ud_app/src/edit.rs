@@ -5,6 +5,7 @@ use crate::app::UDrawApp;
 use crate::i18n::{tf, tr};
 use eframe::egui;
 use std::f64::consts::{FRAC_PI_2, PI};
+use uare_ui::menu::submenu;
 use uare_ui::shortcuts as sc;
 use ud_model::command::{AddNode, RemoveNode, ReorderChildren, ReparentNode, TranslateNodes};
 use ud_model::kurbo::{Affine, Point, Vec2};
@@ -286,7 +287,7 @@ impl UDrawApp {
         let doc = &self.doc.doc;
         self.isolation = doc.node(group).and_then(|n| n.parent).filter(|&p| doc.node(p).is_some_and(Node::is_group));
         self.select(vec![group]);
-        self.status = crate::app::Status::default();
+        self.status = uare_ui::status::Status::default();
     }
 
     pub(crate) fn can_group(&self) -> bool {
@@ -454,15 +455,8 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
         app.exit_isolation();
     }
     ui.separator();
-    if item(ui, has, "Скопировать свойства", "") {
-        app.copy_style();
-    }
-    if item(ui, has && app.style_clipboard.is_some(), "Вставить свойства", "") {
-        app.paste_style();
-    }
-    ui.separator();
     ui.add_enabled_ui(has, |ui| {
-        uare_ui::menu::submenu(ui, tr("Трансформировать"), |ui| {
+        submenu(ui, tr("Трансформировать"), |ui| {
             let transforms: [(&str, &'static str, Affine); 5] = [
                 ("Повернуть на 90° по часовой", "поворот", Affine::rotate(FRAC_PI_2)),
                 ("Повернуть на 90° против часовой", "поворот", Affine::rotate(-FRAC_PI_2)),
@@ -476,29 +470,29 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 }
             }
         });
-        uare_ui::menu::submenu(ui, tr("Упорядочить"), |ui| {
+        submenu(ui, tr("Упорядочить"), |ui| {
             for (how, text, shortcut) in Arrange::ALL {
                 if item(ui, true, text, &shortcut.label()) {
                     app.arrange(how);
                 }
             }
         });
-        uare_ui::menu::submenu(ui, tr("Переместить в слой"), |ui| {
-            let doc = &app.doc.doc;
-            let layers: Vec<(NodeId, String)> = doc
-                .drawing_layers()
-                .into_iter()
-                .rev()
-                .filter_map(|id| doc.node(id).map(|n| (id, n.name.clone())))
-                .collect();
-            for (id, name) in layers {
-                if uare_ui::menu::item(ui, &name, "").clicked() {
-                    app.move_selection_to_layer(id);
-                }
+    });
+    ui.add_enabled_ui(crate::pathfinder::available(app), |ui| {
+        submenu(ui, tr("Контуры"), |ui| crate::pathfinder::menu_items(app, ui));
+    });
+    ui.add_enabled_ui(has, |ui| {
+        submenu(ui, tr("Слои"), |ui| layer_items(app, ui));
+        submenu(ui, tr("Оформление"), |ui| {
+            if item(ui, true, "Скопировать свойства", "") {
+                app.copy_style();
+            }
+            if item(ui, app.style_clipboard.is_some(), "Вставить свойства", "") {
+                app.paste_style();
             }
         });
     });
-    uare_ui::menu::submenu(ui, tr("Выделить"), |ui| {
+    submenu(ui, tr("Выделить"), |ui| {
         if item(ui, true, "Все", &sc::SELECT_ALL.label()) {
             app.select_all();
         }
@@ -509,11 +503,28 @@ pub fn selection_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
             app.selection.clear();
         }
     });
-    crate::pathfinder::menu_items(app, ui);
-    ui.separator();
-    if item(ui, has, "Разложить по слоям", "") {
+}
+
+/// Подменю «Слои»: разложить выделенное или перенести в один из слоёв.
+fn layer_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
+    if item(ui, true, "Разложить по слоям", "") {
         app.release_to_layers();
     }
+    ui.separator();
+    submenu(ui, tr("Переместить в слой"), |ui| {
+        let doc = &app.doc.doc;
+        let layers: Vec<(NodeId, String)> = doc
+            .drawing_layers()
+            .into_iter()
+            .rev()
+            .filter_map(|id| doc.node(id).map(|n| (id, n.name.clone())))
+            .collect();
+        for (id, name) in layers {
+            if uare_ui::menu::item(ui, &name, "").clicked() {
+                app.move_selection_to_layer(id);
+            }
+        }
+    });
 }
 
 /// Контекстное меню холста (правая кнопка), как в Illustrator.

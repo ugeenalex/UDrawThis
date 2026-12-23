@@ -24,6 +24,8 @@ pub struct AppConfig {
     pub tablet_x11: bool,
     /// Сглаживание карандаша 0..=1: помнится между запусками.
     pub pencil_smoothing: f64,
+    /// Замок «Пропорционально» у размера.
+    pub size_lock: bool,
     /// Размер холста последнего созданного файла — им открывается стартовый экран.
     pub new_size: [u32; 2],
     /// Плавающие панели: развёрнута ли и ширина.
@@ -53,6 +55,7 @@ impl Default for AppConfig {
             view: crate::guides::ViewSettings::default(),
             tablet_x11: true,
             pencil_smoothing: 0.5,
+            size_lock: false,
             new_size: [512, 512],
             panels: Panels::default(),
         }

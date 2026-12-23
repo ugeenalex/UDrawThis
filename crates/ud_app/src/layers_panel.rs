@@ -273,6 +273,43 @@ pub fn group_into_folder(app: &mut UDrawApp) {
     panel.seen_selection.clone_from(&app.selection);
 }
 
+/// Копии слоёв и папок — каждая над своим оригиналом; выделенными становятся копии.
+fn duplicate_layers(app: &mut UDrawApp, layers: &[NodeId]) {
+    let key = ud_tools::next_group();
+    let mut copies = Vec::new();
+    for &id in layers {
+        let doc = &app.doc.doc;
+        let (Some(mut tree), Some((parent, index))) = (doc.tree(id), doc.position_of(id)) else { continue };
+        // «Слой 2» → «Слой 5»: следующий свободный номер, а не «Слой 2 1»
+        let base = tree.node.name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
+        tree.node.name = doc.unique_layer_name(if base.is_empty() { tr("Слой") } else { base });
+        let before = doc.children_of(parent).to_vec();
+        app.execute_all(vec![Box::new(AddNode::tree("копия слоя", tree, parent, Some(index + 1)))], Some(key));
+        copies.extend(app.doc.doc.children_of(parent).iter().find(|c| !before.contains(c)));
+    }
+    app.doc.history.seal();
+    let Some(&top) = copies.first() else { return };
+    let doc = &app.doc.doc;
+    app.active_layer = Some(top);
+    app.isolation = None;
+    app.selection = objects_of_layers(doc, &all_rows(doc), &copies);
+    app.merged_selection = true;
+    let panel = &mut app.layers_panel;
+    panel.anchor = Some(top);
+    panel.seen_active = Some(top);
+    panel.seen_selection.clone_from(&app.selection);
+    panel.selected = copies;
+}
+
+/// Последний слой с фигурами не удаляется: рисовать было бы некуда.
+fn can_remove(doc: &Document, removed: &[NodeId]) -> bool {
+    !removed.is_empty() && doc.drawing_layers().into_iter().any(|l| !removed.iter().any(|&r| doc.is_inside(l, r)))
+}
+
+fn remove_commands(layers: &[NodeId]) -> impl Iterator<Item = Box<dyn Command>> {
+    layers.iter().map(|&id| Box::new(RemoveNode::new(id)) as Box<dyn Command>)
+}
+
 /// Команды переноса нескольких узлов: первый встаёт на место бросания,
 /// остальные — под ним в прежнем порядке.
 fn move_commands(doc: &Document, moved: &[NodeId], target: DropTarget) -> Vec<Box<dyn Command>> {
@@ -355,13 +392,14 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let rows = rows(doc, &panel.collapsed);
     // Диапазон по Shift — по видимым строкам, перенос и удаление — по всем.
     let visible: Vec<NodeId> = rows.iter().map(|r| r.id).collect();
-    let order: Vec<NodeId> = self::rows(doc, &HashSet::new()).into_iter().map(|r| r.id).collect();
+    let order = all_rows(doc);
     panel.refresh_thumbs(ui.ctx(), doc);
     let mut click = None;
     let mut drop_target = None;
     let mut flags: Vec<(NodeId, Flag)> = Vec::new();
     let mut effect_actions: Vec<EffectAction> = Vec::new();
     let mut export: Option<Vec<NodeId>> = None;
+    let mut duplicate: Vec<NodeId> = Vec::new();
     let pointer = ui.input(|i| i.pointer.latest_pos());
 
     // Пустое место под строками: щелчок снимает выделение слоёв. Это фон под списком,
@@ -521,11 +559,27 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 panel.renaming = Some(Rename { id, text: props.name.clone(), focused: false });
             }
             response.context_menu(|ui| {
+                // Правая кнопка уже выбрала слой, если он не был среди выделенных.
+                let chosen = if panel.selected.contains(&id) { &panel.selected[..] } else { &[id] };
+                let chosen = outermost(doc, &order, chosen);
+                if crate::edit::item(ui, true, "Переименовать", "") {
+                    panel.renaming = Some(Rename { id, text: props.name.clone(), focused: false });
+                }
+                if crate::edit::item(ui, true, "Дублировать", "") {
+                    duplicate.clone_from(&chosen);
+                }
+                if crate::edit::item(ui, can_remove(doc, &chosen), "Удалить", "") {
+                    commands.extend(remove_commands(&chosen));
+                }
+                ui.separator();
+                if crate::edit::item(ui, true, if locked { "Разблокировать" } else { "Заблокировать" }, "")
+                {
+                    flags.extend(chosen.iter().map(|&l| (l, if locked { Flag::Unlock } else { Flag::Lock })));
+                }
                 effects_ui::layer_menu(ui, doc, id, &mut effect_actions);
+                ui.separator();
                 if crate::edit::item(ui, true, "Экспортировать…", "") {
-                    // Правая кнопка уже выбрала слой, если он не был среди выделенных.
-                    let chosen = if panel.selected.contains(&id) { panel.selected.clone() } else { vec![id] };
-                    export = Some(outermost(doc, &order, &chosen));
+                    export = Some(chosen);
                 }
             });
         }
@@ -596,6 +650,9 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     if new_folder {
         group_into_folder(app);
+    }
+    if !duplicate.is_empty() {
+        duplicate_layers(app, &duplicate);
     }
     if let Some(nodes) = export {
         app.open_export(Some(crate::export_dialog::ExportKind::Selection), nodes);
@@ -678,9 +735,7 @@ fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Co
 fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Command>>) -> (Option<bool>, bool) {
     let doc = &app.doc.doc;
     let active = app.active_layer;
-    let removed = app.layers_panel.selected.clone();
-    // Последний слой с фигурами не удаляется: рисовать было бы некуда.
-    let remaining = doc.drawing_layers().into_iter().filter(|&l| !removed.iter().any(|&r| doc.is_inside(l, r))).count();
+    let removed = &app.layers_panel.selected;
     let mut picture = None;
     let mut new_folder = false;
     ui.allocate_ui_with_layout(
@@ -688,15 +743,10 @@ fn bottom_bar(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Comm
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
             ui.add_space(PANEL_MARGIN - 4.0);
-            let can_remove = !removed.is_empty() && remaining > 0;
+            let can_remove = can_remove(doc, removed);
             if widgets::icon_button(ui, icons::TRASH, can_remove, tr("Удалить слой или папку")).clicked() && can_remove
             {
-                let all: Vec<NodeId> = rows(doc, &HashSet::new()).into_iter().map(|r| r.id).collect();
-                commands.extend(
-                    outermost(doc, &all, &removed)
-                        .into_iter()
-                        .map(|id| Box::new(RemoveNode::new(id)) as Box<dyn Command>),
-                );
+                commands.extend(remove_commands(&outermost(doc, &all_rows(doc), removed)));
             }
             let folder_tip = tr("Новая папка: выделенные слои переносятся в неё (Ctrl+G)");
             if widgets::icon_button(ui, icons::FOLDER_PLUS, true, folder_tip).clicked() {

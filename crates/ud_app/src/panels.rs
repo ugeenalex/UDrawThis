@@ -10,10 +10,11 @@ use crate::icons;
 use crate::theme::{self, Theme};
 use crate::toolbox::ToolKind;
 use crate::widgets;
-use eframe::egui::{self, RichText, Vec2};
+use eframe::egui::{self, Vec2};
 use std::f64::consts::FRAC_PI_2;
 use uare_ui::menu::{self, MENU_W, Mark};
 use uare_ui::shortcuts as sc;
+use uare_ui::status;
 use ud_model::command::SetCanvas;
 use ud_model::kurbo::Affine;
 use ud_model::{Canvas, Command, NodeId, Rgba, StrokeAlign};
@@ -27,7 +28,10 @@ fn menu_item(ui: &mut egui::Ui, text: &str, shortcut: &str) -> bool {
 
 pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let work = app.start.is_none();
+    let logo = app.about.logo_source(ui.ctx(), 18.0);
     egui::MenuBar::new().ui(ui, |ui| {
+        ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(18.0)));
+        ui.add_space(4.0);
         ui.menu_button(tr("Файл"), |ui| {
             ui.set_min_width(MENU_W);
             if menu_item(ui, "Новый…", &sc::NEW.label()) {
@@ -421,7 +425,7 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
         ui.add(field(&mut y, "Y ")).changed() || x_changed
     });
     let (w0, h0) = (w, h);
-    let mut lock = app.settings.size_lock;
+    let lock = app.config.size_lock;
     let mut toggled = false;
     // замок — в конце колонки подписи, как у «Масштаба» в UKeyAnimate
     let resized = uare_ui::widgets::row_tool(
@@ -444,10 +448,6 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
             w_changed || h_changed
         },
     );
-    if toggled {
-        lock = !lock;
-    }
-    app.settings.size_lock = lock;
     // Поле поворота копит угол, пока выделение то же самое.
     let selection = app.selection.clone();
     let mut angle = match &app.rotation_field {
@@ -491,6 +491,9 @@ fn transform(app: &mut UDrawApp, ui: &mut egui::Ui) {
     }
     if !commands.is_empty() {
         app.execute_ui_edit(commands);
+    }
+    if toggled {
+        app.update_config(ui.ctx(), |c| c.size_lock = !lock);
     }
 }
 
@@ -596,33 +599,14 @@ fn project_settings(app: &mut UDrawApp, ui: &mut egui::Ui) {
 }
 
 pub fn status_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    app.status.expire(ui.ctx());
-    let p = theme::palette(ui.ctx());
-    let hint = app
-        .tools
-        .current_ref()
-        .map_or_else(|| tr("Перетаскивайте холст").to_owned(), |t| tr_msg(t.hint()).into_owned());
-    // Справа — масштаб и координаты, слева в остатке — сообщение, обрезанное по ширине.
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        // масштаб, рендер и координаты — только когда виден холст
-        if app.start.is_none() {
-            ui.label(RichText::new(format!("{:.0} %", app.canvas.view.zoom * 100.0)).color(p.text_weak));
-            ui.label(RichText::new(tr(app.canvas.backend().label())).color(p.text_weak))
-                .on_hover_text(tr("Чем рисуется холст"));
-            if let Some(pos) = app.canvas.cursor_doc {
-                ui.label(RichText::new(format!("X {:.0}  Y {:.0}", pos.x, pos.y)).color(p.text_weak).monospace());
-            }
-        }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let (text, color) = if app.status.text.is_empty() && app.start.is_some() {
-                (String::new(), p.text_weak)
-            } else if app.status.text.is_empty() {
-                (hint.clone(), p.text_weak)
-            } else {
-                let color = if app.status.is_error { ui.visuals().error_fg_color } else { p.text_weak };
-                (tr_msg(&app.status.text).into_owned(), color)
-            };
-            ui.add(egui::Label::new(RichText::new(text).color(color)).truncate()).on_hover_text(hint);
-        });
-    });
+    // координаты и масштаб — только когда виден холст
+    let canvas = app
+        .start
+        .is_none()
+        .then(|| status::CanvasInfo { cursor: app.canvas.cursor_doc.map(|p| [p.x, p.y]), zoom: app.canvas.view.zoom });
+    match status::bar(ui, &mut app.status, |text| tr_msg(text).into_owned(), false, canvas) {
+        Some(status::Zoom::Fit) => app.canvas.fit_requested = true,
+        Some(status::Zoom::To(zoom)) => app.zoom_canvas(zoom / app.canvas.view.zoom),
+        None => {}
+    }
 }
