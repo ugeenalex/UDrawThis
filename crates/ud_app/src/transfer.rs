@@ -189,7 +189,7 @@ mod tests {
         let mut doc = Document::default();
         let pixels = ud_model::Pixels::new(1, 1, vec![0, 0, 0, 255]).unwrap();
         let image = doc.add_image(ImageAsset::new("p", "png", vec![1u8, 2, 3].into(), pixels));
-        let mut add = AddBrush::new(BrushDef { name: "s".into(), kind: BrushKind::default_stamp(image) });
+        let mut add = AddBrush::new(BrushDef { name: "s".into(), kind: BrushKind::default_stamp(image, (1, 1)) });
         add.apply(&mut doc).unwrap();
         let brush = add.created().unwrap();
         let style = Style {

@@ -10,8 +10,11 @@ use crate::widgets;
 use eframe::egui::{self, Color32, TextureHandle, TextureOptions, Vec2};
 use kurbo::{Affine, BezPath};
 use std::collections::HashMap;
+use ud_export::ImageOptions;
 use ud_model::command::{AddBrush, RemoveBrush, SetBrush, SetStyle};
-use ud_model::{BrushDef, BrushId, BrushKind, Command, Document, Paint, Rgba, StrokeStyle, Style};
+use ud_model::{
+    BrushDef, BrushId, BrushKind, Command, Document, ImageAsset, Paint, Rgba, StrokeStyle, Style, TextureFlow,
+};
 use ud_render_cpu::render_to_pixmap;
 use ud_scene::push_shape;
 
@@ -57,98 +60,69 @@ fn current_brush(app: &UDrawApp) -> Option<BrushId> {
     }
 }
 
+/// Что создать кнопкой «Новая кисть».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewBrush {
+    Profile,
+    Calligraphic,
+    /// Текстурная из файла.
+    Image,
+    /// Текстурная из выделенного рисунка.
+    Selection,
+}
+
+/// Что выбрали в списке кистей.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Choose(Option<BrushId>),
+    Duplicate(BrushId),
+    Delete(BrushId),
+    New(NewBrush),
+}
+
 pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    let mut commands: Vec<Box<dyn Command>> = Vec::new();
-    let mut added = false;
-    let mut new_stamp = false;
-    let mut chosen: Option<Option<BrushId>> = None;
+    let mut action: Option<Action> = None;
     let current = current_brush(app);
     let doc = &app.doc.doc;
     let p = theme::palette(ui.ctx());
-
-    let buttons = |ui: &mut egui::Ui| {
-        // «?» — крайним справа
+    let width = app.settings.stroke_width;
+    let has_selection = !app.selection.is_empty();
+    let panel = &mut app.brushes_panel;
+    let mut edited: Option<(BrushId, BrushDef)> = None;
+    let help = |ui: &mut egui::Ui| {
         uare_ui::controls::help(
             ui,
             tr(
-                "Выберите кисть, чтобы настроить её. Ширина мазка — «Толщина» обводки. «Начало» и «Конец» — сужение мазка, «Кончики» — ширина на концах. У штампа «Поворот» — вдоль пути, «Цвет» — красить картинку цветом обводки (её альфа — маска).",
+                "Щелчок по кисти применяет её к выделенному и к новым обводкам. Правая кнопка — дублировать или удалить. Ширина мазка — «Толщина» обводки. Текстура: «Мазок» гнётся вдоль пути, концы картинки остаются на его концах; «Узор» повторяет картинку целиком; «Растянуть» — одна картинка на весь путь; «Штампы» — прямые оттиски с интервалом. «Цвет» — красить картинку цветом обводки: её прозрачность служит маской.",
             ),
         );
-        if let Some(id) = current
-            && let Some(def) = doc.brush(id)
-        {
-            if widgets::icon_button(ui, icons::TRASH, true, tr("Удалить кисть (фигуры с ней получат простую обводку)"))
-                .clicked()
-            {
-                commands.push(Box::new(RemoveBrush::new(id)));
-            }
-            if widgets::icon_button(ui, icons::COPY, true, tr("Дублировать кисть")).clicked() {
-                let copy = BrushDef { name: tf("{} копия", &[&def.name]), kind: def.kind.clone() };
-                commands.push(Box::new(AddBrush::new(copy)));
-                added = true;
-            }
-        }
-        if widgets::icon_button(ui, icons::TEXTURE, true, tr("Новая текстурная кисть из картинки…")).clicked()
-        {
-            new_stamp = true;
-        }
-        if widgets::icon_button(ui, icons::FEATHER, true, tr("Новая каллиграфическая кисть")).clicked()
-        {
-            let def = BrushDef { name: tr("Перо").to_owned(), kind: BrushKind::default_calligraphic() };
-            commands.push(Box::new(AddBrush::new(def)));
-            added = true;
-        }
-        if widgets::icon_button(ui, icons::PLUS, true, tr("Новая профильная кисть")).clicked() {
-            let def = BrushDef { name: tr("Профиль").to_owned(), kind: BrushKind::default_profile() };
-            commands.push(Box::new(AddBrush::new(def)));
-            added = true;
-        }
     };
-
-    let width = app.settings.stroke_width;
-    let panel = &mut app.brushes_panel;
-    let mut edited: Option<(BrushId, BrushDef)> = None;
-    widgets::section(ui, "brushes", tr("Кисти"), buttons, |ui| {
+    widgets::section(ui, "brushes", tr("Кисти"), help, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let entries: Vec<(Option<BrushId>, String, Option<BrushKind>)> =
-            std::iter::once((None, tr("Простая обводка").to_owned(), None))
-                .chain(doc.brushes().map(|(id, b)| (Some(id), b.name.clone(), Some(b.kind.clone()))))
+        let entries: Vec<(Option<BrushId>, &str, Option<&BrushKind>)> =
+            std::iter::once((None, tr("Простая обводка"), None))
+                .chain(doc.brushes().map(|(id, b)| (Some(id), b.name.as_str(), Some(&b.kind))))
                 .collect();
         for (id, name, kind) in entries {
-            let (rect, response) = widgets::list_row(ui);
-            let selected = current == id;
-            widgets::paint_row(ui, rect, response.hovered(), selected);
-            let thumb = panel.thumb(ui.ctx(), doc, id, kind.as_ref(), p);
-            let thumb_rect = egui::Rect::from_min_size(rect.left_center() + Vec2::new(12.0, -THUMB.y / 2.0), THUMB);
-            egui::Image::new((thumb.id(), THUMB)).paint_at(ui, thumb_rect);
-            ui.painter().text(
-                rect.left_center() + Vec2::new(12.0 + THUMB.x + 10.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                &name,
-                egui::FontId::proportional(theme::TEXT_SIZE),
-                p.text,
-            );
-            let action = if app.selection.is_empty() {
-                tr("Кисть новых обводок")
-            } else {
-                tr("Применить к выделенному")
-            };
-            let tip = kind.as_ref().map_or_else(|| action.to_owned(), |k| format!("{}. {action}", tr(k.label())));
-            if response.on_hover_text(tip).clicked() {
-                chosen = Some(id);
+            if let Some(chosen) = brush_row(ui, panel, doc, (id, name, kind), current == id, has_selection) {
+                action = Some(chosen);
             }
         }
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.add_space(8.0);
+        if let Some(new) = new_button(ui, has_selection) {
+            action = Some(Action::New(new));
+        }
 
         if let Some(id) = current
             && let Some(def) = doc.brush(id)
         {
+            ui.add_space(8.0);
             let mut edit = def.clone();
             egui::Frame::new().fill(p.faint).corner_radius(6).inner_margin(8).show(ui, |ui| {
                 brush_editor(ui, doc, &mut edit);
                 let texture = panel.big_preview(ui.ctx(), doc, &edit.kind, width, p);
-                ui.add(egui::Image::new((texture.id(), PREVIEW)));
+                ui.vertical_centered(|ui| ui.add(egui::Image::new((texture.id(), PREVIEW))));
             });
             if edit != *def {
                 edited = Some((id, edit));
@@ -156,26 +130,167 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         }
     });
 
-    if new_stamp && let Some(image) = app.import_image(crate::images::STAMP_MAX_SIDE) {
-        let name = app.doc.doc.image(image).map_or_else(|| tr("Текстура").to_owned(), |a| a.name.clone());
-        commands.push(Box::new(AddBrush::new(BrushDef { name, kind: BrushKind::default_stamp(image) })));
-        added = true;
-    }
-    if let Some(brush) = chosen {
-        app.settings.brush = brush;
-        let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
-        commands.extend(apply_brush(app, brush, template));
-    }
     if let Some((id, def)) = edited {
         app.execute_ui_edit(vec![Box::new(SetBrush::new(id, def))]);
     }
-    if !commands.is_empty() {
-        app.execute_all(commands, None);
-        if added {
-            // Новые ключи больше прежних: последняя кисть — только что добавленная.
-            app.settings.brush = app.doc.doc.brushes().map(|(id, _)| id).max();
+    match action {
+        Some(Action::Choose(brush)) => {
+            app.settings.brush = brush;
+            let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
+            let commands = apply_brush(app, brush, template);
+            if !commands.is_empty() {
+                app.execute_all(commands, None);
+            }
+        }
+        Some(Action::Delete(id)) => app.execute_all(vec![Box::new(RemoveBrush::new(id))], None),
+        Some(Action::Duplicate(id)) => {
+            if let Some(def) = app.doc.doc.brush(id) {
+                let copy = BrushDef { name: tf("{} копия", &[&def.name]), kind: def.kind.clone() };
+                add_brush(app, copy);
+            }
+        }
+        Some(Action::New(new)) => {
+            if let Some(def) = new_brush(app, new) {
+                // рисунок, из которого сделана кисть, ею не обводится: выделение снимается,
+                // и в списке видна новая кисть, а не обводка рисунка
+                if new == NewBrush::Selection {
+                    app.select(Vec::new());
+                }
+                add_brush(app, def);
+            }
+        }
+        None => {}
+    }
+}
+
+/// Строка списка: мазок, имя и корзина под курсором или у выбранной.
+fn brush_row(
+    ui: &mut egui::Ui,
+    panel: &mut BrushesPanel,
+    doc: &Document,
+    (id, name, kind): (Option<BrushId>, &str, Option<&BrushKind>),
+    selected: bool,
+    has_selection: bool,
+) -> Option<Action> {
+    let p = theme::palette(ui.ctx());
+    let mut action = None;
+    let (rect, response) = widgets::list_row(ui);
+    // `hovered` строки гаснет над её же корзиной
+    let hovered = ui.rect_contains_pointer(rect);
+    widgets::paint_row(ui, rect, hovered, selected);
+    let thumb = panel.thumb(ui.ctx(), doc, id, kind, p);
+    let thumb_rect = egui::Rect::from_min_size(rect.left_center() + Vec2::new(12.0, -THUMB.y / 2.0), THUMB);
+    egui::Image::new((thumb.id(), THUMB)).paint_at(ui, thumb_rect);
+    let bin = egui::Rect::from_center_size(rect.right_center() - Vec2::new(18.0, 0.0), Vec2::splat(theme::ICON_BUTTON));
+    let text = egui::Rect::from_min_max(
+        egui::pos2(thumb_rect.right() + 10.0, rect.top()),
+        egui::pos2(bin.left() - 4.0, rect.bottom()),
+    );
+    let font = egui::FontId::proportional(theme::TEXT_SIZE);
+    uare_ui::widgets::truncated(ui, &response, text, name, font, p.text);
+    let tip = if has_selection {
+        tr("Применить к выделенному")
+    } else {
+        tr("Кисть новых обводок")
+    };
+    let response = response.on_hover_text(kind.map_or_else(|| tip.to_owned(), |k| format!("{}. {tip}", tr(k.label()))));
+    if response.clicked() {
+        action = Some(Action::Choose(id));
+    }
+    let id = id?;
+    if hovered || selected {
+        let button = ui.interact(bin, response.id.with("delete"), egui::Sense::click());
+        widgets::paint_icon_button(ui, bin, icons::TRASH, true, true, &button);
+        if button.on_hover_text(tr("Удалить кисть (фигуры с ней получат простую обводку)")).clicked()
+        {
+            action = Some(Action::Delete(id));
         }
     }
+    response.context_menu(|ui| {
+        if crate::edit::item(ui, true, "Дублировать", "") {
+            action = Some(Action::Duplicate(id));
+        }
+        if crate::edit::item(ui, true, "Удалить", "") {
+            action = Some(Action::Delete(id));
+        }
+    });
+    action
+}
+
+/// Кнопка «Новая кисть» во всю ширину; вид кисти — в её меню.
+fn new_button(ui: &mut egui::Ui, has_selection: bool) -> Option<NewBrush> {
+    let mut new = None;
+    let button = egui::Button::image_and_text(uare_ui::icons::image(icons::PLUS, ui), tr("Новая кисть"));
+    let size = Vec2::new(ui.available_width(), theme::FIELD_HEIGHT);
+    let response = ui.add_sized(size, button);
+    egui::Popup::menu(&response).gap(4.0).show(|ui| {
+        ui.set_min_width(200.0);
+        if crate::edit::item(ui, true, "Сужение", "") {
+            new = Some(NewBrush::Profile);
+        }
+        if crate::edit::item(ui, true, "Каллиграфия", "") {
+            new = Some(NewBrush::Calligraphic);
+        }
+        ui.separator();
+        if crate::edit::item(ui, true, "Из картинки…", "") {
+            new = Some(NewBrush::Image);
+        }
+        if crate::edit::item(ui, has_selection, "Из выделенного", "") {
+            new = Some(NewBrush::Selection);
+        }
+    });
+    new
+}
+
+fn new_brush(app: &mut UDrawApp, new: NewBrush) -> Option<BrushDef> {
+    let image = match new {
+        NewBrush::Profile => {
+            return Some(BrushDef { name: tr("Сужение").to_owned(), kind: BrushKind::default_profile() });
+        }
+        NewBrush::Calligraphic => {
+            return Some(BrushDef {
+                name: tr("Каллиграфия").to_owned(), kind: BrushKind::default_calligraphic()
+            });
+        }
+        NewBrush::Image => app.import_image(crate::images::STAMP_MAX_SIDE)?,
+        NewBrush::Selection => match selection_picture(app) {
+            Ok(asset) => app.doc.doc.add_image(asset),
+            Err(err) => {
+                app.error(tf("Не удалось сделать кисть: {}", &[&err]));
+                return None;
+            }
+        },
+    };
+    let asset = app.doc.doc.image(image)?;
+    Some(BrushDef { name: asset.name.clone(), kind: BrushKind::default_stamp(image, asset.size()) })
+}
+
+/// Выделенный рисунок картинкой: векторы — в размере, которого хватит крупному мазку.
+fn selection_picture(app: &UDrawApp) -> Result<ImageAsset, String> {
+    let doc = &app.doc.doc;
+    let empty = || tr("в выделении нечего рисовать").to_owned();
+    let bounds = ud_export::image::nodes_bounds(doc, &app.selection).ok_or_else(empty)?;
+    let side = bounds.width().max(bounds.height()).max(1e-3);
+    let opts = ImageOptions { scale: f64::from(crate::images::STAMP_MAX_SIDE) / side, ..ImageOptions::default() };
+    let image = ud_export::render_nodes(doc, &app.selection, &opts).map_err(|e| e.to_string())?.ok_or_else(empty)?;
+    let png = image.pixmap.encode_png().map_err(|e| e.to_string())?;
+    let name = app.selection.first().and_then(|&id| doc.node(id)).map_or("", |n| n.name.as_str());
+    let name = if name.is_empty() { tr("Текстура") } else { name };
+    ud_io::decode_image(name, png, crate::images::STAMP_MAX_SIDE).map_err(|e| e.to_string())
+}
+
+/// Добавляет кисть и делает её кистью новых обводок и выделенных фигур, одним шагом истории.
+fn add_brush(app: &mut UDrawApp, def: BrushDef) {
+    let group = ud_tools::next_group();
+    app.execute_all(vec![Box::new(AddBrush::new(def))], Some(group));
+    // Новые ключи больше прежних: последняя кисть — только что добавленная.
+    app.settings.brush = app.doc.doc.brushes().map(|(id, _)| id).max();
+    let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
+    let commands = apply_brush(app, app.settings.brush, template);
+    if !commands.is_empty() {
+        app.execute_all(commands, Some(group));
+    }
+    app.doc.history.seal();
 }
 
 /// Команды, задающие кисть выделенным фигурам; фигура без обводки её получает.
@@ -219,14 +334,24 @@ fn brush_editor(ui: &mut egui::Ui, doc: &Document, def: &mut BrushDef) {
                 ui.add(uare_ui::number::Slider::new(roundness, 0.05..=1.0).percent())
             });
         }
-        BrushKind::Stamp { image, spacing, rotate, tint } => {
+        BrushKind::Stamp { image, flow, spacing, rotate, tint } => {
             let name = doc.image(*image).map_or("", |a| a.name.as_str());
             widgets::prop_row(ui, tr("Картинка"), |ui| ui.label(name));
-            widgets::prop_row(ui, tr("Интервал"), |ui| {
-                ui.add(uare_ui::number::Slider::new(spacing, 0.05..=4.0).logarithmic(true).percent())
-            });
-            widgets::prop_row(ui, tr("Поворот"), |ui| ui.add(uare_ui::controls::Switch::new(rotate, "")));
             widgets::prop_row(ui, tr("Цвет"), |ui| ui.add(uare_ui::controls::Switch::new(tint, "")));
+            uare_ui::widgets::caption(ui, tr("Укладка"));
+            let flows = [
+                (TextureFlow::Stroke, tr("Мазок")),
+                (TextureFlow::Pattern, tr("Узор")),
+                (TextureFlow::Stretch, tr("Растянуть")),
+                (TextureFlow::Stamps, tr("Штампы")),
+            ];
+            uare_ui::controls::segmented_full(ui, flow, &flows);
+            if *flow == TextureFlow::Stamps {
+                widgets::prop_row(ui, tr("Интервал"), |ui| {
+                    ui.add(uare_ui::number::Slider::new(spacing, 0.05..=4.0).logarithmic(true).percent())
+                });
+                widgets::prop_row(ui, tr("Поворот"), |ui| ui.add(uare_ui::controls::Switch::new(rotate, "")));
+            }
         }
     }
 }

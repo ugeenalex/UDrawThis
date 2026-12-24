@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.24.0" date="2026-12-24">
+      <description>
+        <p>Texture brushes bend along the path: corners and curves are filled without gaps. New brush button with a menu, brushes from the selection, delete right in the list.</p>
+      </description>
+    </release>
     <release version="0.23.0" date="2026-12-24">
       <description>
         <p>The selection frame turns with the object, and Size is measured along its own axes. Skew: drag just outside a side of the frame or type the angle in the panel.</p>

@@ -19,7 +19,7 @@ mod primitive;
 mod style;
 
 pub use blend::BlendMode;
-pub use brush::{BrushDef, BrushId, BrushKind};
+pub use brush::{BrushDef, BrushId, BrushKind, TextureFlow};
 pub use color::Rgba;
 pub use command::{Command, CommandError};
 pub use document::{Canvas, Document, DocumentError, ExportLinks, Guides, NodeTree, RemovedSubtree};

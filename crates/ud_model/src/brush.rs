@@ -24,6 +24,20 @@ impl fmt::Display for BrushId {
     }
 }
 
+/// Как картинка текстурной кисти ложится на путь.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TextureFlow {
+    /// Прямые оттиски с интервалом. По умолчанию — для файлов, где укладки ещё не было.
+    #[default]
+    Stamps,
+    /// Лента: концы картинки на концах пути, середина повторяется.
+    Stroke,
+    /// Лента: картинка повторяется целиком.
+    Pattern,
+    /// Лента: одна картинка на весь путь.
+    Stretch,
+}
+
 /// Как кисть строит контур вдоль пути. Ширина берётся из обводки фигуры.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum BrushKind {
@@ -42,14 +56,16 @@ pub enum BrushKind {
         /// Отношение малой оси пера к большой (0.05..=1).
         roundness: f32,
     },
-    /// Текстурная кисть: картинка штампуется вдоль пути, высота штампа равна ширине обводки.
+    /// Текстурная кисть: картинка ложится вдоль пути, её высота равна ширине обводки.
     Stamp {
         image: ImageId,
-        /// Шаг между штампами в долях ширины (0.05..=4).
+        #[serde(default)]
+        flow: TextureFlow,
+        /// Штампы: шаг между штампами в долях ширины (0.05..=4).
         spacing: f32,
-        /// Поворачивать штамп по направлению пути.
+        /// Штампы: поворачивать по направлению пути.
         rotate: bool,
-        /// Красить штамп цветом обводки (картинка служит маской).
+        /// Красить картинку цветом обводки (картинка служит маской).
         tint: bool,
     },
 }
@@ -69,9 +85,11 @@ impl BrushKind {
         Self::Profile { taper_start: 0.25, taper_end: 0.35, taper_min: 0.0 }
     }
 
+    /// Кисть из картинки `size`: вытянутая — мазок и гнётся вдоль пути, остальные — штампы.
     #[must_use]
-    pub const fn default_stamp(image: ImageId) -> Self {
-        Self::Stamp { image, spacing: 0.25, rotate: true, tint: true }
+    pub const fn default_stamp(image: ImageId, size: (u32, u32)) -> Self {
+        let flow = if size.0 * 2 >= size.1 * 3 { TextureFlow::Stroke } else { TextureFlow::Stamps };
+        Self::Stamp { image, flow, spacing: 0.25, rotate: true, tint: true }
     }
 
     /// Картинка текстурной кисти.

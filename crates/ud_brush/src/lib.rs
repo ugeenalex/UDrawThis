@@ -5,9 +5,13 @@
 //! одном направлении, поэтому заливка `NonZero` даёт их объединение без
 //! дыр на крутых поворотах — в отличие от наивного смещения контура.
 
+mod ribbon;
+
+pub use ribbon::{Ribbon, ribbon};
+
 use kurbo::{BezPath, Point, Vec2};
 use std::f64::consts::TAU;
-use ud_model::{BrushKind, StrokeSample};
+use ud_model::{BrushKind, StrokeSample, TextureFlow};
 
 /// Минимальная полуширина, ниже которой штамп не рисуется.
 const MIN_HALF_WIDTH: f64 = 1e-3;
@@ -289,7 +293,7 @@ pub fn outline_with_pressure(
     if half <= MIN_HALF_WIDTH {
         return out;
     }
-    if let BrushKind::Stamp { spacing, .. } = *kind {
+    if let BrushKind::Stamp { flow: TextureFlow::Stamps, spacing, .. } = *kind {
         // Для выделения и габаритов хватает квадратов штампов.
         for stamp in stamps(path, stamp_step(spacing, width), tolerance) {
             let side = width * pressure.map_or(1.0, |p| p.factor(stamp.t));

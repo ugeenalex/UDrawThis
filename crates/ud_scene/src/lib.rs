@@ -5,13 +5,14 @@
 //! бэкенды умеют только заливать пути.
 
 mod outline;
+mod ribbon;
 
 use kurbo::{Affine, BezPath, Point, Rect, Shape};
 use std::sync::Mutex;
 use ud_geom::boolean::BoolOp;
 use ud_model::{
     BlendMode, BrushKind, Document, Effect, FillRule, Geometry, GradientKind, GradientStop, ImageId, NodeId, NodeKind,
-    Paint, Pixels, Rgba, StrokeAlign, StrokeStyle, Style,
+    Paint, Pixels, Rgba, StrokeAlign, StrokeStyle, Style, TextureFlow,
 };
 
 /// Операция отрисовки, независимая от бэкенда.
@@ -322,14 +323,27 @@ pub fn push_shape_with_pressure(
     let mut push = |path: BezPath, rule: FillRule, paint: OpPaint| ops.push(DrawOp::Fill { path, rule, paint });
     let fill = style.fill.as_ref().and_then(|p| op_paint(p, opacity, images));
     let stroke = style.stroke.as_ref().filter(|s| s.width > 0.0);
-    // штампы — картинки, контуром их не обрезать: они всегда посередине
-    if let (Some(stroke), Some(&BrushKind::Stamp { image, spacing, rotate, tint })) = (stroke, brush) {
+    // текстура — картинка, контуром её не обрезать: она всегда посередине
+    if let (Some(stroke), Some(&BrushKind::Stamp { image, flow, spacing, rotate, tint })) = (stroke, brush) {
         if let Some(fill) = fill {
             push(path.clone(), rule, fill);
         }
         if let Some(pixels) = images.pixels(image) {
-            let step = ud_brush::stamp_step(spacing, stroke.width);
-            push_stamps(path, stroke, pixels, StampLayout { step, rotate, tint, pressure }, opacity, ops);
+            let (pixels, alpha) = brush_picture(stroke, pixels, tint, opacity);
+            if flow == TextureFlow::Stamps {
+                let step = ud_brush::stamp_step(spacing, stroke.width);
+                push_stamps(path, stroke, &pixels, StampLayout { step, rotate, pressure }, alpha, ops);
+            } else if let Some(ribbon) = ribbon::cached(path, stroke.width, &pixels, flow, pressure) {
+                let (w, h) = (f64::from(ribbon.pixels.width()), f64::from(ribbon.pixels.height()));
+                let transform = Affine::translate(ribbon.origin.to_vec2()) * Affine::scale(1.0 / ribbon.scale);
+                let paint =
+                    OpPaint::Image { pixels: ribbon.pixels, transform, opacity: alpha, repeat: false, smooth: true };
+                ops.push(DrawOp::Fill {
+                    path: transform * Rect::new(0.0, 0.0, w, h).to_path(0.1),
+                    rule: FillRule::NonZero,
+                    paint,
+                });
+            }
         }
         return;
     }
@@ -389,9 +403,22 @@ fn op_paint(paint: &Paint, opacity: f32, images: &impl ImageSource) -> Option<Op
 struct StampLayout<'a> {
     step: f64,
     rotate: bool,
-    tint: bool,
     /// Нажим пера: штамп уменьшается вместе с шириной.
     pressure: Option<&'a ud_brush::PressureProfile>,
+}
+
+/// Картинка текстурной кисти в цвете обводки (если кисть красится) и её непрозрачность.
+fn brush_picture(stroke: &StrokeStyle, pixels: &Pixels, tint: bool, opacity: f32) -> (Pixels, f32) {
+    match (tint, &stroke.paint) {
+        // Градиентная обводка тонирует картинку своим первым цветом.
+        (true, paint @ (Paint::Solid(_) | Paint::Gradient(_))) => {
+            (tinted(pixels, paint.preview_color().unwrap_or(Rgba::BLACK)), opacity)
+        }
+        (false, Paint::Solid(color)) => (pixels.clone(), color.a * opacity),
+        (false, Paint::Gradient(_)) => (pixels.clone(), opacity),
+        // Текстурную обводку тонировать нечем: картинка рисуется как есть.
+        (_, Paint::Texture(t)) => (pixels.clone(), t.opacity * opacity),
+    }
 }
 
 /// Штампы текстурной кисти: высота штампа равна ширине обводки, пропорции картинки сохраняются.
@@ -400,21 +427,11 @@ fn push_stamps(
     stroke: &StrokeStyle,
     pixels: &Pixels,
     layout: StampLayout<'_>,
-    opacity: f32,
+    alpha: f32,
     ops: &mut Vec<DrawOp>,
 ) {
-    let StampLayout { step, rotate, tint, pressure } = layout;
+    let StampLayout { step, rotate, pressure } = layout;
     let (w, h) = (f64::from(pixels.width()), f64::from(pixels.height()));
-    let (pixels, alpha) = match (tint, &stroke.paint) {
-        // Градиентная обводка тонирует штамп своим первым цветом.
-        (true, paint @ (Paint::Solid(_) | Paint::Gradient(_))) => {
-            (tinted(pixels, paint.preview_color().unwrap_or(Rgba::BLACK)), opacity)
-        }
-        (false, Paint::Solid(color)) => (pixels.clone(), color.a * opacity),
-        (false, Paint::Gradient(_)) => (pixels.clone(), opacity),
-        // Текстурную обводку тонировать нечем: штамп рисуется как есть.
-        (_, Paint::Texture(t)) => (pixels.clone(), t.opacity * opacity),
-    };
     let unit = Rect::new(0.0, 0.0, w, h);
     for stamp in ud_brush::stamps(path, step, outline::STROKE_TOLERANCE) {
         let scale = stroke.width * pressure.map_or(1.0, |p| p.factor(stamp.t)) / h;
@@ -532,7 +549,8 @@ mod tests {
         let px = Pixels::new(2, 2, vec![255; 16]).unwrap();
         let image = doc.add_image(ImageAsset::new("t", "png", std::sync::Arc::from(&b""[..]), px));
         let mut history = History::default();
-        let mut add = AddBrush::new(BrushDef { name: "Штамп".into(), kind: BrushKind::default_stamp(image) });
+        let mut add =
+            AddBrush::new(BrushDef { name: "Штамп".into(), kind: BrushKind::default_stamp(image, (2, 2)) });
         add.apply(&mut doc).unwrap();
         let brush = add.created().unwrap();
         let geom = Geometry::Bezier(BezierPath {

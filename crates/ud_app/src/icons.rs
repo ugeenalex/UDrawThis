@@ -23,7 +23,6 @@ pub const TRASH: ImageSource<'static> = include_image!("../../../assets/icons/tr
 pub const COPY: ImageSource<'static> = include_image!("../../../assets/icons/copy.svg");
 pub const CHEVRON_DOWN: ImageSource<'static> = include_image!("../../../assets/icons/chevron-down.svg");
 pub const CHEVRON_RIGHT: ImageSource<'static> = include_image!("../../../assets/icons/chevron-right.svg");
-pub const FEATHER: ImageSource<'static> = include_image!("../../../assets/icons/feather.svg");
 pub const FOLDER: ImageSource<'static> = include_image!("../../../assets/icons/folder.svg");
 pub const FOLDER_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/folder-plus.svg");
 pub const LAYER_PLUS: ImageSource<'static> = include_image!("../../../assets/icons/square-plus.svg");
