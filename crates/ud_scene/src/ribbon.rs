@@ -4,7 +4,7 @@
 use crate::outline::STROKE_TOLERANCE;
 use kurbo::{Affine, BezPath, PathEl, Point, Shape};
 use std::sync::{Mutex, PoisonError};
-use ud_brush::{PressureProfile, Ribbon};
+use ud_brush::{Placement, PressureProfile, Ribbon};
 use ud_model::{Pixels, TextureFlow};
 
 /// Память под ленты, байты.
@@ -20,6 +20,7 @@ struct Key {
     texture: u64,
     flow: TextureFlow,
     pressure: Option<PressureProfile>,
+    place: Placement,
 }
 
 /// Недавно использованные — в конце. `None` — рисовать нечего.
@@ -61,27 +62,29 @@ pub fn cached(
     texture: &Pixels,
     flow: TextureFlow,
     pressure: Option<&PressureProfile>,
+    place: Placement,
 ) -> Option<Ribbon> {
     let corner = path.bounding_box().origin();
-    let place = |r: &Ribbon| Ribbon { origin: r.origin + corner.to_vec2(), ..r.clone() };
+    let moved = |r: &Ribbon| Ribbon { origin: r.origin + corner.to_vec2(), ..r.clone() };
     let key = Key {
         path: relative(path, corner),
         width: width.to_bits(),
         texture: texture.key(),
         flow,
         pressure: pressure.cloned(),
+        place,
     };
     let mut cache = RIBBONS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(i) = cache.iter().position(|(k, _)| *k == key) {
         let entry = cache.remove(i);
-        let found = entry.1.as_ref().map(place);
+        let found = entry.1.as_ref().map(moved);
         cache.push(entry);
         return found;
     }
     drop(cache);
     let local = Affine::translate(-corner.to_vec2()) * path.clone();
-    let ribbon = ud_brush::ribbon(&local, width, texture, flow, pressure, STROKE_TOLERANCE);
-    let found = ribbon.as_ref().map(place);
+    let ribbon = ud_brush::ribbon(&local, width, texture, flow, pressure, place, STROKE_TOLERANCE);
+    let found = ribbon.as_ref().map(moved);
     let mut cache = RIBBONS.lock().unwrap_or_else(PoisonError::into_inner);
     cache.push((key, ribbon));
     let mut total: usize = cache.iter().map(|(_, r)| bytes(r.as_ref())).sum();
@@ -101,9 +104,9 @@ mod tests {
         let mut path = BezPath::new();
         path.move_to((0.3, 0.7));
         path.curve_to((40.0, 0.0), (50.0, 60.0), (120.1, 33.3));
-        let a = cached(&path, 8.0, &px, TextureFlow::Stroke, None).unwrap();
+        let a = cached(&path, 8.0, &px, TextureFlow::Stroke, None, Placement::default()).unwrap();
         let moved = Affine::translate((17.123_456, -3.3)) * path;
-        let b = cached(&moved, 8.0, &px, TextureFlow::Stroke, None).unwrap();
+        let b = cached(&moved, 8.0, &px, TextureFlow::Stroke, None, Placement::default()).unwrap();
         assert_eq!(a.pixels.key(), b.pixels.key());
         assert!((b.origin - a.origin - kurbo::Vec2::new(17.123_456, -3.3)).hypot() < 1e-9);
     }

@@ -5,10 +5,10 @@
 //! по биссектрисе; у острых поворотов снаружи встаёт веер. Где лента ложится сама на
 //! себя, остаётся более плотный пиксель: перекрытия не темнеют, а внутри угла нет дыр.
 
-use crate::{Polyline, PressureProfile, flatten};
+use crate::{Placement, Polyline, PressureProfile, flatten, shift_side};
 use kurbo::{BezPath, Point, Rect, Vec2};
 use std::f64::consts::{FRAC_PI_2, PI};
-use ud_model::{Pixels, TextureFlow};
+use ud_model::{Pixels, StrokeAlign, TextureFlow};
 
 /// Крупнее поворот — веер вместо скоса: скос вытянулся бы в длинный шип.
 const MITER_LIMIT: f64 = FRAC_PI_2 + 0.2;
@@ -89,6 +89,21 @@ impl Texture {
             }
             (self.width, self.height, self.data) = (w, h, out);
         }
+    }
+
+    /// Рыхлая кромка сверху и снизу в долях высоты: до строки, где краски уже почти столько же,
+    /// сколько в самой плотной.
+    fn ragged_edges(&self) -> [f64; 2] {
+        const LIMIT: f64 = 0.3;
+        let rows: Vec<u64> = self
+            .data
+            .chunks_exact(self.width * 4)
+            .map(|row| row.as_chunks::<4>().0.iter().map(|px| u64::from(px[3])).sum())
+            .collect();
+        let dense = rows.iter().max().copied().unwrap_or(0) * 4 / 5;
+        #[allow(clippy::cast_precision_loss)]
+        let part = |n: Option<usize>| (n.unwrap_or(0) as f64 / rows.len() as f64).min(LIMIT);
+        [part(rows.iter().position(|&r| r >= dense)), part(rows.iter().rev().position(|&r| r >= dense))]
     }
 
     /// Цвет в долях картинки, билинейно; `wrap` — за правым краем снова левый.
@@ -190,9 +205,12 @@ impl Joint {
         self.turn.abs() > MITER_LIMIT
     }
 
-    /// Наклон скоса: на столько край участка сдвинут на единицу отступа от оси.
-    fn miter(&self) -> f64 {
-        if self.is_fan() { 0.0 } else { (self.turn / 2.0).tan() }
+    /// Наклон скоса для отступа `off`: на столько край участка сдвинут на единицу отступа от
+    /// оси. У веера скошена только внутренняя сторона, и лишь когда лента `shift` лежит на ней:
+    /// иначе квадратный торец вылез бы за соседнюю сторону угла.
+    fn miter(&self, shift: f64, off: f64) -> f64 {
+        let inner = self.turn * shift > 0.0 && self.turn * off > 0.0;
+        if self.is_fan() && !inner { 0.0 } else { (self.turn / 2.0).tan() }
     }
 }
 
@@ -201,15 +219,19 @@ fn turn_between(a: Vec2, b: Vec2) -> f64 {
 }
 
 /// Точки у углов: растяжение картинки остаётся рядом с углом, а не идёт по всей стороне.
-fn split_near_corners(line: &mut Polyline, width: f64) {
+/// У сдвинутой ленты (`shifted`) скос глубже — на всю её ширину, и точка встаёт за ним.
+fn split_near_corners(line: &mut Polyline, width: f64, shifted: bool) {
     let pts = &line.points;
     let n = pts.len();
-    let sharp = |i: usize| {
+    // на сколько отступить от вершины; `None` — не угол
+    let corner = |i: usize| {
         if !line.closed && (i == 0 || i == n - 1) {
-            return false;
+            return None;
         }
         let (prev, next) = (pts[(i + n - 1) % n], pts[(i + 1) % n]);
-        turn_between(pts[i] - prev, next - pts[i]).abs() > CORNER
+        let turn = turn_between(pts[i] - prev, next - pts[i]).abs();
+        let depth = if shifted { (turn / 2.0).tan().max(1.0) } else { 1.0 };
+        (turn > CORNER).then_some(width * depth)
     };
     let mut out = Vec::with_capacity(n * 2);
     for i in 0..n {
@@ -219,12 +241,11 @@ fn split_near_corners(line: &mut Polyline, width: f64) {
             break;
         }
         let len = pts[i].distance(pts[j]);
-        let (from, to) = (sharp(i), sharp(j));
-        if len > width * 2.0 {
-            let near = width / len;
-            out.extend(from.then(|| pts[i].lerp(pts[j], near)));
-            out.extend(to.then(|| pts[i].lerp(pts[j], 1.0 - near)));
-        } else if (from || to) && len > width * 0.5 {
+        let (from, to) = (corner(i), corner(j));
+        if len > from.unwrap_or(width) + to.unwrap_or(width) {
+            out.extend(from.map(|d| pts[i].lerp(pts[j], d / len)));
+            out.extend(to.map(|d| pts[i].lerp(pts[j], 1.0 - d / len)));
+        } else if (from.is_some() || to.is_some()) && len > width * 0.5 {
             out.push(pts[i].midpoint(pts[j]));
         }
     }
@@ -239,6 +260,7 @@ pub fn ribbon(
     texture: &Pixels,
     flow: TextureFlow,
     pressure: Option<&PressureProfile>,
+    place: Placement,
     tolerance: f64,
 ) -> Option<Ribbon> {
     if width <= 1e-3 {
@@ -247,7 +269,8 @@ pub fn ribbon(
     let mut texture = Texture::new(texture, flow != TextureFlow::Pattern)?;
     let lines = flatten(path, tolerance);
     // скос на пределе выходит за полуширину в 1/cos(половины угла) раз
-    let reach = width * 0.5 / (MITER_LIMIT / 2.0).cos() + 1.0;
+    let outward = if place.align == StrokeAlign::Center { width * 0.5 } else { width };
+    let reach = outward / (MITER_LIMIT / 2.0).cos() + 1.0;
     let area = lines
         .iter()
         .flat_map(|l| &l.points)
@@ -259,16 +282,23 @@ pub fn ribbon(
         .min((DETAIL_PIXELS / area.area()).sqrt().max(1.0))
         .min((MAX_PIXELS / area.area()).sqrt())
         .min(MAX_SIDE / area.width().max(area.height()));
+    let edges = texture.ragged_edges();
     texture.shrink_to(width * scale);
 
     let mut canvas = Canvas::new((area.width() * scale).ceil(), (area.height() * scale).ceil());
     for mut line in lines {
         normalize(&mut line, width);
+        // Снаружи к контуру прилегает плотный край картинки, а бахрома ложится на заливку:
+        // иначе между ними просвечивал бы фон.
+        let side = shift_side(&line, path, place);
+        let ragged = if place.align == StrokeAlign::Outside { edges[usize::from(side < 0.0)] } else { 0.0 };
+        let shift = side * (1.0 - 2.0 * ragged);
         if pressure.is_some() {
             line.resample(tolerance);
         }
-        split_near_corners(&mut line, width);
-        draw(&line, width, &texture, flow, pressure, (area.origin(), scale), &mut canvas);
+        split_near_corners(&mut line, width, side != 0.0);
+        let style = Style { width, flow, pressure, shift };
+        draw(&line, &texture, style, (area.origin(), scale), &mut canvas);
     }
     let (pixels, [x, y]) = canvas.finish()?;
     Some(Ribbon { pixels, origin: area.origin() + Vec2::new(x, y) / scale, scale })
@@ -321,15 +351,18 @@ fn joints(
     (out, s)
 }
 
-fn draw(
-    line: &Polyline,
+/// Как лента идёт вдоль одного подпути.
+#[derive(Clone, Copy, Debug)]
+struct Style<'a> {
     width: f64,
-    texture: &Texture,
     flow: TextureFlow,
-    pressure: Option<&PressureProfile>,
-    place: (Point, f64),
-    canvas: &mut Canvas,
-) {
+    pressure: Option<&'a PressureProfile>,
+    /// Сдвиг середины ленты вдоль нормали в долях полуширины.
+    shift: f64,
+}
+
+fn draw(line: &Polyline, texture: &Texture, style: Style<'_>, place: (Point, f64), canvas: &mut Canvas) {
+    let Style { width, flow, pressure, shift } = style;
     let (joints, total) = joints(line, width, pressure, place);
     if joints.len() < 2 || total < 1e-9 {
         return;
@@ -350,15 +383,18 @@ fn draw(
         let dir = d / len;
         let normal = dir.turn_90();
         let (open_start, open_end) = (!line.closed && i == 0, !line.closed && i + 1 == last);
-        let half = a.half.max(b.half) + 0.5;
-        let (skew_a, skew_b) = (a.miter(), b.miter());
-        let from = -half * skew_a.abs() - 0.5;
-        let to = len + half * skew_b.abs() + 0.5;
-        let corners = [(from, -half), (to, -half), (to, half), (from, half)].map(|(t, w)| a.pos + dir * t + normal * w);
+        let half = a.half.max(b.half);
+        let (low, high) = (half * (shift - 1.0) - 0.5, half * (shift + 1.0) + 0.5);
+        let half = high.max(-low);
+        // скос веера только укорачивает участок, наружу его торец прямой
+        let outer = |j: &Joint| if j.is_fan() { 0.0 } else { j.miter(shift, 0.0).abs() };
+        let from = -half * outer(&a) - 0.5;
+        let to = len + half * outer(&b) + 0.5;
+        let corners = [(from, low), (to, low), (to, high), (from, high)].map(|(t, w)| a.pos + dir * t + normal * w);
         canvas.fill(&corners, |p| {
             let r = p - a.pos;
             let (t, off) = (r.dot(dir), r.dot(normal));
-            let (start, stop) = (off * skew_a, len - off * skew_b);
+            let (start, stop) = (off * a.miter(shift, off), len - off * b.miter(shift, off));
             if stop - start < 1e-9 {
                 return None;
             }
@@ -377,8 +413,9 @@ fn draw(
                 return None;
             }
             let half = a.half + (b.half - a.half) * f;
-            cover = cover.min(half + 0.5 - off.abs());
-            (cover > 0.0).then(|| (color(a.after + (end - a.after) * f, off / half.max(1e-6)), cover))
+            let across = off - shift * half;
+            cover = cover.min(half + 0.5 - across.abs());
+            (cover > 0.0).then(|| (color(a.after + (end - a.after) * f, across / half.max(1e-6)), cover))
         });
     }
     for (i, joint) in joints.iter().enumerate().filter(|(_, j)| j.is_fan()) {
@@ -386,7 +423,7 @@ fn draw(
         // веер — снаружи поворота
         let side = -joint.turn.signum();
         let first = before.normalize().turn_90() * side;
-        let r = joint.half + 0.5;
+        let r = joint.half * (1.0 + shift.abs()) + 0.5;
         let corners = [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, y)| joint.pos + Vec2::new(x, y));
         canvas.fill(&corners, |p| {
             let d = p - joint.pos;
@@ -394,10 +431,10 @@ fn draw(
             // разворот почти на 180° приходит к границе ±π с обеих сторон
             let angle = if angle < -PI + 1e-6 { PI } else { angle };
             let f = angle / joint.turn.abs();
-            let cover = (joint.half + 0.5 - d.hypot()).min(1.0);
-            (cover > 0.0 && (-1e-9..=1.0 + 1e-9).contains(&f)).then(|| {
-                (color(joint.before + (joint.after - joint.before) * f, side * d.hypot() / joint.half.max(1e-6)), cover)
-            })
+            let across = side * d.hypot() - shift * joint.half;
+            let cover = (joint.half + 0.5 - across.abs()).min(1.0);
+            (cover > 0.0 && (-1e-9..=1.0 + 1e-9).contains(&f))
+                .then(|| (color(joint.before + (joint.after - joint.before) * f, across / joint.half.max(1e-6)), cover))
         });
     }
 }
@@ -527,7 +564,7 @@ mod tests {
     fn square_corners_are_filled_and_follow_the_path() {
         let path = poly(&[(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)], true);
         for flow in [TextureFlow::Stroke, TextureFlow::Pattern, TextureFlow::Stretch] {
-            let r = ribbon(&path, 20.0, &strip(100, 20), flow, None, 0.05).unwrap();
+            let r = ribbon(&path, 20.0, &strip(100, 20), flow, None, Placement::default(), 0.05).unwrap();
             // сплошная рамка до самых внешних углов, середина пустая
             for i in -9..=209 {
                 let t = f64::from(i);
@@ -548,7 +585,7 @@ mod tests {
     #[test]
     fn stroke_keeps_ends_and_has_no_jumps() {
         let path = poly(&[(0.0, 0.0), (1000.0, 0.0)], false);
-        let r = ribbon(&path, 20.0, &strip(100, 20), TextureFlow::Stroke, None, 0.05).unwrap();
+        let r = ribbon(&path, 20.0, &strip(100, 20), TextureFlow::Stroke, None, Placement::default(), 0.05).unwrap();
         assert!(at(&r, 1.0, 0.0)[0] < 10 && at(&r, 999.0, 0.0)[0] > 245);
         let reds: Vec<i32> = (1..999).map(|x| i32::from(at(&r, f64::from(x), 0.0)[0])).collect();
         assert!(reds.windows(2).all(|w| (w[0] - w[1]).abs() < 8), "швов нет");
@@ -557,14 +594,14 @@ mod tests {
     #[test]
     fn hairpin_and_tight_curve_have_no_holes() {
         let hairpin = poly(&[(0.0, 0.0), (100.0, 0.0), (0.0, 6.0)], false);
-        let r = ribbon(&hairpin, 20.0, &strip(60, 20), TextureFlow::Stroke, None, 0.05).unwrap();
+        let r = ribbon(&hairpin, 20.0, &strip(60, 20), TextureFlow::Stroke, None, Placement::default(), 0.05).unwrap();
         for x in 10..108 {
             assert_eq!(at(&r, f64::from(x), 1.0)[3], 255, "{x}");
         }
         let mut curl = BezPath::new();
         curl.move_to((0.0, 0.0));
         curl.curve_to((40.0, 0.0), (40.0, 10.0), (0.0, 10.0));
-        let r = ribbon(&curl, 24.0, &strip(60, 20), TextureFlow::Stroke, None, 0.05).unwrap();
+        let r = ribbon(&curl, 24.0, &strip(60, 20), TextureFlow::Stroke, None, Placement::default(), 0.05).unwrap();
         for x in 2..30 {
             for y in -8..18 {
                 assert_eq!(at(&r, f64::from(x), f64::from(y))[3], 255, "{x} {y}");
@@ -581,7 +618,71 @@ mod tests {
             }
         }
         let px = Pixels::new(40, 40, data).unwrap();
-        let r = ribbon(&poly(&[(0.0, 0.0), (90.0, 0.0)], false), 20.0, &px, TextureFlow::Stroke, None, 0.05).unwrap();
+        let r = ribbon(
+            &poly(&[(0.0, 0.0), (90.0, 0.0)], false),
+            20.0,
+            &px,
+            TextureFlow::Stroke,
+            None,
+            Placement::default(),
+            0.05,
+        )
+        .unwrap();
         assert!(at(&r, 1.0, 9.0)[3] > 200 && at(&r, 89.0, -9.0)[3] > 200);
+    }
+
+    #[test]
+    fn placement_puts_the_band_inside_or_outside() {
+        use ud_model::FillRule;
+        let square = |a: f64, b: f64| [(a, a), (b, a), (b, b), (a, b)];
+        let mut path = poly(&square(0.0, 200.0), true);
+        path.extend(poly(&square(60.0, 140.0), true));
+        let texture = strip(100, 20);
+        let solid = |align, x: f64, y: f64| {
+            let place = Placement { align, rule: FillRule::EvenOdd };
+            at(&ribbon(&path, 20.0, &texture, TextureFlow::Stroke, None, place, 0.05).unwrap(), x, y)[3] > 200
+        };
+        // у дыры внутренняя сторона — снаружи неё, хотя обход тот же
+        for (inside, outside) in
+            [((100.0, 15.0), (100.0, -15.0)), ((100.0, 45.0), (100.0, 75.0)), ((15.0, 15.0), (-15.0, -15.0))]
+        {
+            for (align, yes, no) in [(StrokeAlign::Inside, inside, outside), (StrokeAlign::Outside, outside, inside)] {
+                assert!(solid(align, yes.0, yes.1), "{align:?} {yes:?}");
+                assert!(!solid(align, no.0, no.1), "{align:?} {no:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ragged_edge_overlaps_the_shape() {
+        // верхние 4 строки из 20 — бахрома через пиксель
+        let data = (0..20)
+            .flat_map(|y| (0..100).flat_map(move |x| [0, 0, 0, if y >= 4 || (x + y) % 2 == 0 { 255 } else { 0 }]));
+        let texture = Pixels::new(100, 20, data.collect()).unwrap();
+        let path = poly(&[(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)], true);
+        let place = Placement { align: StrokeAlign::Outside, ..Placement::default() };
+        // вправо по верхней стороне: картинка снаружи, к контуру низом — он плотный
+        let r = ribbon(&path, 20.0, &texture, TextureFlow::Stroke, None, place, 0.05).unwrap();
+        assert_eq!((at(&r, 100.0, -1.0)[3], at(&r, 100.0, 2.0)[3]), (255, 0));
+        // в обратную сторону к контуру обращена бахрома: она заходит на фигуру
+        let back = poly(&[(0.0, 0.0), (0.0, 200.0), (200.0, 200.0), (200.0, 0.0)], true);
+        let r = ribbon(&back, 20.0, &texture, TextureFlow::Stroke, None, place, 0.05).unwrap();
+        assert_eq!(at(&r, 100.0, -1.0)[3], 255, "у контура плотно");
+        assert!((90..110).any(|x| at(&r, f64::from(x), 2.0)[3] > 100), "бахрома на фигуре");
+    }
+
+    #[test]
+    fn inside_band_stays_inside_sharp_corners() {
+        let path = poly(&[(0.0, 0.0), (300.0, 0.0), (300.0, 120.0)], true);
+        let place = Placement { align: StrokeAlign::Inside, ..Placement::default() };
+        let r = ribbon(&path, 20.0, &strip(100, 20), TextureFlow::Stroke, None, place, 0.05).unwrap();
+        for y in -30..150 {
+            for x in -30..330 {
+                let (x, y) = (f64::from(x), f64::from(y));
+                let outside = y < -1.5 || x > 301.5 || y > x * 0.4 + 1.5;
+                assert!(!outside || at(&r, x, y)[3] == 0, "{x} {y}");
+            }
+        }
+        assert!(at(&r, 20.0, 3.0)[3] > 200, "остриё закрыто");
     }
 }

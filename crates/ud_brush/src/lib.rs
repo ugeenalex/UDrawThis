@@ -9,9 +9,9 @@ mod ribbon;
 
 pub use ribbon::{Ribbon, ribbon};
 
-use kurbo::{BezPath, Point, Vec2};
+use kurbo::{BezPath, Point, Shape, Vec2};
 use std::f64::consts::TAU;
-use ud_model::{BrushKind, StrokeSample, TextureFlow};
+use ud_model::{BrushKind, FillRule, StrokeAlign, StrokeSample, TextureFlow};
 
 /// Минимальная полуширина, ниже которой штамп не рисуется.
 const MIN_HALF_WIDTH: f64 = 1e-3;
@@ -211,6 +211,44 @@ impl PressureProfile {
     }
 }
 
+/// Положение обводки и правило заливки: по ним видно, где у контура внутренняя сторона.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Placement {
+    pub align: StrokeAlign,
+    pub rule: FillRule,
+}
+
+/// Куда сдвинута обводка от оси подпути `line`: 1 — в сторону нормали (`turn_90`), −1 — против,
+/// 0 — по центру. Сторона решается большинством проб: у самопересечений она местами меняется.
+fn shift_side(line: &Polyline, path: &BezPath, place: Placement) -> f64 {
+    const PROBES: usize = 9;
+    if place.align == StrokeAlign::Center || line.points.len() < 3 {
+        return 0.0;
+    }
+    let pts = &line.points;
+    let n = pts.len();
+    let b = path.bounding_box();
+    let step = b.width().max(b.height()) * 1e-4;
+    let filled = |p: Point| match place.rule {
+        FillRule::NonZero => path.winding(p) != 0,
+        FillRule::EvenOdd => path.winding(p) % 2 != 0,
+    };
+    let votes: i32 = (0..PROBES)
+        .map(|k| {
+            let i = k * n / PROBES;
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            if a.distance(b) < 1e-9 {
+                return 0;
+            }
+            let normal = (b - a).normalize().turn_90() * step;
+            let mid = a.midpoint(b);
+            i32::from(filled(mid + normal)) - i32::from(filled(mid - normal))
+        })
+        .sum();
+    let inner = if votes >= 0 { 1.0 } else { -1.0 };
+    if place.align == StrokeAlign::Inside { inner } else { -inner }
+}
+
 /// Штамп текстурной кисти: центр и угол направления пути (радианы).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stamp {
@@ -218,6 +256,8 @@ pub struct Stamp {
     pub angle: f64,
     /// Доля длины подпути (0..=1): по ней берётся нажим пера.
     pub t: f64,
+    /// Сдвиг поперёк пути: ±1 — на полразмера к нормали или от неё, 0 — по центру.
+    pub side: f64,
 }
 
 /// Минимальный шаг штампов в единицах документа: защита от миллионов штампов.
@@ -225,10 +265,11 @@ const MIN_STAMP_STEP: f64 = 0.25;
 
 /// Штампы вдоль `path` через каждые `step` единиц длины, начиная с начала подпути.
 #[must_use]
-pub fn stamps(path: &BezPath, step: f64, tolerance: f64) -> Vec<Stamp> {
+pub fn stamps(path: &BezPath, step: f64, place: Placement, tolerance: f64) -> Vec<Stamp> {
     let step = step.max(MIN_STAMP_STEP);
     let mut out = Vec::new();
     for line in flatten(path, tolerance) {
+        let side = shift_side(&line, path, place);
         let pts = &line.points;
         let mut segments: Vec<(Point, Point)> = pts.windows(2).map(|w| (w[0], w[1])).collect();
         if line.closed && pts.len() > 2 {
@@ -236,12 +277,12 @@ pub fn stamps(path: &BezPath, step: f64, tolerance: f64) -> Vec<Stamp> {
         }
         let Some(&(first, first_end)) = segments.first() else {
             // Одиночная точка: один штамп.
-            out.extend(pts.first().map(|&center| Stamp { center, angle: 0.0, t: 0.0 }));
+            out.extend(pts.first().map(|&center| Stamp { center, angle: 0.0, t: 0.0, side }));
             continue;
         };
         let total: f64 = segments.iter().map(|(a, b)| a.distance(*b)).sum();
         let fraction = |s: f64| if total > 0.0 { (s / total).clamp(0.0, 1.0) } else { 0.0 };
-        out.push(Stamp { center: first, angle: (first_end - first).atan2(), t: 0.0 });
+        out.push(Stamp { center: first, angle: (first_end - first).atan2(), t: 0.0, side });
         // Пройденная длина до начала текущего участка.
         let mut before = 0.0;
         // Сколько длины осталось пройти до следующего штампа.
@@ -256,7 +297,7 @@ pub fn stamps(path: &BezPath, step: f64, tolerance: f64) -> Vec<Stamp> {
             let mut walked = 0.0;
             while len - walked >= until_next {
                 walked += until_next;
-                out.push(Stamp { center: a + d * (walked / len), angle, t: fraction(before + walked) });
+                out.push(Stamp { center: a + d * (walked / len), angle, t: fraction(before + walked), side });
                 until_next = step;
             }
             until_next -= len - walked;
@@ -295,10 +336,10 @@ pub fn outline_with_pressure(
     }
     if let BrushKind::Stamp { flow: TextureFlow::Stamps, spacing, .. } = *kind {
         // Для выделения и габаритов хватает квадратов штампов.
-        for stamp in stamps(path, stamp_step(spacing, width), tolerance) {
+        for stamp in stamps(path, stamp_step(spacing, width), Placement::default(), tolerance) {
             let side = width * pressure.map_or(1.0, |p| p.factor(stamp.t));
             let rect = kurbo::Rect::from_center_size(stamp.center, (side, side));
-            out.extend(kurbo::Shape::path_elements(&rect, tolerance));
+            out.extend(rect.path_elements(tolerance));
         }
         return out;
     }
@@ -374,7 +415,6 @@ fn stamp_polyline(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kurbo::Shape;
 
     fn line(len: f64) -> BezPath {
         let mut p = BezPath::new();
@@ -493,7 +533,7 @@ mod tests {
 
     #[test]
     fn stamps_are_spaced_along_path() {
-        let s = stamps(&line(100.0), 25.0, 0.05);
+        let s = stamps(&line(100.0), 25.0, Placement::default(), 0.05);
         let xs: Vec<f64> = s.iter().map(|s| s.center.x.round()).collect();
         assert_eq!(xs, vec![0.0, 25.0, 50.0, 75.0, 100.0]);
         let ts: Vec<f64> = s.iter().map(|s| s.t).collect();

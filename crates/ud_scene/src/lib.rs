@@ -323,17 +323,26 @@ pub fn push_shape_with_pressure(
     let mut push = |path: BezPath, rule: FillRule, paint: OpPaint| ops.push(DrawOp::Fill { path, rule, paint });
     let fill = style.fill.as_ref().and_then(|p| op_paint(p, opacity, images));
     let stroke = style.stroke.as_ref().filter(|s| s.width > 0.0);
-    // текстура — картинка, контуром её не обрезать: она всегда посередине
+    // текстура — картинка, контуром её не обрезать: внутрь и наружу она сдвигается целиком
     if let (Some(stroke), Some(&BrushKind::Stamp { image, flow, spacing, rotate, tint })) = (stroke, brush) {
         if let Some(fill) = fill {
-            push(path.clone(), rule, fill);
+            // край заливки прячется под серединой внутренней обводки: иначе он светился бы
+            // тонкой линией сквозь бахрому текстуры
+            let shape = if stroke.align_on(path) == StrokeAlign::Inside && images.pixels(image).is_some() {
+                let band = outline::band(path, stroke, StrokeAlign::Center, None, None);
+                outline::overlay(path, rule, &band, FillRule::NonZero, BoolOp::Subtract)
+            } else {
+                path.clone()
+            };
+            push(shape, rule, fill);
         }
         if let Some(pixels) = images.pixels(image) {
+            let place = ud_brush::Placement { align: stroke.align_on(path), rule };
             let (pixels, alpha) = brush_picture(stroke, pixels, tint, opacity);
             if flow == TextureFlow::Stamps {
                 let step = ud_brush::stamp_step(spacing, stroke.width);
-                push_stamps(path, stroke, &pixels, StampLayout { step, rotate, pressure }, alpha, ops);
-            } else if let Some(ribbon) = ribbon::cached(path, stroke.width, &pixels, flow, pressure) {
+                push_stamps(path, stroke, &pixels, StampLayout { step, rotate, pressure, place }, alpha, ops);
+            } else if let Some(ribbon) = ribbon::cached(path, stroke.width, &pixels, flow, pressure, place) {
                 let (w, h) = (f64::from(ribbon.pixels.width()), f64::from(ribbon.pixels.height()));
                 let transform = Affine::translate(ribbon.origin.to_vec2()) * Affine::scale(1.0 / ribbon.scale);
                 let paint =
@@ -405,6 +414,7 @@ struct StampLayout<'a> {
     rotate: bool,
     /// Нажим пера: штамп уменьшается вместе с шириной.
     pressure: Option<&'a ud_brush::PressureProfile>,
+    place: ud_brush::Placement,
 }
 
 /// Картинка текстурной кисти в цвете обводки (если кисть красится) и её непрозрачность.
@@ -430,13 +440,14 @@ fn push_stamps(
     alpha: f32,
     ops: &mut Vec<DrawOp>,
 ) {
-    let StampLayout { step, rotate, pressure } = layout;
+    let StampLayout { step, rotate, pressure, place } = layout;
     let (w, h) = (f64::from(pixels.width()), f64::from(pixels.height()));
     let unit = Rect::new(0.0, 0.0, w, h);
-    for stamp in ud_brush::stamps(path, step, outline::STROKE_TOLERANCE) {
+    for stamp in ud_brush::stamps(path, step, place, outline::STROKE_TOLERANCE) {
         let scale = stroke.width * pressure.map_or(1.0, |p| p.factor(stamp.t)) / h;
         let angle = if rotate { stamp.angle } else { 0.0 };
-        let transform = Affine::translate(stamp.center.to_vec2())
+        let shift = kurbo::Vec2::from_angle(stamp.angle).turn_90() * (stamp.side * scale * h / 2.0);
+        let transform = Affine::translate(stamp.center.to_vec2() + shift)
             * Affine::rotate(angle)
             * Affine::scale(scale)
             * Affine::translate((-w / 2.0, -h / 2.0));

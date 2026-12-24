@@ -130,19 +130,16 @@ pub fn current(app: &UDrawApp) -> Appearance {
         .map_or(defaults, |(_, style)| Appearance::of(style, &defaults))
 }
 
-/// Есть ли у обводки стороны: хоть один выделенный контур замкнут и не обведён штампами.
+/// Есть ли у обводки стороны: хоть один выделенный контур замкнут.
 /// Без выделения — для новых фигур.
 #[must_use]
 pub fn alignable(app: &UDrawApp) -> bool {
     let doc = &app.doc.doc;
     let shapes = app.selected_shapes();
-    let stamped = |s: &StrokeStyle| {
-        s.brush.and_then(|b| doc.brush(b)).is_some_and(|b| matches!(b.kind, ud_model::BrushKind::Stamp { .. }))
-    };
     shapes.is_empty()
-        || shapes.iter().filter_map(|&id| doc.shape(id)).any(|(geometry, style)| {
+        || shapes.iter().filter_map(|&id| doc.shape(id)).any(|(geometry, _)| {
             let probe = StrokeStyle { align: StrokeAlign::Inside, ..StrokeStyle::default() };
-            probe.align_on(&geometry.to_bezpath()) == StrokeAlign::Inside && !style.stroke.as_ref().is_some_and(stamped)
+            probe.align_on(&geometry.to_bezpath()) == StrokeAlign::Inside
         })
 }
 

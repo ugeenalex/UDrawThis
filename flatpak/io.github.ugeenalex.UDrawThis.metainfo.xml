@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.25.1" date="2026-12-24">
+      <description>
+        <p>Stroke position (outside, center, inside) works with texture brushes.</p>
+      </description>
+    </release>
     <release version="0.25.0" date="2026-12-24">
       <description>
         <p>Folders for brushes: drag brushes in, mark several with Ctrl or Shift, import many images at once.</p>
