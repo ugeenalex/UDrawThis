@@ -107,6 +107,14 @@ impl BrushKind {
     }
 }
 
+/// Папка в списке кистей. Удалённая кисть остаётся в `brushes`: отмена вернёт её на место.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrushFolder {
+    pub name: String,
+    pub open: bool,
+    pub brushes: Vec<BrushId>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BrushDef {
     pub name: String,

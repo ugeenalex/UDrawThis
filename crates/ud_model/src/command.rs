@@ -1,8 +1,8 @@
 //! Команды — единственный способ изменить документ.
 
 use crate::{
-    BrushDef, BrushId, Canvas, Document, DocumentError, Effect, Geometry, Node, NodeId, NodeKind, NodeProps, NodeTree,
-    Pose, RemovedSubtree, Style,
+    BrushDef, BrushFolder, BrushId, Canvas, Document, DocumentError, Effect, Geometry, Node, NodeId, NodeKind,
+    NodeProps, NodeTree, Pose, RemovedSubtree, Style,
 };
 use kurbo::Vec2;
 use std::any::Any;
@@ -645,6 +645,41 @@ impl Command for RemoveBrush {
         if let Some(def) = self.removed.take() {
             doc.restore_brush(self.id, def);
         }
+        Ok(())
+    }
+}
+
+/// Заменить папки списка кистей: создать, переименовать, удалить, разложить кисти.
+#[derive(Debug)]
+pub struct SetBrushFolders {
+    label: &'static str,
+    folders: Vec<BrushFolder>,
+}
+
+impl SetBrushFolders {
+    #[must_use]
+    pub const fn new(label: &'static str, folders: Vec<BrushFolder>) -> Self {
+        Self { label, folders }
+    }
+
+    fn swap(&mut self, doc: &mut Document) {
+        std::mem::swap(doc.brush_folders_mut(), &mut self.folders);
+        doc.touch();
+    }
+}
+
+impl Command for SetBrushFolders {
+    fn label(&self) -> &str {
+        self.label
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc);
+        Ok(())
+    }
+
+    fn revert(&mut self, doc: &mut Document) -> Result<(), CommandError> {
+        self.swap(doc);
         Ok(())
     }
 }

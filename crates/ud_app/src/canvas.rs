@@ -262,6 +262,10 @@ impl CanvasView {
         }
 
         let mods = ui.input(|i| i.modifiers);
+        // указатель ушёл на панель — линии привязки под ней лишние
+        if !self.drawing && !response.contains_pointer() {
+            self.pointer_snaps.clear();
+        }
         if mods != self.last_mods {
             self.last_mods = mods;
             let moved = out.iter().any(|e| matches!(e, InputEvent::Move { .. }));

@@ -1,4 +1,4 @@
-use crate::{BrushDef, BrushId, Geometry, ImageAsset, ImageId, Node, NodeId, NodeKind, Rgba, Style};
+use crate::{BrushDef, BrushFolder, BrushId, Geometry, ImageAsset, ImageId, Node, NodeId, NodeKind, Rgba, Style};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -107,6 +107,9 @@ pub struct Document {
     /// Кисти документа (общий счётчик ключей с узлами).
     #[serde(default)]
     brushes: BTreeMap<BrushId, BrushDef>,
+    /// Папки списка кистей; кисти вне папок идут после них.
+    #[serde(default)]
+    brush_folders: Vec<BrushFolder>,
     /// Картинки для текстур, текстурных кистей и референсов (общий счётчик ключей).
     #[serde(default)]
     images: BTreeMap<ImageId, ImageAsset>,
@@ -143,6 +146,7 @@ impl Document {
             root_layers: Vec::new(),
             next_id: 1,
             brushes: BTreeMap::new(),
+            brush_folders: Vec::new(),
             images: BTreeMap::new(),
             export: ExportLinks::default(),
             guides: Guides::default(),
@@ -249,6 +253,28 @@ impl Document {
 
     pub fn brushes(&self) -> impl Iterator<Item = (BrushId, &BrushDef)> {
         self.brushes.iter().map(|(&id, b)| (id, b))
+    }
+
+    #[must_use]
+    pub fn brush_folders(&self) -> &[BrushFolder] {
+        &self.brush_folders
+    }
+
+    /// Номер папки, в которой лежит кисть.
+    #[must_use]
+    pub fn folder_of_brush(&self, id: BrushId) -> Option<usize> {
+        self.brush_folders.iter().position(|f| f.brushes.contains(&id))
+    }
+
+    /// Раскрыта ли папка — вид списка, а не правка: в историю не попадает и ревизию не меняет.
+    pub fn set_brush_folder_open(&mut self, index: usize, open: bool) {
+        if let Some(folder) = self.brush_folders.get_mut(index) {
+            folder.open = open;
+        }
+    }
+
+    pub(crate) const fn brush_folders_mut(&mut self) -> &mut Vec<BrushFolder> {
+        &mut self.brush_folders
     }
 
     pub(crate) fn insert_brush(&mut self, brush: BrushDef) -> BrushId {

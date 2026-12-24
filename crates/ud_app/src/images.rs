@@ -15,14 +15,30 @@ use ud_model::{Command, Geometry, ImageId, Node, NodeId, Paint, Primitive, Style
 /// Большая сторона штампа текстурной кисти: штампов на мазке сотни, крупнее не нужно.
 pub const STAMP_MAX_SIDE: u32 = 512;
 
+fn image_dialog() -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter(tr("Картинки"), uare_ui::import::RASTER)
+}
+
 impl UDrawApp {
     /// Диалог выбора PNG/JPEG; картинка добавляется в документ (уменьшенной до `max_side`).
     pub(crate) fn import_image(&mut self, max_side: u32) -> Option<ImageId> {
-        let path = rfd::FileDialog::new().add_filter(tr("Картинки"), uare_ui::import::RASTER).pick_file()?;
+        let path = image_dialog().pick_file()?;
+        self.load_image(&path, max_side)
+    }
+
+    /// То же для нескольких файлов сразу; нечитаемые пропускаются. Вторым — имя их каталога.
+    pub(crate) fn import_images(&mut self, max_side: u32) -> (Vec<ImageId>, String) {
+        let paths = image_dialog().pick_files().unwrap_or_default();
+        let dir = paths.first().and_then(|p| p.parent()?.file_name());
+        let dir = dir.map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        (paths.iter().filter_map(|p| self.load_image(p, max_side)).collect(), dir)
+    }
+
+    fn load_image(&mut self, path: &std::path::Path, max_side: u32) -> Option<ImageId> {
         let name = path.file_stem().map_or_else(|| tr("Картинка").to_owned(), |s| s.to_string_lossy().into_owned());
         // PNG и JPEG — как есть, остальные растровые форматы (общий импорт) — через PNG
-        let asset = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| {
-            let bytes = match uare_ui::import::extension(&path).as_deref() {
+        let asset = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| {
+            let bytes = match uare_ui::import::extension(path).as_deref() {
                 Some("png" | "jpg" | "jpeg") => bytes,
                 _ => {
                     let img = uare_ui::import::decode_raster(&bytes).map_err(|e| tr(e.message()).to_owned())?;
