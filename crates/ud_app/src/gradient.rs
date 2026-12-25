@@ -212,15 +212,9 @@ fn editor(
     }
     widgets::prop_row(ui, tr("Тип"), |ui| {
         let mut kind = gradient.kind;
-        egui::ComboBox::from_id_salt("gradient-kind") // uare-ui: исключение — по просьбе: тип градиента списком
-            .width(uare_ui::widgets::grid_span(ui))
-            .selected_text(tr(kind_name(kind)))
-            .show_ui(ui, |ui| {
-                for k in GradientKind::ALL {
-                    ui.selectable_value(&mut kind, k, tr(kind_name(k)));
-                }
-            });
-        if kind != gradient.kind {
+        let kinds = GradientKind::ALL.map(|k| (k, tr(kind_name(k))));
+        let width = uare_ui::widgets::grid_span(ui);
+        if uare_ui::controls::select(ui, "gradient-kind", &mut kind, &kinds, width).changed() {
             action = set(Edit::Kind(kind), false);
         }
     });

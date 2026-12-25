@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.28.1"
+version = "0.28.2"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -35,13 +35,15 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 zip = { version = "9", default-features = false, features = ["deflate"] }
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wgpu", "wayland", "x11"] }
 vello = "0.12"
+# раскладка атласа картинок vello — та же, что внутри него
+guillotiere = "0.7"
 wgpu = "30"
 peniko = "0.6"
 rfd = "0.18"
 # Под Wayland окно открывается через XWayland: winit 0.30 не понимает протокол планшетов.
 winit = { version = "0.30", default-features = false }
 # Нажим пера: события XInput2 своего окна (чистый Rust, без libxcb).
-uare-ui = { git = "https://github.com/ugeenalex/uare-ui", rev = "4c7874935624cda6cf6d28519c87e56a363143ed" }
+uare-ui = { git = "https://github.com/ugeenalex/uare-ui", rev = "3a73e8a0622958d3eb3d1678fcddaf8c54043229" }
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
 log = "0.4"

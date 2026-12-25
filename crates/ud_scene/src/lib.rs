@@ -302,12 +302,43 @@ fn pressure_of(geometry: &Geometry) -> Option<ud_brush::PressureProfile> {
     }
 }
 
-/// Перекрывает ли краска всё, что под ней.
-fn is_opaque(paint: &OpPaint) -> bool {
-    match paint {
-        OpPaint::Solid(c) => c.a >= 1.0,
-        OpPaint::Gradient { stops, .. } => stops.iter().all(|s| s.color.a >= 1.0),
-        OpPaint::Image { .. } => false,
+/// Краска фигуры: одна операция, а у текстуры на цвете — цвет и рельеф поверх него.
+struct Ink {
+    base: OpPaint,
+    relief: Option<OpPaint>,
+    /// Прозрачность краски с рельефом: они прозрачны как целое.
+    opacity: f32,
+}
+
+impl Ink {
+    const fn plain(base: OpPaint) -> Self {
+        Self { base, relief: None, opacity: 1.0 }
+    }
+
+    /// Перекрывает ли краска всё, что под ней.
+    fn is_opaque(&self) -> bool {
+        self.opacity >= 1.0
+            && match &self.base {
+                OpPaint::Solid(c) => c.a >= 1.0,
+                OpPaint::Gradient { stops, .. } => stops.iter().all(|s| s.color.a >= 1.0),
+                OpPaint::Image { .. } => false,
+            }
+    }
+
+    fn push(self, path: BezPath, rule: FillRule, ops: &mut Vec<DrawOp>) {
+        let Some(relief) = self.relief else {
+            ops.push(DrawOp::Fill { path, rule, paint: self.base });
+            return;
+        };
+        let group = self.opacity < 1.0;
+        if group {
+            ops.push(DrawOp::PushLayer { blend: BlendMode::Normal, opacity: self.opacity, effects: Vec::new() });
+        }
+        ops.push(DrawOp::Fill { path: path.clone(), rule, paint: self.base });
+        ops.push(DrawOp::Fill { path, rule, paint: relief });
+        if group {
+            ops.push(DrawOp::PopLayer);
+        }
     }
 }
 
@@ -335,7 +366,7 @@ pub fn push_shape_with_pressure(
     ops: &mut Vec<DrawOp>,
 ) {
     let rule = style.fill_rule;
-    let mut push = |path: BezPath, rule: FillRule, paint: OpPaint| ops.push(DrawOp::Fill { path, rule, paint });
+    let mut push = |path: BezPath, rule: FillRule, ink: Ink| ink.push(path, rule, ops);
     let fill = style.fill.as_ref().and_then(|p| op_paint(p, opacity, images));
     let stroke = style.stroke.as_ref().filter(|s| s.width > 0.0);
     // текстура — картинка, контуром её не обрезать: внутрь и наружу она сдвигается целиком
@@ -382,11 +413,11 @@ pub fn push_shape_with_pressure(
     // Заливка и обрезанная по тому же краю обводка сглаживались бы порознь, и на стыке
     // просвечивал бы фон или кайма заливки. Непрозрачные краски поэтому кладутся внахлёст.
     match (align, fill) {
-        (StrokeAlign::Outside, Some(fill)) if is_opaque(&fill) => {
+        (StrokeAlign::Outside, Some(fill)) if fill.is_opaque() => {
             push(band, FillRule::NonZero, paint);
             push(path.clone(), rule, fill);
         }
-        (StrokeAlign::Inside, Some(fill)) if is_opaque(&paint) && brush.is_none() => {
+        (StrokeAlign::Inside, Some(fill)) if paint.is_opaque() && brush.is_none() => {
             push(path.clone(), rule, paint);
             push(outline::overlay(path, rule, &band, FillRule::NonZero, BoolOp::Subtract), FillRule::NonZero, fill);
         }
@@ -400,10 +431,10 @@ pub fn push_shape_with_pressure(
 }
 
 /// Краска модели → краска операции; текстура без пикселей не рисуется.
-fn op_paint(paint: &Paint, opacity: f32, images: &impl ImageSource) -> Option<OpPaint> {
+fn op_paint(paint: &Paint, opacity: f32, images: &impl ImageSource) -> Option<Ink> {
     match paint {
-        Paint::Solid(color) => Some(OpPaint::Solid(color.with_alpha_factor(opacity))),
-        Paint::Gradient(g) => Some(OpPaint::Gradient {
+        Paint::Solid(color) => Some(Ink::plain(OpPaint::Solid(color.with_alpha_factor(opacity)))),
+        Paint::Gradient(g) => Some(Ink::plain(OpPaint::Gradient {
             radial: g.kind == GradientKind::Radial,
             start: g.start,
             end: g.end,
@@ -412,13 +443,24 @@ fn op_paint(paint: &Paint, opacity: f32, images: &impl ImageSource) -> Option<Op
                 .into_iter()
                 .map(|s| GradientStop { offset: s.offset.clamp(0.0, 1.0), color: s.color.with_alpha_factor(opacity) })
                 .collect(),
-        }),
-        Paint::Texture(t) => images.pixels(t.image).map(|pixels| OpPaint::Image {
-            pixels: if t.tinted { embossed(pixels, t.color, t.strength) } else { pixels.clone() },
-            transform: t.transform,
-            opacity: (t.opacity * opacity * if t.tinted { t.color.a } else { 1.0 }).clamp(0.0, 1.0),
-            repeat: true,
-            smooth: true,
+        })),
+        Paint::Texture(t) => images.pixels(t.image).map(|pixels| {
+            let image = |pixels: &Pixels, opacity: f32| OpPaint::Image {
+                pixels: pixels.clone(),
+                transform: t.transform,
+                opacity: opacity.clamp(0.0, 1.0),
+                repeat: true,
+                smooth: true,
+            };
+            if !t.tinted {
+                return Ink::plain(image(pixels, t.opacity * opacity));
+            }
+            // «Насыщенность» — непрозрачность рельефа: ни она, ни цвет не создают новых картинок
+            Ink {
+                base: OpPaint::Solid(Rgba { a: 1.0, ..t.color }),
+                relief: Some(image(pixels.relief(), t.strength)),
+                opacity: (t.opacity * opacity * t.color.a).clamp(0.0, 1.0),
+            }
         }),
     }
 }
@@ -494,35 +536,6 @@ fn tinted(pixels: &Pixels, color: Rgba) -> Pixels {
         cache.remove(0);
     }
     cache.push((pixels.key(), rgba, out.clone()));
-    out
-}
-
-/// Текстуры на цвете: картинка пересчитывается при смене цвета или силы, а не на каждую
-/// перестройку сцены.
-#[derive(Debug, PartialEq, Eq)]
-struct EmbossKey {
-    texture: u64,
-    color: [u8; 4],
-    strength: u32,
-}
-
-static EMBOSSED: Mutex<Vec<(EmbossKey, Pixels)>> = Mutex::new(Vec::new());
-const EMBOSS_BYTES: usize = 128 << 20;
-
-fn embossed(pixels: &Pixels, color: Rgba, strength: f32) -> Pixels {
-    let bytes = |p: &Pixels| p.width() as usize * p.height() as usize * 4;
-    let key = EmbossKey { texture: pixels.key(), color: color.to_rgba8(), strength: strength.to_bits() };
-    let mut cache = EMBOSSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let entry = match cache.iter().position(|(k, _)| *k == key) {
-        Some(i) => cache.remove(i),
-        None => (key, pixels.embossed([color.r, color.g, color.b], strength)),
-    };
-    let out = entry.1.clone();
-    cache.push(entry);
-    let mut total: usize = cache.iter().map(|(_, p)| bytes(p)).sum();
-    while total > EMBOSS_BYTES && cache.len() > 1 {
-        total -= bytes(&cache.remove(0).1);
-    }
     out
 }
 
@@ -621,6 +634,34 @@ mod tests {
         let images = ops.iter().filter(|op| matches!(op, DrawOp::Fill { paint: OpPaint::Image { .. }, .. })).count();
         // Заливка + штампы через 2.5 единицы на длине 100.
         assert_eq!(images, 1 + 41);
+    }
+
+    #[test]
+    fn texture_on_colour_reuses_one_relief() {
+        use ud_model::{ImageAsset, Pixels, Texture};
+        let mut doc = Document::default();
+        let px = Pixels::new(2, 1, vec![90, 90, 90, 255, 160, 160, 160, 255]).unwrap();
+        let image = doc.add_image(ImageAsset::new("t", "png", std::sync::Arc::from(&b""[..]), px));
+        let path = Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1);
+        let draw = |color: Rgba, strength: f32| {
+            let texture = Texture { tinted: true, color, strength, ..Texture::at(image, Point::ZERO, 1.0) };
+            let style = Style { fill: Some(Paint::Texture(texture)), stroke: None, ..Style::default() };
+            let mut ops = Vec::new();
+            push_shape(&path, &style, None, 1.0, &doc, &mut ops);
+            ops
+        };
+        let key = |ops: &[DrawOp]| {
+            ops.iter().find_map(|op| match op {
+                DrawOp::Fill { paint: OpPaint::Image { pixels, .. }, .. } => Some(pixels.key()),
+                _ => None,
+            })
+        };
+        let (a, b) = (draw(Rgba::WHITE, 0.3), draw(Rgba::BLACK, 0.9));
+        assert_eq!(a.len(), 2, "цвет и рельеф: {a:?}");
+        assert_eq!(key(&a), key(&b));
+        // прозрачный цвет — группой: рельеф не темнее самой краски
+        let glass = draw(Rgba { a: 0.5, ..Rgba::WHITE }, 0.3);
+        assert!(matches!(glass[..], [DrawOp::PushLayer { opacity: 0.5, .. }, _, _, DrawOp::PopLayer]), "{glass:?}");
     }
 
     #[test]

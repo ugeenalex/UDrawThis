@@ -732,17 +732,9 @@ fn top_controls(app: &UDrawApp, ui: &mut egui::Ui, commands: &mut Vec<Box<dyn Co
             let field_column = 72.0;
             let combo_width = (ui.available_width() - field_column - ui.spacing().item_spacing.x).max(80.0);
             let mut blend = props.blend;
-            egui::ComboBox::from_id_salt("blend") // uare-ui: исключение — режимов наложения много
-                .width(combo_width)
-                .selected_text(tr(blend.label()))
-                .show_ui(ui, |ui| {
-                    for mode in BlendMode::ALL {
-                        ui.selectable_value(&mut blend, mode, tr(mode.label()));
-                    }
-                })
-                .response
-                .on_hover_text(tr("Наложение"));
-            if blend != props.blend {
+            let modes = BlendMode::ALL.map(|m| (m, tr(m.label())));
+            let picked = uare_ui::controls::select(ui, "blend", &mut blend, &modes, combo_width);
+            if picked.on_hover_text(tr("Наложение")).changed() {
                 commands.extend(targets.iter().map(|(id, p)| set_props(*id, p, |p| p.blend = blend)));
             }
             let mut opacity = props.opacity * 100.0;

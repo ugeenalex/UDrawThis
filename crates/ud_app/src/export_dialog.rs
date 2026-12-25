@@ -152,6 +152,18 @@ impl ExportDialog {
         }
     }
 
+    /// Расширение в «Куда» следует за форматом на всех вкладках картинок.
+    fn follow_format(&mut self) {
+        let ext = self.options.format.ext();
+        for kind in [ExportKind::Artboard, ExportKind::Selection] {
+            let folder = kind == ExportKind::Selection && self.separate && self.nodes.len() > 1;
+            let slot = &mut self.dest[kind.index()];
+            if !folder && !slot.trim().is_empty() {
+                *slot = with_extension(PathBuf::from(slot.trim()), ext).display().to_string();
+            }
+        }
+    }
+
     fn dest_kind(&self) -> Dest {
         match self.kind {
             ExportKind::Layers => Dest::Folder,
@@ -196,6 +208,7 @@ impl ExportDialog {
             o.background,
             o.visible_only,
             o.crop,
+            o.format.ext(),
         ));
         let target = self.target();
         let factor = self.preview_factor(doc);
@@ -298,17 +311,30 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
         .collect();
     let mut tab = dialog.kind.index();
     let kind = dialog.dest_kind();
+    let format = dialog.options.format;
     let mut preview = std::mem::take(&mut dialog.preview);
     let mut dest = std::mem::take(&mut dialog.dest[tab]);
-    let action = uare_ui::export::window(ctx, &tabs, &mut tab, &mut dest, kind, &mut preview, |ui, _| {
-        settings(ui, dialog, has_background, &mut crop);
-    });
+    let action = uare_ui::export::window(
+        ctx,
+        &tabs,
+        &mut tab,
+        &mut dest,
+        kind,
+        &mut preview,
+        uare_ui::export::SETTINGS_NARROW_W,
+        |ui, _| {
+            settings(ui, dialog, has_background, &mut crop);
+        },
+    );
     if crop != canvas.export_canvas {
         app.execute(Box::new(ud_model::command::SetCanvas::new(ud_model::Canvas { export_canvas: crop, ..canvas })));
     }
     let dialog = &mut app.export_dialog;
     dialog.dest[dialog.kind.index()] = dest;
     dialog.preview = preview;
+    if dialog.options.format != format {
+        dialog.follow_format();
+    }
     // «Каждый отдельным файлом» меняет файл на папку и обратно: путь следует за ним
     if dialog.kind == ExportKind::Selection && dialog.dest_kind() != kind {
         let now = dialog.dest_kind();
@@ -345,18 +371,10 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
 /// Колонка настроек вкладки: формат, масштаб, поля и тумблеры. Что делает вкладка — в «?»
 /// заголовка окна, сколько файлов — на ленте предпросмотра.
 fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, crop: &mut bool) {
-    use uare_ui::export::{setting, setting_switch, setting_wide};
+    use uare_ui::export::{setting, setting_select, setting_switch};
     if dialog.kind != ExportKind::Ukey {
-        // формат — сегментами; расширение в «Куда» следует за ним
-        let before = dialog.options.format;
-        setting_wide(ui, tr("Формат"), |ui| {
-            let opts = FileFormat::ALL.map(|f| (f, f.label()));
-            uare_ui::controls::segmented(ui, &mut dialog.options.format, &opts);
-        });
-        if dialog.options.format != before && dialog.dest_kind() == Dest::File {
-            let slot = &mut dialog.dest[dialog.kind.index()];
-            *slot = with_extension(PathBuf::from(slot.trim()), dialog.options.format.ext()).display().to_string();
-        }
+        let formats = FileFormat::ALL.map(|f| (f, f.label()));
+        setting_select(ui, tr("Формат"), &mut dialog.options.format, &formats);
         let mut percent = dialog.options.scale * 100.0;
         let range = SCALE_RANGE.start() * 100.0..=SCALE_RANGE.end() * 100.0;
         setting(ui, tr("Масштаб"), |ui| {

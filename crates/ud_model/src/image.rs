@@ -5,8 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// Ключ картинки в документе (общий счётчик ключей с узлами и кистями).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -41,6 +41,8 @@ pub struct Pixels {
     height: u32,
     data: Arc<Vec<u8>>,
     key: u64,
+    /// Рельеф картинки ([`Self::relief`]); общий у всех клонов.
+    relief: Arc<OnceLock<Pixels>>,
 }
 
 impl fmt::Debug for Pixels {
@@ -59,6 +61,7 @@ impl Pixels {
             height,
             data: Arc::new(data),
             key: PIXELS_KEY.fetch_add(1, Ordering::Relaxed),
+            relief: Arc::default(),
         })
     }
 
@@ -106,11 +109,17 @@ impl Pixels {
         Self::new(self.width, self.height, data).expect("тот же размер, что у исходника")
     }
 
-    /// Рисунок картинки светотенью на цвете `rgb`: светлое место осветляет его, тёмное —
-    /// затемняет, прозрачное считается белым. Средняя яркость картинки даёт сам цвет, контраст
-    /// растянут, поэтому `strength` 1 — до белого и чёрного у любой картинки. Непрозрачна.
+    /// Рисунок картинки светотенью — прозрачные свет и тень, которые кладутся поверх любого
+    /// цвета: светлое место осветляет его, тёмное — затемняет, прозрачное считается белым.
+    /// В среднем цвет сохраняется, контраст растянут до белого и чёрного у любой картинки;
+    /// слабее рисунок делает непрозрачность. От цвета рельеф не зависит, поэтому считается
+    /// один раз на картинку.
     #[must_use]
-    pub fn embossed(&self, rgb: [f32; 3], strength: f32) -> Self {
+    pub fn relief(&self) -> &Self {
+        self.relief.get_or_init(|| self.build_relief())
+    }
+
+    fn build_relief(&self) -> Self {
         /// Почти ровную картинку растягивать сильнее нельзя: проступит шум сжатия.
         const MAX_GAIN: f32 = 6.0;
         let value = |px: &[u8; 4]| {
@@ -148,12 +157,12 @@ impl Pixels {
         let gain = (1.0 / edge.map_or(1.0, |v| level(v).abs()).max(1e-3)).min(MAX_GAIN);
         let lut: Vec<[u8; 4]> = (0..256)
             .map(|v| {
-                let d = (level(v) * gain).clamp(-1.0, 1.0) * strength.clamp(0.0, 1.0);
-                let target = if d > 0.0 { 1.0 } else { 0.0 };
-                // Значения уже в 0..=255.
+                let d = (level(v) * gain).clamp(-1.0, 1.0);
+                // Значение в 0..=255.
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let [r, g, b] = rgb.map(|c| ((c + (target - c) * d.abs()).clamp(0.0, 1.0) * 255.0).round() as u8);
-                [r, g, b, 255]
+                let a = (d.abs() * 255.0).round() as u8;
+                let c = if d > 0.0 { a } else { 0 };
+                [c, c, c, a]
             })
             .collect();
         let data = pixels.iter().flat_map(|px| lut[usize::from(value(px))]).collect();
@@ -202,17 +211,17 @@ mod tests {
     }
 
     #[test]
-    fn emboss_keeps_the_colour_on_average_and_stretches_contrast() {
-        // слабая рябь вокруг серого
+    fn relief_keeps_the_colour_on_average_and_stretches_contrast() {
+        // слабая рябь вокруг серого: тень и свет поровну
         let data = [120, 136].into_iter().flat_map(|v| [v, v, v, 255]).collect();
         let px = Pixels::new(2, 1, data).unwrap();
-        assert_eq!(px.embossed([1.0, 0.5, 0.0], 0.0).data(), &[255, 128, 0, 255, 255, 128, 0, 255]);
-        let strong = px.embossed([0.5, 0.5, 0.5], 1.0);
-        let (dark, light) = (strong.data()[0], strong.data()[4]);
-        assert!(dark < 110 && light > 145 && (i32::from(dark) + i32::from(light) - 255).abs() < 4, "{dark} {light}");
+        let [dark, light] = [0, 4].map(|i| <[u8; 4]>::try_from(&px.relief().data()[i..i + 4]).unwrap());
+        assert_eq!((dark[0], light[0]), (0, light[3]), "тень чёрная, свет белый: {dark:?} {light:?}");
+        assert!(dark[3] > 35 && dark[3].abs_diff(light[3]) < 4, "{dark:?} {light:?}");
+        assert_eq!(px.clone().relief().key(), px.relief().key(), "один на все клоны");
         // чёрный отпечаток на прозрачном: краска темнее, пустое место светлее
-        let print = Pixels::new(2, 1, vec![0, 0, 0, 255, 0, 0, 0, 0]).unwrap().embossed([0.0, 0.0, 1.0], 1.0);
-        assert_eq!(print.data(), &[0, 0, 0, 255, 255, 255, 255, 255]);
+        let print = Pixels::new(2, 1, vec![0, 0, 0, 255, 0, 0, 0, 0]).unwrap();
+        assert_eq!(print.relief().data(), &[0, 0, 0, 255, 255, 255, 255, 255]);
     }
 
     #[test]
