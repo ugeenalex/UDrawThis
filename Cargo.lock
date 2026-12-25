@@ -3714,8 +3714,8 @@ checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
 
 [[package]]
 name = "uare-ui"
-version = "0.26.0"
-source = "git+https://github.com/ugeenalex/uare-ui?rev=11966f46f01df180f0a28d15a27bdd59955042d0#11966f46f01df180f0a28d15a27bdd59955042d0"
+version = "0.26.1"
+source = "git+https://github.com/ugeenalex/uare-ui?rev=4c7874935624cda6cf6d28519c87e56a363143ed#4c7874935624cda6cf6d28519c87e56a363143ed"
 dependencies = [
  "egui",
  "image",
@@ -3731,7 +3731,7 @@ dependencies = [
 
 [[package]]
 name = "ud_brush"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "kurbo 0.13.1",
  "ud_model",
@@ -3739,7 +3739,7 @@ dependencies = [
 
 [[package]]
 name = "ud_export"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "image",
  "kurbo 0.13.1",
@@ -3755,7 +3755,7 @@ dependencies = [
 
 [[package]]
 name = "ud_geom"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "i_overlay",
  "kurbo 0.13.1",
@@ -3763,7 +3763,7 @@ dependencies = [
 
 [[package]]
 name = "ud_io"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "image",
  "kurbo 0.13.1",
@@ -3777,7 +3777,7 @@ dependencies = [
 
 [[package]]
 name = "ud_model"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "kurbo 0.13.1",
  "ron",
@@ -3787,7 +3787,7 @@ dependencies = [
 
 [[package]]
 name = "ud_render_cpu"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "kurbo 0.13.1",
  "tiny-skia 0.12.0",
@@ -3797,7 +3797,7 @@ dependencies = [
 
 [[package]]
 name = "ud_render_vello"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "kurbo 0.13.1",
  "log",
@@ -3812,7 +3812,7 @@ dependencies = [
 
 [[package]]
 name = "ud_scene"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "kurbo 0.13.1",
  "ud_brush",
@@ -3822,7 +3822,7 @@ dependencies = [
 
 [[package]]
 name = "ud_tools"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "kurbo 0.13.1",
  "ud_geom",
@@ -3832,7 +3832,7 @@ dependencies = [
 
 [[package]]
 name = "udrawthis"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "eframe",
  "egui",
@@ -3870,7 +3870,7 @@ dependencies = [
 
 [[package]]
 name = "ukey_format"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "serde",
  "serde_json",

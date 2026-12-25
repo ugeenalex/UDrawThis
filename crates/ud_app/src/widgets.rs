@@ -39,9 +39,6 @@ pub fn paint_icon_button(
     response: &egui::Response,
 ) {
     let p = theme::palette(ui.ctx());
-    if enabled && response.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(uare_ui::theme::RADIUS), p.button_hover);
-    }
     let tint = if !enabled {
         p.text_weak.gamma_multiply(0.5)
     } else if on {
@@ -49,6 +46,15 @@ pub fn paint_icon_button(
     } else {
         p.text_weak.gamma_multiply(theme::current(ui.ctx()).off_alpha())
     };
+    paint_icon_tinted(ui, rect, source, tint, enabled && response.hovered());
+}
+
+/// Значок цвета `tint`; под курсором — на подложке.
+pub fn paint_icon_tinted(ui: &egui::Ui, rect: Rect, source: ImageSource<'static>, tint: Color32, hovered: bool) {
+    if hovered {
+        let fill = theme::palette(ui.ctx()).button_hover;
+        ui.painter().rect_filled(rect, CornerRadius::same(uare_ui::theme::RADIUS), fill);
+    }
     let icon = Rect::from_center_size(rect.center(), Vec2::splat(ICON_SIZE));
     egui::Image::new(source).tint(tint).paint_at(ui, icon);
 }

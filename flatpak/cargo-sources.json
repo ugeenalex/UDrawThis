@@ -4773,13 +4773,13 @@
   {
     "type": "git",
     "url": "https://github.com/ugeenalex/uare-ui",
-    "commit": "11966f46f01df180f0a28d15a27bdd59955042d0",
-    "dest": "cargo/vendor/uare-ui-0.26.0"
+    "commit": "4c7874935624cda6cf6d28519c87e56a363143ed",
+    "dest": "cargo/vendor/uare-ui-0.26.1"
   },
   {
     "type": "inline",
     "contents": "{\"package\": null, \"files\": {}}",
-    "dest": "cargo/vendor/uare-ui-0.26.0",
+    "dest": "cargo/vendor/uare-ui-0.26.1",
     "dest-filename": ".cargo-checksum.json"
   },
   {
@@ -6266,7 +6266,7 @@
   },
   {
     "type": "inline",
-    "contents": "[source.vendored-sources]\ndirectory = \"cargo/vendor\"\n\n[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.\"git+https://github.com/ugeenalex/uare-ui?rev=11966f46f01df180f0a28d15a27bdd59955042d0\"]\ngit = \"https://github.com/ugeenalex/uare-ui\"\nrev = \"11966f46f01df180f0a28d15a27bdd59955042d0\"\nreplace-with = \"vendored-sources\"\n",
+    "contents": "[source.vendored-sources]\ndirectory = \"cargo/vendor\"\n\n[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.\"git+https://github.com/ugeenalex/uare-ui?rev=4c7874935624cda6cf6d28519c87e56a363143ed\"]\ngit = \"https://github.com/ugeenalex/uare-ui\"\nrev = \"4c7874935624cda6cf6d28519c87e56a363143ed\"\nreplace-with = \"vendored-sources\"\n",
     "dest": "cargo",
     "dest-filename": "config.toml"
   }

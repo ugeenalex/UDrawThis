@@ -1,6 +1,7 @@
 //! Секция «Кисти», как палитра кистей в Illustrator: список библиотеки (`library`) с
 //! миниатюрами мазка; клик по кисти применяет её к выделенным фигурам и делает кистью новых
-//! обводок. Под ним — кисти, которые есть только в рисунке, ниже — параметры выбранной.
+//! обводок. Параметры выбранной стоят над списком и при его прокрутке остаются на месте; в
+//! конце списка — кисти, которые есть только в рисунке.
 
 use crate::app::UDrawApp;
 use crate::i18n::{tf, tr};
@@ -34,6 +35,13 @@ const THUMBS_PER_FRAME: usize = 6;
 /// Отступ кистей внутри папки.
 const FOLDER_INDENT: f32 = 16.0;
 const MENU_WIDTH: f32 = 200.0;
+/// Ниже этого список не сжимается: в низком окне прокручивается вся панель.
+const LIST_MIN_HEIGHT: f32 = ROW_HEIGHT * 3.0;
+/// Под списком: отступ и строка «Новая кисть».
+const FOOTER_HEIGHT: f32 = 8.0 + theme::FIELD_HEIGHT;
+/// У краёв списка перетаскиваемая кисть его прокручивает.
+const DRAG_EDGE: f32 = 28.0;
+const DRAG_SCROLL: f32 = 8.0;
 
 /// Что нарисовано в текстуре: при любом отличии текстура пересоздаётся.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +67,8 @@ pub struct BrushesPanel {
     anchor: Option<BrushId>,
     dragging: bool,
     renaming: Option<Rename>,
+    /// Новая кисть: список прокрутится к ней.
+    reveal: Option<BrushId>,
 }
 
 /// Правка имени папки прямо в списке.
@@ -88,17 +98,22 @@ enum Current {
     File(BrushId),
 }
 
-/// Строки по порядку: простая обводка, папки с содержимым раскрытых, кисти вне папок.
+/// Строки по порядку: простая обводка, кисти вне папок, папки с содержимым раскрытых. Кисти со
+/// звездой — первыми среди соседей.
 fn rows(doc: &Document) -> Vec<Row> {
+    let push = |out: &mut Vec<Row>, mut ids: Vec<BrushId>, folder: Option<usize>| {
+        ids.sort_by_key(|&id| doc.brush(id).is_none_or(|b| !b.starred));
+        out.extend(ids.into_iter().map(|id| Row::Brush(id, folder)));
+    };
     let mut out = vec![Row::Basic];
+    let loose = doc.brushes().map(|(id, _)| id).filter(|&id| doc.folder_of_brush(id).is_none());
+    push(&mut out, loose.collect(), None);
     for (i, folder) in doc.brush_folders().iter().enumerate() {
         out.push(Row::Folder(i));
         if folder.open {
-            out.extend(folder.brushes.iter().filter(|&&b| doc.brush(b).is_some()).map(|&b| Row::Brush(b, Some(i))));
+            push(&mut out, folder.brushes.iter().copied().filter(|&b| doc.brush(b).is_some()).collect(), Some(i));
         }
     }
-    let loose = doc.brushes().map(|(id, _)| id).filter(|&id| doc.folder_of_brush(id).is_none());
-    out.extend(loose.map(|id| Row::Brush(id, None)));
     out
 }
 
@@ -170,6 +185,7 @@ enum Action {
     Keep(Vec<BrushId>),
     Duplicate(Vec<BrushId>),
     Delete(Vec<BrushId>),
+    Star(Vec<BrushId>, bool),
     New(NewBrush),
     Toggle(usize),
     /// Переложить кисти в папку или вынуть из папок.
@@ -198,75 +214,18 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         uare_ui::controls::help(
             ui,
             tr(
-                "Список общий для всех файлов. Щелчок по кисти применяет её к выделенному и к новым обводкам. Правая кнопка — дублировать, удалить или убрать в папку; в папку кисть можно и перетащить. Ctrl+щелчок и Shift+щелчок отмечают несколько кистей. Ширина мазка — «Толщина» обводки. Текстура: «Мазок» гнётся вдоль пути, концы картинки остаются на его концах; «Узор» повторяет картинку целиком; «Растянуть» — одна картинка на весь путь; «Штампы» — прямые оттиски с интервалом. «Цвет» — красить картинку цветом обводки: её прозрачность служит маской. Из наборов Photoshop берутся отпечатки, интервал и папки; разброс, дрожание и двойные кисти не переносятся.",
+                "Список общий для всех файлов. Щелчок по кисти применяет её к выделенному и к новым обводкам. Правая кнопка — дублировать, удалить или убрать в папку; в папку кисть можно и перетащить. Звезда поднимает кисть выше остальных в списке или в своей папке. Ctrl+щелчок и Shift+щелчок отмечают несколько кистей. Ширина мазка — «Толщина» обводки. Текстура: «Мазок» гнётся вдоль пути, концы картинки остаются на его концах; «Узор» повторяет картинку целиком; «Растянуть» — одна картинка на весь путь; «Штампы» — прямые оттиски с интервалом. «Цвет» — красить картинку цветом обводки: её прозрачность служит маской. Из наборов Photoshop берутся отпечатки, интервал и папки; разброс, дрожание и двойные кисти не переносятся.",
             ),
         );
     };
     widgets::section(ui, "brushes", tr("Кисти"), help, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
         panel.picked.retain(|&id| doc.brush(id).is_some());
-        let rows = rows(doc);
-        let mut target = None;
-        for &row in &rows {
-            let rect = match row {
-                Row::Folder(i) => folder_row(ui, panel, doc, i, &mut action),
-                Row::Basic => {
-                    let state = (current == Some(Current::Basic), has_selection);
-                    brush_row(ui, panel, doc, None, state, &rows, &mut action)
-                }
-                Row::Brush(id, folder) => {
-                    let selected =
-                        current == Some(Current::Library(id)) || (panel.picked.len() > 1 && panel.picked.contains(&id));
-                    let state = (selected, has_selection);
-                    brush_row(ui, panel, doc, Some((id, folder)), state, &rows, &mut action)
-                }
-            };
-            if panel.dragging && ui.rect_contains_pointer(rect) {
-                let to = match row {
-                    Row::Folder(i) => Some(i),
-                    Row::Brush(_, folder) => folder,
-                    Row::Basic => None,
-                };
-                target = Some(to);
-                let stroke = egui::Stroke::new(2.0, p.accent);
-                ui.painter().rect_stroke(rect.shrink(1.0), uare_ui::theme::RADIUS, stroke, egui::StrokeKind::Inside);
-            }
-        }
-        if panel.dragging {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-            if ui.input(|i| i.pointer.any_released()) {
-                panel.dragging = false;
-                if let Some(to) = target {
-                    action = Some(Action::Move(panel.picked.clone(), to));
-                }
-            }
-        }
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let folder_w = theme::ICON_BUTTON + ui.spacing().item_spacing.x;
-            if let Some(new) = new_button(ui, ui.available_width() - folder_w, has_selection) {
-                action = Some(Action::New(new));
-            }
-            let several = if panel.picked.len() > 1 { panel.picked.clone() } else { Vec::new() };
-            if widgets::icon_button(ui, icons::FOLDER_PLUS, true, tr("Новая папка (отмеченные кисти лягут в неё)"))
-                .clicked()
-            {
-                action = Some(Action::NewFolder(several));
-            }
-        });
-
-        if !in_file.is_empty() {
-            file_rows(ui, panel, drawing, &in_file, (current, has_selection), &mut action);
-        }
-
         let shown = match current {
             Some(Current::Library(id)) => doc.brush(id).map(|def| (doc, def)),
             Some(Current::File(id)) => drawing.brush(id).map(|def| (drawing, def)),
             Some(Current::Basic) | None => None,
         };
         if let Some((source, def)) = shown {
-            ui.add_space(8.0);
             let mut edit = def.clone();
             egui::Frame::new().fill(p.faint).corner_radius(6).inner_margin(8).show(ui, |ui| {
                 // поля — по ширине рамки, а не панели
@@ -284,7 +243,35 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
             {
                 edited = Some((id, edit));
             }
+            ui.add_space(8.0);
         }
+
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let height = (uare_ui::float::popover_height_left(ui) - FOOTER_HEIGHT).max(LIST_MIN_HEIGHT);
+        egui::ScrollArea::vertical().id_salt("brush-list").max_height(height).auto_shrink([false, true]).show(
+            ui,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                list(ui, panel, doc, (current, has_selection), &mut action);
+                if !in_file.is_empty() {
+                    file_rows(ui, panel, drawing, &in_file, (current, has_selection), &mut action);
+                }
+            },
+        );
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let folder_w = theme::ICON_BUTTON + ui.spacing().item_spacing.x;
+            if let Some(new) = new_button(ui, ui.available_width() - folder_w, has_selection) {
+                action = Some(Action::New(new));
+            }
+            let several = if panel.picked.len() > 1 { panel.picked.clone() } else { Vec::new() };
+            if widgets::icon_button(ui, icons::FOLDER_PLUS, true, tr("Новая папка (отмеченные кисти лягут в неё)"))
+                .clicked()
+            {
+                action = Some(Action::NewFolder(several));
+            }
+        });
     });
 
     if let Some((id, def)) = edited {
@@ -294,6 +281,15 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         Some(Action::Choose(brush)) => choose(app, brush),
         Some(Action::Keep(ids)) => keep(app, &ids),
         Some(Action::Delete(ids)) => app.edit_library(removals(&ids), None),
+        Some(Action::Star(ids, starred)) => {
+            let doc = app.library.doc();
+            let star = |&id: &BrushId| {
+                let def = BrushDef { starred, ..doc.brush(id)?.clone() };
+                Some(Box::new(SetBrush::new(id, def)) as Box<dyn Command>)
+            };
+            let commands = ids.iter().filter_map(star).collect();
+            app.edit_library(commands, None);
+        }
         Some(Action::Duplicate(ids)) => {
             let doc = app.library.doc();
             let folder = ids.first().and_then(|&id| doc.folder_of_brush(id));
@@ -353,6 +349,69 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
             app.edit_library(commands, None);
         }
         None => {}
+    }
+}
+
+/// Кисти и папки библиотеки; кисть перетаскивают в папку и из неё.
+fn list(
+    ui: &mut egui::Ui,
+    panel: &mut BrushesPanel,
+    doc: &Document,
+    (current, has_selection): (Option<Current>, bool),
+    action: &mut Option<Action>,
+) {
+    let p = theme::palette(ui.ctx());
+    let rows = rows(doc);
+    let mut target = None;
+    for &row in &rows {
+        let rect = match row {
+            Row::Folder(i) => folder_row(ui, panel, doc, i, action),
+            Row::Basic => {
+                let state = (current == Some(Current::Basic), has_selection);
+                brush_row(ui, panel, doc, None, state, &rows, action)
+            }
+            Row::Brush(id, folder) => {
+                let selected =
+                    current == Some(Current::Library(id)) || (panel.picked.len() > 1 && panel.picked.contains(&id));
+                let rect = brush_row(ui, panel, doc, Some((id, folder)), (selected, has_selection), &rows, action);
+                if panel.reveal == Some(id) {
+                    panel.reveal = None;
+                    ui.scroll_to_rect(rect, None);
+                }
+                rect
+            }
+        };
+        if panel.dragging && ui.rect_contains_pointer(rect) {
+            let to = match row {
+                Row::Folder(i) => Some(i),
+                Row::Brush(_, folder) => folder,
+                Row::Basic => None,
+            };
+            target = Some(to);
+            let stroke = egui::Stroke::new(2.0, p.accent);
+            ui.painter().rect_stroke(rect.shrink(1.0), uare_ui::theme::RADIUS, stroke, egui::StrokeKind::Inside);
+        }
+    }
+    if !panel.dragging {
+        return;
+    }
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    if ui.input(|i| i.pointer.any_released()) {
+        panel.dragging = false;
+        if let Some(to) = target {
+            *action = Some(Action::Move(panel.picked.clone(), to));
+        }
+    } else if let Some(at) = ui.input(|i| i.pointer.hover_pos()) {
+        let view = ui.clip_rect();
+        let step = if at.y < view.top() + DRAG_EDGE {
+            DRAG_SCROLL
+        } else if at.y > view.bottom() - DRAG_EDGE {
+            -DRAG_SCROLL
+        } else {
+            return;
+        };
+        ui.scroll_with_delta(Vec2::new(0.0, step));
+        ui.ctx().request_repaint();
     }
 }
 
@@ -457,6 +516,7 @@ fn file_rows(
             indent: 0.0,
             selected: current == Some(Current::File(id)),
             has_selection,
+            starred: None,
         };
         let (rect, response) = paint_brush(ui, panel, drawing, look);
         let hovered = ui.rect_contains_pointer(rect);
@@ -507,6 +567,10 @@ fn folder_row(
             let edit = ui
                 .new_child(egui::UiBuilder::new().max_rect(field))
                 .add_sized(field.size(), egui::TextEdit::singleline(&mut rename.text).id(field_id));
+            if !rename.focused {
+                // папки стоят в конце списка: новая может быть за его краем
+                ui.scroll_to_rect(rect, None);
+            }
             if !rename.focused && edit.has_focus() {
                 rename.focused = true;
             } else if !rename.focused {
@@ -562,7 +626,13 @@ fn bin_rect(row: egui::Rect) -> egui::Rect {
     egui::Rect::from_center_size(row.right_center() - Vec2::new(18.0, 0.0), Vec2::splat(theme::ICON_BUTTON))
 }
 
-/// Строка кисти (`None` — простая обводка): мазок, имя и корзина под курсором или у выбранной.
+/// Звезда — слева от корзины.
+fn star_rect(row: egui::Rect) -> egui::Rect {
+    bin_rect(row).translate(Vec2::new(-theme::ICON_BUTTON, 0.0))
+}
+
+/// Строка кисти (`None` — простая обводка): мазок, имя, звезда и корзина под курсором или у
+/// выбранной; поставленная звезда видна всегда.
 fn brush_row(
     ui: &mut egui::Ui,
     panel: &mut BrushesPanel,
@@ -582,6 +652,7 @@ fn brush_row(
         indent: if brush.is_some_and(|(_, folder)| folder.is_some()) { FOLDER_INDENT } else { 0.0 },
         selected,
         has_selection,
+        starred: def.map(|b| b.starred),
     };
     let (rect, response) = paint_brush(ui, panel, doc, look);
     // `hovered` строки гаснет над её же корзиной
@@ -609,6 +680,19 @@ fn brush_row(
     }
     panel.dragging |= response.drag_started();
     let chosen = || if panel.picked.contains(&id) { panel.picked.clone() } else { vec![id] };
+    let starred = def.is_some_and(|b| b.starred);
+    if hovered || selected || starred {
+        let p = theme::palette(ui.ctx());
+        let star = star_rect(rect);
+        let button = ui.interact(star, response.id.with("star"), egui::Sense::click());
+        let (icon, tint) = if starred { (icons::STAR_FILLED, p.accent) } else { (icons::STAR, p.text) };
+        widgets::paint_icon_tinted(ui, star, icon, tint, button.hovered());
+        let tip =
+            if starred { tr("Убрать звезду") } else { tr("Поднять выше остальных") };
+        if button.on_hover_text(tip).clicked() {
+            *action = Some(Action::Star(chosen(), !starred));
+        }
+    }
     if hovered || selected {
         let button = ui.interact(bin, response.id.with("delete"), egui::Sense::click());
         widgets::paint_icon_button(ui, bin, icons::TRASH, true, true, &button);
@@ -655,6 +739,8 @@ struct Look<'a> {
     indent: f32,
     selected: bool,
     has_selection: bool,
+    /// `None` — звезды у строки нет: простая обводка и кисти рисунка.
+    starred: Option<bool>,
 }
 
 /// Фон, мазок и имя кисти; место справа — под кнопку строки.
@@ -670,7 +756,14 @@ fn paint_brush(
     if !ui.is_rect_visible(rect) {
         return (rect, response);
     }
-    widgets::paint_row(ui, rect, ui.rect_contains_pointer(rect), look.selected);
+    let hovered = ui.rect_contains_pointer(rect);
+    widgets::paint_row(ui, rect, hovered, look.selected);
+    // имени — всё место, не занятое кнопками
+    let right = match look.starred {
+        Some(starred) if starred || hovered || look.selected => star_rect(rect).left(),
+        Some(false) => rect.right() - 4.0,
+        _ => bin_rect(rect).left(),
+    };
     let at = rect.left_center() + Vec2::new(8.0 + look.indent, -THUMB.y / 2.0);
     let thumb_rect = egui::Rect::from_min_size(at, THUMB);
     if let Some(thumb) = panel.thumb(ui.ctx(), doc, look.key, look.kind, p) {
@@ -678,7 +771,7 @@ fn paint_brush(
     }
     let text = egui::Rect::from_min_max(
         egui::pos2(thumb_rect.right() + 10.0, rect.top()),
-        egui::pos2(bin_rect(rect).left() - 4.0, rect.bottom()),
+        egui::pos2(right - 4.0, rect.bottom()),
     );
     let font = egui::FontId::proportional(theme::TEXT_SIZE);
     uare_ui::widgets::truncated(ui, &response, text, look.name, font, p.text);
@@ -779,6 +872,7 @@ fn add_brushes(app: &mut UDrawApp, defs: Vec<BrushDef>, place: Option<Place>) {
     let added = insert(app, defs, "новая кисть", ud_tools::next_group());
     if let Some(&last) = added.last() {
         app.brushes_panel.pick_only(last);
+        app.brushes_panel.reveal = Some(last);
         choose(app, Current::Library(last));
     }
 }
@@ -978,13 +1072,17 @@ mod tests {
         assert_eq!(doc.brush_folders()[1].name, "Папка 2");
         assert_eq!(
             rows(&doc),
-            [Row::Basic, Row::Folder(0), Row::Brush(ids[0], Some(0)), Row::Folder(1), Row::Brush(ids[1], None)]
+            [Row::Basic, Row::Brush(ids[1], None), Row::Folder(0), Row::Brush(ids[0], Some(0)), Row::Folder(1)]
         );
         // кисть лежит только в одной папке
         let folders = moved(doc.brush_folders(), &ids, Some(1));
         set(&mut doc, folders);
         assert!(doc.brush_folders()[0].brushes.is_empty());
         assert_eq!(doc.brush_folders()[1].brushes, ids);
+        // звезда поднимает кисть внутри её папки
+        let starred = BrushDef { starred: true, ..doc.brush(ids[1]).unwrap().clone() };
+        doc.sync_brush(ids[1], starred);
+        assert_eq!(rows(&doc)[3..], [Row::Brush(ids[1], Some(1)), Row::Brush(ids[0], Some(1))]);
         doc.set_brush_folder_open(1, false);
         assert_eq!(rows(&doc), [Row::Basic, Row::Folder(0), Row::Folder(1)]);
         // удалённая кисть исчезает из папки, отмена возвращает её туда же

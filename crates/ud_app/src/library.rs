@@ -94,9 +94,14 @@ fn carry(from: &Document, to: &mut Document, def: &BrushDef) -> BrushDef {
     }
 }
 
+/// Кисть, какой её видит рисунок: звезда — дело библиотеки.
+fn unstarred(def: &BrushDef) -> BrushDef {
+    BrushDef { starred: false, ..def.clone() }
+}
+
 /// Копия кисти `def` библиотеки в рисунке: имеющаяся с теми же настройками или новая.
 fn copy_into(library: &Document, doc: &mut Document, def: &BrushDef) -> BrushId {
-    let def = carry(library, doc, def);
+    let def = unstarred(&carry(library, doc, def));
     let found = doc.brushes().find(|(_, b)| b.uid == def.uid && b.kind == def.kind).map(|(id, _)| id);
     found.unwrap_or_else(|| doc.add_brush(def))
 }
@@ -191,7 +196,7 @@ impl BrushLibrary {
 
     /// Настройки кистей по ключам — чтобы узнать, что изменила команда или отмена.
     fn defs(&self) -> HashMap<u64, BrushDef> {
-        self.doc.brushes().map(|(_, b)| (b.uid, b.clone())).collect()
+        self.doc.brushes().map(|(_, b)| (b.uid, unstarred(b))).collect()
     }
 }
 
@@ -267,8 +272,8 @@ impl UDrawApp {
     /// Рисунок повторяет изменённые кисти, файл библиотеки ждёт записи.
     fn library_changed(&mut self, before: &HashMap<u64, BrushDef>) {
         self.library.changed = Some(Instant::now());
-        let changed: Vec<BrushDef> =
-            self.library.doc.brushes().filter(|(_, b)| before.get(&b.uid) != Some(b)).map(|(_, b)| b.clone()).collect();
+        let now = self.library.doc.brushes().map(|(_, b)| unstarred(b));
+        let changed: Vec<BrushDef> = now.filter(|b| before.get(&b.uid) != Some(b)).collect();
         let doc = &mut self.doc.doc;
         let used = doc.used_brushes();
         let mut visible = false;

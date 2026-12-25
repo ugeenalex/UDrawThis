@@ -123,12 +123,15 @@ pub struct BrushDef {
     /// документа свой. 0 — кисть из файла, сделанного до библиотеки.
     #[serde(default)]
     pub uid: u64,
+    /// Отмечена звездой в библиотеке: стоит выше остальных. Копиям в документах не нужна.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starred: bool,
 }
 
 impl BrushDef {
     #[must_use]
     pub fn new(name: impl Into<String>, kind: BrushKind) -> Self {
-        Self { name: name.into(), kind, uid: 0 }
+        Self { name: name.into(), kind, uid: 0, starred: false }
     }
 
     /// Та же кисть, но с картинкой `image` (документа, куда её переносят).

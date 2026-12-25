@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.27.0" date="2026-12-25">
+      <description>
+        <p>Brushes panel: settings stay above the list while it scrolls, folders are always below loose brushes, and a star moves a brush to the top of the list or of its folder.</p>
+      </description>
+    </release>
     <release version="0.26.0" date="2026-12-25">
       <description>
         <p>Brushes are now a library shared by all files, with larger previews and import of Photoshop brush sets (.abr). Texture fill in the properties panel: tint, scale, rotation and strength. Property cards open only when they apply to the selection.</p>
