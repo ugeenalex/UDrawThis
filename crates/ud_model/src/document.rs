@@ -225,6 +225,12 @@ impl Document {
         self.with_ancestors(id).any(|(_, node)| node.locked)
     }
 
+    /// Видим ли узел вместе со всеми папками, в которых лежит.
+    #[must_use]
+    pub fn is_shown(&self, id: NodeId) -> bool {
+        self.with_ancestors(id).all(|(_, node)| node.visible)
+    }
+
     /// Показать или скрыть узел. Вне истории: Ctrl+Z не должен прятать слои,
     /// а отмена переименования — возвращать старую видимость.
     pub fn set_visible(&mut self, id: NodeId, visible: bool) -> Result<(), DocumentError> {
@@ -836,6 +842,16 @@ mod tests {
         doc.attach_subtree(sub).unwrap();
         assert_eq!(doc.node(a).unwrap().parent, Some(layer));
         doc.validate().unwrap();
+    }
+
+    #[test]
+    fn hidden_folder_hides_its_layers() {
+        let mut doc = Document::default();
+        let folder = doc.insert_node(Node::folder("папка"), None, None).unwrap();
+        let layer = doc.insert_node(Node::layer("слой"), Some(folder), None).unwrap();
+        assert!(doc.is_shown(layer));
+        doc.set_visible(folder, false).unwrap();
+        assert!(doc.node(layer).unwrap().visible && !doc.is_shown(layer));
     }
 
     #[test]

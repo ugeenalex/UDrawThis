@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.27.2" date="2026-12-25">
+      <description>
+        <p>Layers inside a hidden folder show a dimmed eye icon.</p>
+      </description>
+    </release>
     <release version="0.27.1" date="2026-12-25">
       <description>
         <p>Fixed the "UDrawThis is not responding" message: file dialogs, opening, import and export no longer block the window.</p>

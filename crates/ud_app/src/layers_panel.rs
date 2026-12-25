@@ -435,8 +435,15 @@ pub fn layers(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 Rect::from_center_size(rect.left_center() + Vec2::new(EYE_COLUMN / 2.0 + 2.0, 0.0), Vec2::splat(24.0));
             let eye = ui.interact(eye_rect, response.id.with("eye"), Sense::click());
             let eye_icon = if props.visible { icons::EYE } else { icons::EYE_OFF };
-            widgets::paint_icon_button(ui, eye_rect, eye_icon, true, props.visible, &eye);
-            if eye.on_hover_text(tr("Видимость")).clicked() {
+            // скрытая папка прячет и слои в ней: их глаз открыт, но приглушён, как и замок
+            let shown = doc.is_shown(id);
+            widgets::paint_icon_button(ui, eye_rect, eye_icon, true, shown, &eye);
+            let eye_hint = if props.visible && !shown {
+                tr("Скрыт вместе с папкой")
+            } else {
+                tr("Видимость")
+            };
+            if eye.on_hover_text(eye_hint).clicked() {
                 flags.push((id, Flag::Visible(!props.visible)));
             }
             if !selected {

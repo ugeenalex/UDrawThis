@@ -85,6 +85,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("Свойства", "Properties"),
     ("Настройки проекта", "Project settings"),
     ("Видимость", "Visibility"),
+    ("Скрыт вместе с папкой", "Hidden with its folder"),
     ("Блокировка", "Lock"),
     ("Наложение", "Blending"),
     ("Сглаживание", "Smoothing"),
