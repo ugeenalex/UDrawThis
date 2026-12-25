@@ -91,18 +91,19 @@ pub struct ImageOptions {
     pub scale: f64,
     /// Прозрачные поля вокруг обрезанной картинки, пиксели экспорта.
     pub padding: u32,
-    /// Рабочая область: залить фоном холста.
+    /// Залить фоном холста, если он задан.
     pub background: bool,
     /// Слои: только видимые.
     pub visible_only: bool,
-    /// Слои: обрезать по рисунку; иначе каждый размером с рабочую область.
+    /// Слои и выделенное: кадр — рабочая область, вылезшее за неё обрезано; иначе — границы
+    /// рисунка с полями. У самой рабочей области это настройка холста (`Canvas::export_canvas`).
     pub crop: bool,
     pub format: FileFormat,
 }
 
 impl Default for ImageOptions {
     fn default() -> Self {
-        Self { scale: 1.0, padding: 0, background: true, visible_only: true, crop: true, format: FileFormat::Png }
+        Self { scale: 1.0, padding: 0, background: false, visible_only: true, crop: false, format: FileFormat::Png }
     }
 }
 
@@ -183,35 +184,25 @@ impl Px {
     }
 }
 
+/// Кадр картинки: рабочая область или границы рисунка, с фоном холста или без.
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    canvas: bool,
+    background: bool,
+}
+
+impl From<&ImageOptions> for Frame {
+    fn from(o: &ImageOptions) -> Self {
+        Self { canvas: o.crop, background: o.background }
+    }
+}
+
 /// Вся рабочая область: видимые слои без референсов, фон по выбору.
 pub fn render_artboard(doc: &Document, opts: &ImageOptions) -> Result<RasterImage, ExportError> {
     artboard(doc, opts.background, Px::new(opts, 1.0))
 }
 
 fn artboard(doc: &Document, background: bool, px: Px) -> Result<RasterImage, ExportError> {
-    if !doc.canvas.export_canvas {
-        return artboard_trimmed(doc, background, px);
-    }
-    let (w, h) = scaled_canvas(doc, px.scale)?;
-    let ops = build_document(
-        doc,
-        SceneOptions {
-            background,
-            hidden_layers: false,
-            layer_effects: true,
-            focus: None,
-            references: false,
-            own: false,
-            clip: true,
-        },
-    );
-    let pixmap = render_to_pixmap(&ops, w, h, Affine::scale(px.scale)).ok_or(ExportError::TooLarge(w, h))?;
-    Ok(RasterImage { pixmap, offset: [0, 0], scene: ops })
-}
-
-/// «Экспорт по холсту» выключен: рисунок всех видимых слоёв, обрезанный по его границам
-/// (с полями), под ним — фон холста, если он задан и включён.
-fn artboard_trimmed(doc: &Document, background: bool, px: Px) -> Result<RasterImage, ExportError> {
     let ops = build_document(
         doc,
         SceneOptions {
@@ -224,31 +215,57 @@ fn artboard_trimmed(doc: &Document, background: bool, px: Px) -> Result<RasterIm
             clip: true,
         },
     );
-    let mut image = render_cropped(&ops, px)?.ok_or(ExportError::Empty)?;
-    if let Some(bg) = doc.canvas.background.filter(|_| background) {
-        let (w, h) = (image.pixmap.width(), image.pixmap.height());
-        let mut out = Pixmap::new(w, h).ok_or(ExportError::TooLarge(w, h))?;
-        let c = ud_render_cpu::tiny_skia::Color::from_rgba(bg.r, bg.g, bg.b, bg.a)
-            .unwrap_or(ud_render_cpu::tiny_skia::Color::WHITE);
-        out.fill(c);
-        out.draw_pixmap(0, 0, image.pixmap.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-        image.pixmap = out;
-        // в SVG фон — прямоугольником под рисунком на всю картинку
-        #[allow(clippy::cast_precision_loss)]
-        let view = kurbo::Rect::from_origin_size(
-            (image.offset[0] as f64 / px.scale, image.offset[1] as f64 / px.scale),
-            (f64::from(w) / px.scale, f64::from(h) / px.scale),
-        );
-        image.scene.insert(0, DrawOp::solid(kurbo::Shape::to_path(&view, 0.1), ud_model::FillRule::NonZero, bg));
-    }
-    Ok(image)
+    render_framed(doc, ops, Frame { canvas: doc.canvas.export_canvas, background }, px)?.ok_or(ExportError::Empty)
 }
 
-/// Узлы одной картинкой, обрезанной по рисунку; `None` — рисовать нечего.
+/// Сцена в кадре; `None` — кадр по рисунку, а рисовать нечего. Фон — нижняя операция сцены,
+/// а не подложка под готовой картинкой: режимы наложения смешиваются с ним, как на холсте.
+fn render_framed(
+    doc: &Document,
+    mut ops: Vec<DrawOp>,
+    frame: Frame,
+    px: Px,
+) -> Result<Option<RasterImage>, ExportError> {
+    let background = doc.canvas.background.filter(|_| frame.background);
+    let fill =
+        |rect: kurbo::Rect, color| DrawOp::solid(kurbo::Shape::to_path(&rect, 0.1), ud_model::FillRule::NonZero, color);
+    if frame.canvas {
+        let (w, h) = scaled_canvas(doc, px.scale)?;
+        if let Some(color) = background {
+            let canvas = kurbo::Rect::new(0.0, 0.0, f64::from(doc.canvas.width), f64::from(doc.canvas.height));
+            ops.insert(0, fill(canvas, color));
+        }
+        let pixmap = render_to_pixmap(&ops, w, h, Affine::scale(px.scale)).ok_or(ExportError::TooLarge(w, h))?;
+        return Ok(Some(RasterImage { pixmap, offset: [0, 0], scene: ops }));
+    }
+    let Some(mut image) = render_cropped(&ops, px)? else { return Ok(None) };
+    if let Some(color) = background {
+        let [w, h] = image.size();
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (image.offset[0] as f64, image.offset[1] as f64);
+        let view = kurbo::Rect::from_origin_size((x, y), (f64::from(w), f64::from(h)));
+        image.scene.insert(0, fill(view.scale_from_origin(1.0 / px.scale), color));
+        let transform = Affine::translate((-x, -y)) * Affine::scale(px.scale);
+        image.pixmap = render_to_pixmap(&image.scene, w, h, transform).ok_or(ExportError::TooLarge(w, h))?;
+    }
+    Ok(Some(image))
+}
+
+/// Узлы одной картинкой в кадре из настроек; `None` — рисовать нечего.
 /// Скрытый узел выбран явно, поэтому рисуется вместе со всем содержимым;
 /// внутри видимого скрытые объекты пропускаются, как на холсте.
 pub fn render_nodes(doc: &Document, ids: &[NodeId], opts: &ImageOptions) -> Result<Option<RasterImage>, ExportError> {
-    render_cropped(&nodes_scene(doc, ids), Px::new(opts, 1.0))
+    framed_nodes(doc, ids, opts, Px::new(opts, 1.0))
+}
+
+fn framed_nodes(
+    doc: &Document,
+    ids: &[NodeId],
+    opts: &ImageOptions,
+    px: Px,
+) -> Result<Option<RasterImage>, ExportError> {
+    let ops = nodes_scene(doc, ids);
+    if ops.is_empty() { Ok(None) } else { render_framed(doc, ops, opts.into(), px) }
 }
 
 /// Габариты рисунка узлов в единицах документа (для подсказки размера).
@@ -289,8 +306,9 @@ pub struct Plan {
 /// (масштаб и поля) для предпросмотра; 1 — ровно то, что будет записано.
 pub fn plan(doc: &Document, target: &ImageTarget, opts: &ImageOptions, preview: f64) -> Result<Plan, ExportError> {
     let px = Px::new(opts, preview);
-    // Рабочая область нужна только ей самой и слоям: выделенное от её размера не зависит.
-    let canvas = if matches!(target, ImageTarget::Nodes { .. }) { (0, 0) } else { scaled_canvas(doc, px.scale)? };
+    // Выделенное без обрезки от размера рабочей области не зависит.
+    let canvas =
+        if matches!(target, ImageTarget::Nodes { .. }) && !opts.crop { (0, 0) } else { scaled_canvas(doc, px.scale)? };
     let mut plan = Plan { images: Vec::new(), warnings: Vec::new(), canvas, scale: px.scale };
     match target {
         ImageTarget::Artboard => {
@@ -303,7 +321,7 @@ pub fn plan(doc: &Document, target: &ImageTarget, opts: &ImageOptions, preview: 
             });
         }
         ImageTarget::Nodes { ids, separate: false } => {
-            let image = render_cropped(&nodes_scene(doc, ids), px)?.ok_or(ExportError::Empty)?;
+            let image = framed_nodes(doc, ids, opts, px)?.ok_or(ExportError::Empty)?;
             let name = node_name(doc, ids.first().copied());
             plan.images.push(PlannedImage {
                 file: format!("{}.{}", slug(&name), opts.format.ext()),
@@ -316,7 +334,7 @@ pub fn plan(doc: &Document, target: &ImageTarget, opts: &ImageOptions, preview: 
             let mut names = UniqueNames::default();
             for id in paint_order(doc, ids) {
                 let name = node_name(doc, Some(id));
-                match render_cropped(&nodes_scene(doc, &[id]), px)? {
+                match framed_nodes(doc, &[id], opts, px)? {
                     Some(image) => {
                         let file = format!("{}.{}", names.next(&slug(&name)), opts.format.ext());
                         plan.images.push(PlannedImage { name, file, image, layer: None });
@@ -392,18 +410,9 @@ fn plan_layers(doc: &Document, opts: &ImageOptions, px: Px, plan: &mut Plan) -> 
             continue;
         }
         let ops = node_scene(doc, id, !opts.visible_only, true);
-        let image = if opts.crop {
-            match render_cropped(&ops, px)? {
-                Some(image) => image,
-                None => {
-                    plan.warnings.push(format!("слой «{}» пуст — пропущен", node.name));
-                    continue;
-                }
-            }
-        } else {
-            let (w, h) = plan.canvas;
-            let pixmap = render_to_pixmap(&ops, w, h, Affine::scale(px.scale)).ok_or(ExportError::TooLarge(w, h))?;
-            RasterImage { pixmap, offset: [0, 0], scene: ops }
+        let Some(image) = render_framed(doc, ops, opts.into(), px)? else {
+            plan.warnings.push(format!("слой «{}» пуст — пропущен", node.name));
+            continue;
         };
         plan.images.push(PlannedImage {
             name: node.name.clone(),

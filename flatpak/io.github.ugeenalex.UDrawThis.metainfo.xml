@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.28.1" date="2026-12-26">
+      <description>
+        <p>Export: Crop now means "to the artboard" everywhere, Selection has Crop and Background, Layers has Background; the preview shows the real size without Crop.</p>
+      </description>
+    </release>
     <release version="0.28.0" date="2026-12-26">
       <description>
         <p>Opacity of a whole object or group in the Appearance card: fill and stroke fade together.</p>

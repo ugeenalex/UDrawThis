@@ -16,9 +16,9 @@ const PAIRS: &[(&str, &str)] = &[
     ("Экспортировать…", "Export…"),
     ("Рабочая область", "Artboard"),
     ("Выделенное", "Selection"),
-    ("Одна картинка размером с рабочую область", "One image the size of the artboard"),
-    ("Каждый слой отдельным файлом в папку, с манифестом layers.json. «Обрезка» выкл. — каждый слой размером с рабочую область", "Each layer as a separate file in a folder, with a layers.json manifest. Crop off — every layer is the size of the artboard"),
-    ("По границам объектов, рабочая область не учитывается. Несколько слоёв — по файлу на слой с его именем", "Cropped to the objects, the artboard is ignored. Several layers — one file per layer, named after it"),
+    ("Весь рисунок одной картинкой. «Обрезка» — по рабочей области, без неё — весь рисунок по его границам", "The whole drawing as one image. Crop: to the artboard; without it, the whole drawing by its bounds"),
+    ("Каждый слой отдельным файлом в папку, с манифестом layers.json. «Обрезка» — каждый размером с рабочую область, без неё — по границам слоя", "Each layer as a separate file in a folder, with a layers.json manifest. Crop: every layer is the size of the artboard; without it, cut to the layer bounds"),
+    ("По границам объектов, а с «Обрезкой» — по рабочей области, на своих местах. Несколько слоёв — по файлу на слой с его именем", "Cut to the object bounds; with Crop, to the artboard with objects in place. Several layers — one file per layer, named after it"),
     ("Поля", "Padding"),
     ("Экспорт…", "Export…"),
     // «Отменить прямоугольник»: `ShapeTool` пишет название фигуры строчными

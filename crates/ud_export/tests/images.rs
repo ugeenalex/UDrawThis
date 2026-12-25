@@ -107,7 +107,7 @@ fn layer_from_panel_exports_all_its_objects() {
 #[test]
 fn artboard_is_canvas_sized_with_background() {
     let (doc, _, _, _) = sample();
-    let image = render_artboard(&doc, &ImageOptions::default()).unwrap();
+    let image = render_artboard(&doc, &ImageOptions { background: true, ..ImageOptions::default() }).unwrap();
     assert_eq!(image.size(), [100, 100]);
     let corner = image.pixmap.pixel(0, 0).unwrap();
     assert_eq!((corner.red(), corner.green(), corner.blue(), corner.alpha()), (255, 255, 255, 255));
@@ -147,7 +147,7 @@ fn layers_are_cropped_and_hidden_or_empty_skipped() {
     assert_eq!(png(&dir.path().join(layer["file"].as_str().unwrap())).w, 140);
 
     // Все слои размером с рабочую область, скрытые тоже.
-    let all = ImageOptions { crop: false, visible_only: false, ..ImageOptions::default() };
+    let all = ImageOptions { crop: true, visible_only: false, ..ImageOptions::default() };
     let dir = tempfile::tempdir().unwrap();
     let report = export_images(&doc, &ImageTarget::Layers, &all, dir.path()).unwrap();
     assert_eq!(report.files.len(), 4);
@@ -212,7 +212,7 @@ fn plan_matches_export_and_preview_shrinks() {
 fn artboard_without_export_canvas_is_trimmed_over_background() {
     let (mut doc, ..) = sample();
     doc.canvas.export_canvas = false;
-    let image = render_artboard(&doc, &ImageOptions::default()).unwrap();
+    let image = render_artboard(&doc, &ImageOptions { background: true, ..ImageOptions::default() }).unwrap();
     // от красного 10..30 до синего 80..150, за краем холста — тоже
     assert_eq!(image.size(), [140, 140]);
     // пустой угол между квадратами залит фоном холста
@@ -220,6 +220,27 @@ fn artboard_without_export_canvas_is_trimmed_over_background() {
     assert_eq!((p.red(), p.green(), p.blue(), p.alpha()), (255, 255, 255, 255));
     let p = image.pixmap.pixel(5, 5).unwrap();
     assert_eq!((p.red(), p.green(), p.blue(), p.alpha()), (255, 0, 0, 255));
+}
+
+#[test]
+fn selection_is_cropped_to_canvas_with_background() {
+    let (doc, _, red, blue) = sample();
+    let at = |image: &ud_export::image::RasterImage, x, y| {
+        let p = image.pixmap.pixel(x, y).unwrap();
+        (p.red(), p.green(), p.blue(), p.alpha())
+    };
+    let opts = ImageOptions { crop: true, background: true, ..ImageOptions::default() };
+    let image = render_nodes(&doc, &[blue], &opts).unwrap().unwrap();
+    // размером с холст, на своём месте, без остальных объектов
+    assert_eq!((image.size(), image.offset), ([100, 100], [0, 0]));
+    assert_eq!(at(&image, 90, 90), (0, 0, 255, 255));
+    assert_eq!(at(&image, 15, 15), (255, 255, 255, 255));
+    // только фон: по границам рисунка, поля тоже залиты
+    let opts = ImageOptions { background: true, padding: 5, ..ImageOptions::default() };
+    let image = render_nodes(&doc, &[red], &opts).unwrap().unwrap();
+    assert_eq!(image.size(), [30, 30]);
+    assert_eq!(at(&image, 0, 0), (255, 255, 255, 255));
+    assert_eq!(at(&image, 5, 5), (255, 0, 0, 255));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Окно «Экспорт»: общий каркас `uare-ui` (как в UKeyAnimate) с четырьмя вкладками.
-//! Рабочая область — одна картинка размером с холст; слои — по файлу на слой в папку;
-//! выделенное (объекты холста или слои из панели) — по границам рисунка, без учёта
-//! рабочей области; UKeyAnimate — `.ukey` и папка частей. У каждой вкладки свои
+//! Рабочая область — весь рисунок одной картинкой; слои — по файлу на слой в папку;
+//! выделенное — объекты холста или слои из панели. Кадр у всех — рабочая область
+//! («Обрезка») или границы рисунка; UKeyAnimate — `.ukey` и папка частей. У каждой вкладки свои
 //! настройки и своё «Куда». Окно открывают «Файл → Экспорт…» (Ctrl+E), правая кнопка
 //! на холсте и по слою; Ctrl+Shift+E повторяет последний экспорт без окна.
 
@@ -42,12 +42,14 @@ impl ExportKind {
 
     const fn hint(self) -> &'static str {
         match self {
-            Self::Artboard => "Одна картинка размером с рабочую область",
+            Self::Artboard => {
+                "Весь рисунок одной картинкой. «Обрезка» — по рабочей области, без неё — весь рисунок по его границам"
+            }
             Self::Layers => {
-                "Каждый слой отдельным файлом в папку, с манифестом layers.json. «Обрезка» выкл. — каждый слой размером с рабочую область"
+                "Каждый слой отдельным файлом в папку, с манифестом layers.json. «Обрезка» — каждый размером с рабочую область, без неё — по границам слоя"
             }
             Self::Selection => {
-                "По границам объектов, рабочая область не учитывается. Несколько слоёв — по файлу на слой с его именем"
+                "По границам объектов, а с «Обрезкой» — по рабочей области, на своих местах. Несколько слоёв — по файлу на слой с его именем"
             }
             Self::Ukey => {
                 "Слои — части персонажа: файл .ukey и папка картинок. Анимация в существующем файле сохраняется"
@@ -65,6 +67,14 @@ struct LastRun {
     separate: bool,
 }
 
+/// Кадр картинок вкладки.
+#[derive(Clone, Copy, Debug, Default)]
+struct Frame {
+    /// По рабочей области; у вкладки самой рабочей области это `Canvas::export_canvas`.
+    crop: bool,
+    background: bool,
+}
+
 /// Состояние окна между кадрами; настройки живут до конца сеанса.
 #[derive(Debug)]
 pub struct ExportDialog {
@@ -73,6 +83,8 @@ pub struct ExportDialog {
     /// Выделенное на момент открытия: объекты холста или слои панели.
     nodes: Vec<NodeId>,
     options: ImageOptions,
+    /// «Обрезка» и «Фон» — у каждой вкладки свои.
+    frames: [Frame; 4],
     separate: bool,
     /// «Куда» у каждой вкладки.
     dest: [String; 4],
@@ -90,6 +102,8 @@ impl Default for ExportDialog {
             kind: ExportKind::Artboard,
             nodes: Vec::new(),
             options: ImageOptions::default(),
+            // с фоном — только рабочая область: слои и объекты обычно нужны на прозрачном
+            frames: ExportKind::ALL.map(|k| Frame { crop: false, background: k == ExportKind::Artboard }),
             separate: false,
             dest: Default::default(),
             bounds_cache: None,
@@ -128,10 +142,13 @@ impl ExportDialog {
                 padding: 0,
                 background: false,
                 visible_only: false,
-                crop: true,
+                crop: false,
                 format: FileFormat::Png,
             },
-            _ => self.options,
+            _ => {
+                let Frame { crop, background } = self.frames[self.kind.index()];
+                ImageOptions { crop, background, ..self.options }
+            }
         }
     }
 
@@ -147,10 +164,7 @@ impl ExportDialog {
     fn preview_factor(&mut self, doc: &Document) -> f64 {
         let scale = self.image_options().scale;
         let side = match self.kind {
-            ExportKind::Artboard | ExportKind::Layers | ExportKind::Ukey => {
-                f64::from(doc.canvas.width.max(doc.canvas.height)) * scale
-            }
-            ExportKind::Selection => {
+            ExportKind::Selection if !self.frames[self.kind.index()].crop => {
                 let bounds = match self.bounds_cache {
                     Some((revision, bounds)) if revision == doc.revision() => bounds,
                     _ => {
@@ -161,6 +175,7 @@ impl ExportDialog {
                 };
                 bounds.map_or(1.0, |b| b.width().max(b.height()) * scale)
             }
+            _ => f64::from(doc.canvas.width.max(doc.canvas.height)) * scale,
         };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let side = side.round().clamp(1.0, f64::from(u32::MAX)) as u32;
@@ -213,8 +228,8 @@ fn preview_images(
 ) -> uare_ui::export::Output {
     let plan =
         ud_export::plan(doc, target, opts, factor).map_err(|e| crate::i18n::tr_msg(&e.to_string()).into_owned())?;
-    // Рабочая область и слои без обрезки — ровно размер холста, остальное считаем обратно.
-    let exact = matches!(target, ImageTarget::Artboard) || (matches!(target, ImageTarget::Layers) && !opts.crop);
+    // Кадр по рабочей области — ровно её размер, остальное считаем обратно.
+    let exact = if matches!(target, ImageTarget::Artboard) { doc.canvas.export_canvas } else { opts.crop };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let real = |v: u32, canvas: u32| {
         if exact {
@@ -272,7 +287,7 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
     let has_background = doc.canvas.background.is_some();
     // «Обрезка» рабочей области — настройка документа (`Canvas::export_canvas`), правится здесь
     let canvas = doc.canvas;
-    let mut crop = !canvas.export_canvas;
+    let mut crop = canvas.export_canvas;
     let tabs: Vec<Tab<'_>> = ExportKind::ALL
         .iter()
         .map(|&k| Tab {
@@ -288,8 +303,8 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
     let action = uare_ui::export::window(ctx, &tabs, &mut tab, &mut dest, kind, &mut preview, |ui, _| {
         settings(ui, dialog, has_background, &mut crop);
     });
-    if crop == canvas.export_canvas {
-        app.execute(Box::new(ud_model::command::SetCanvas::new(ud_model::Canvas { export_canvas: !crop, ..canvas })));
+    if crop != canvas.export_canvas {
+        app.execute(Box::new(ud_model::command::SetCanvas::new(ud_model::Canvas { export_canvas: crop, ..canvas })));
     }
     let dialog = &mut app.export_dialog;
     dialog.dest[dialog.kind.index()] = dest;
@@ -318,7 +333,7 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
             let run = LastRun {
                 kind: d.kind,
                 path: PathBuf::from(d.dest[d.kind.index()].trim()),
-                options: d.options,
+                options: d.image_options(),
                 separate: d.separate,
             };
             app.run_export(run);
@@ -350,36 +365,31 @@ fn settings(ui: &mut egui::Ui, dialog: &mut ExportDialog, has_background: bool, 
             }
         });
     }
-    let padding = |ui: &mut egui::Ui, options: &mut ImageOptions| {
+    if dialog.kind == ExportKind::Ukey {
+        return;
+    }
+    let frame = &mut dialog.frames[dialog.kind.index()];
+    let crop = if dialog.kind == ExportKind::Artboard { crop } else { &mut frame.crop };
+    // вкл. — по рабочей области, выкл. — по границам рисунка с полями
+    setting_switch(ui, tr("Обрезка"), crop);
+    if !*crop {
         setting(ui, tr("Поля"), |ui| {
-            ui.add(widgets::value_field(&mut options.padding, 0..=MAX_PADDING).suffix(" px"));
+            ui.add(widgets::value_field(&mut dialog.options.padding, 0..=MAX_PADDING).suffix(" px"));
         });
-    };
+    }
+    // у холста без фона тумблер выключен, а не «включён, но недоступен»
+    let mut none = false;
+    ui.add_enabled_ui(has_background, |ui| {
+        setting_switch(ui, tr("Фон"), if has_background { &mut frame.background } else { &mut none });
+    });
     match dialog.kind {
-        ExportKind::Artboard => {
-            // выкл. — размером с холст, вкл. — по границам рисунка
-            setting_switch(ui, tr("Обрезка"), crop);
-            if *crop {
-                padding(ui, &mut dialog.options);
-            }
-            ui.add_enabled_ui(has_background, |ui| {
-                setting_switch(ui, tr("Фон"), &mut dialog.options.background);
-            });
-        }
         ExportKind::Layers => {
-            setting_switch(ui, tr("Обрезка"), &mut dialog.options.crop);
-            if dialog.options.crop {
-                padding(ui, &mut dialog.options);
-            }
             setting_switch(ui, tr("Видимые"), &mut dialog.options.visible_only);
         }
-        ExportKind::Selection => {
-            padding(ui, &mut dialog.options);
-            if dialog.nodes.len() > 1 {
-                setting_switch(ui, tr("Раздельно"), &mut dialog.separate);
-            }
+        ExportKind::Selection if dialog.nodes.len() > 1 => {
+            setting_switch(ui, tr("Раздельно"), &mut dialog.separate);
         }
-        ExportKind::Ukey => {}
+        _ => {}
     }
 }
 
@@ -440,6 +450,7 @@ impl UDrawApp {
         if !ukey {
             let d = &mut self.export_dialog;
             (d.kind, d.options, d.separate) = (run.kind, run.options, run.separate);
+            d.frames[run.kind.index()] = Frame { crop: run.options.crop, background: run.options.background };
         }
         let target = self.export_dialog.target();
         let ext = if ukey { "ukey" } else { run.options.format.ext() };
