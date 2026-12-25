@@ -12,7 +12,7 @@ use eframe::egui;
 use std::path::{Path, PathBuf};
 use uare_ui::export::{Action, Dest, Tab};
 use ud_export::image::{MAX_PADDING, SCALE_RANGE, nodes_bounds};
-use ud_export::{FileFormat, ImageOptions, ImageTarget, export_images};
+use ud_export::{Exporter, FileFormat, ImageOptions, ImageTarget, UkeyExporter, export_images};
 use ud_model::{Document, Node, NodeId};
 
 /// Вкладка окна.
@@ -321,10 +321,7 @@ pub fn window(app: &mut UDrawApp, ctx: &egui::Context) {
                 options: d.options,
                 separate: d.separate,
             };
-            if app.run_export(&run) {
-                app.export_dialog.last = Some(run);
-                app.export_dialog.open = false;
-            }
+            app.run_export(run);
         }
         None => {}
     }
@@ -419,48 +416,68 @@ impl UDrawApp {
         match last {
             Some(run) if run.kind != ExportKind::Selection || !self.selection.is_empty() => {
                 self.export_dialog.nodes = self.selection.clone();
-                self.run_export(&run);
+                self.run_export(run);
             }
             _ => match self.doc.doc.export.ukey.clone() {
                 Some(path) => {
                     let run =
                         LastRun { kind: ExportKind::Ukey, path, options: ImageOptions::default(), separate: false };
-                    self.run_export(&run);
+                    self.run_export(run);
                 }
                 None => self.open_export(None, crate::layers_panel::export_nodes(self)),
             },
         }
     }
 
-    /// Пишет экспорт; `true` — получилось (окно можно закрыть).
-    fn run_export(&mut self, run: &LastRun) -> bool {
+    /// Пишет экспорт в фоне по снимку документа; удачный закрывает окно и запоминается.
+    fn run_export(&mut self, run: LastRun) {
         self.finish_tool();
         if run.path.as_os_str().is_empty() {
             self.error(tr("Укажите, куда записать"));
-            return false;
+            return;
         }
-        if run.kind == ExportKind::Ukey {
-            return self.export_ukey_to(&with_extension(run.path.clone(), "ukey"));
+        let ukey = run.kind == ExportKind::Ukey;
+        if !ukey {
+            let d = &mut self.export_dialog;
+            (d.kind, d.options, d.separate) = (run.kind, run.options, run.separate);
         }
-        let d = &mut self.export_dialog;
-        (d.kind, d.options, d.separate) = (run.kind, run.options, run.separate);
-        let target = d.target();
-        let label = run.options.format.label();
-        let out = if target.writes_folder() {
-            run.path.clone()
-        } else {
-            with_extension(run.path.clone(), run.options.format.ext())
-        };
-        match export_images(&self.doc.doc, &target, &run.options, &out) {
-            Ok(report) => {
-                self.remember_export_dir(&target, &out);
-                self.info(format!("{label} в {}: {}", out.display(), report.summary()));
-                true
-            }
-            Err(err) => {
-                self.error(format!("Экспорт {label} не удался: {err}"));
-                false
-            }
+        let target = self.export_dialog.target();
+        let ext = if ukey { "ukey" } else { run.options.format.ext() };
+        let folder = !ukey && target.writes_folder();
+        let out = if folder { run.path.clone() } else { with_extension(run.path.clone(), ext) };
+        let label = if ukey { ".ukey" } else { run.options.format.label() };
+        let doc = self.doc.doc.clone();
+        self.jobs.run("Экспортирую…", move || {
+            let result = if ukey {
+                UkeyExporter::default().export(&doc, &out).map(|r| r.summary())
+            } else {
+                export_images(&doc, &target, &run.options, &out).map(|r| r.summary())
+            };
+            let result = result.map_err(|e| e.to_string());
+            Box::new(move |app, _| match result {
+                Ok(summary) => {
+                    if ukey {
+                        app.remember_ukey(&out);
+                    } else {
+                        app.remember_export_dir(&target, &out);
+                    }
+                    app.info(format!("Экспорт в {}: {summary}", out.display()));
+                    // повтор без окна оставляет запомненный экспорт прежним
+                    if app.export_dialog.open {
+                        app.export_dialog.last = Some(run);
+                        app.export_dialog.open = false;
+                    }
+                }
+                Err(err) => app.error(format!("Экспорт {label} не удался: {err}")),
+            })
+        });
+    }
+
+    /// Путь `.ukey` хранится в документе: по нему повторяют экспорт.
+    fn remember_ukey(&mut self, path: &Path) {
+        if self.doc.doc.export.ukey.as_deref() != Some(path) {
+            self.doc.doc.export.ukey = Some(path.to_owned());
+            self.doc.mark_meta_dirty();
         }
     }
 
@@ -475,20 +492,24 @@ impl UDrawApp {
         if let Some(dir) = start.filter(|p| p.is_dir()) {
             picker = picker.set_directory(dir);
         }
-        let picked = if folder {
-            picker.pick_folder()
-        } else {
-            let (label, ext) = if d.kind == ExportKind::Ukey {
+        let mut ext = None;
+        if !folder {
+            let (label, extension) = if d.kind == ExportKind::Ukey {
                 (tr("Проект UKeyAnimate"), "ukey")
             } else {
                 (d.options.format.label(), d.options.format.ext())
             };
             let name = current.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            picker.add_filter(label, &[ext]).set_file_name(name).save_file().map(|p| with_extension(p, ext))
-        };
-        if let Some(path) = picked {
-            self.export_dialog.dest[i] = path.display().to_string();
+            picker = picker.add_filter(label, &[extension]).set_file_name(name);
+            ext = Some(extension);
         }
+        let pick = move |picker: rfd::FileDialog| match ext {
+            Some(ext) => picker.save_file().map(|p| with_extension(p, ext)),
+            None => picker.pick_folder(),
+        };
+        self.jobs.ask("Открываю…", picker, pick, move |path| {
+            Box::new(move |app, _| app.export_dialog.dest[i] = path.display().to_string())
+        });
     }
 
     /// «Куда» вкладки по умолчанию: прошлая папка экспорта этого документа и имя по документу.

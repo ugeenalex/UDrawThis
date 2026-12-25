@@ -12,7 +12,7 @@ use crate::i18n::{tf, tr};
 use crate::library::fresh;
 use eframe::egui;
 use uare_ui::image::RgbaImage;
-use uare_ui::import::{self, ImportError, Imported, Layered};
+use uare_ui::import::{self, ImportError, Imported};
 use ud_model::command::AddNode;
 use ud_model::kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use ud_model::{
@@ -121,11 +121,11 @@ impl UDrawApp {
 
     /// «Файл → Импорт…»: диалог с картинками, PSD и SVG (несколько файлов).
     pub(crate) fn pick_import(&mut self) {
-        let Some(paths) = rfd::FileDialog::new().add_filter(tr("Картинки, PSD, SVG"), import::EXTENSIONS).pick_files()
-        else {
-            return;
-        };
-        self.import_files(&paths);
+        let dialog = rfd::FileDialog::new().add_filter(tr("Картинки, PSD, SVG"), import::EXTENSIONS);
+        self.jobs.ask("Импортирую…", dialog, rfd::FileDialog::pick_files, |paths| {
+            let files = read_files(paths);
+            Box::new(move |app, _| app.insert_files(files))
+        });
     }
 
     /// Файлы, брошенные на окно: рисунки открываются вкладками, картинки, PSD и SVG —
@@ -138,34 +138,45 @@ impl UDrawApp {
             paths.filter(|p| import::extension(p).as_deref() == Some("abr")).collect::<Vec<_>>()
         });
         self.import_abr(abr);
-        // открыт вопрос о несохранённом: он про текущую вкладку, менять её нельзя
-        if self.pending.is_some() {
+        // открыт вопрос о несохранённом или диалог: они про текущую вкладку, менять её нельзя
+        if self.pending.is_some() || self.jobs.busy() {
             return;
         }
-        for path in docs {
-            self.open_path(&path);
-        }
-        if !files.is_empty() {
+        if !docs.is_empty() {
+            self.jobs.run("Открываю…", move || {
+                let (docs, files) = (crate::file_actions::read_docs(docs), read_files(files));
+                Box::new(move |app, _| {
+                    app.open_read(docs);
+                    if !files.is_empty() {
+                        app.insert_files(files);
+                    }
+                })
+            });
+        } else if !files.is_empty() {
             if self.start.is_some() {
                 self.error(tr("Создайте или откройте рисунок, чтобы импортировать файлы"));
             } else {
-                self.import_files(&files);
+                self.jobs.run("Импортирую…", move || {
+                    let files = read_files(files);
+                    Box::new(move |app, _| app.insert_files(files))
+                });
             }
         }
     }
 
-    /// Импорт файлов новыми слоями поверх остальных; итог — в строке состояния.
-    pub(crate) fn import_files(&mut self, paths: &[PathBuf]) {
+    /// Прочитанные файлы — новыми слоями поверх остальных; итог — в строке состояния.
+    fn insert_files(&mut self, files: Vec<(PathBuf, Result<Prepared, ImportError>)>) {
         let mut added = Vec::new();
         let mut failed: Option<(PathBuf, ImportError)> = None;
-        for path in paths {
-            match self.import_file(path) {
-                Ok(tree) => {
+        for (path, prepared) in files {
+            match prepared {
+                Ok(prepared) => {
+                    let tree = self.prepared_tree(prepared);
                     let before = self.doc.doc.layers().to_vec();
                     self.execute_all(vec![Box::new(AddNode::tree("импорт", tree, None, None))], None);
                     added.extend(self.doc.doc.layers().iter().copied().filter(|id| !before.contains(id)));
                 }
-                Err(e) => failed = failed.or(Some((path.clone(), e))),
+                Err(e) => failed = failed.or(Some((path, e))),
             }
         }
         match failed {
@@ -183,8 +194,9 @@ impl UDrawApp {
     /// Картинка из буфера обмена (Ctrl+V) — новым слоем «Вставка» по центру холста.
     pub(crate) fn import_pasted(&mut self, image: &RgbaImage) {
         let name = tr("Вставка");
-        match self.add_asset(name, image, None) {
-            Ok(id) => {
+        match picture_asset(name, image, None) {
+            Ok(asset) => {
+                let id = self.doc.doc.add_image(asset);
                 let layer = self.picture_layer(name, id, image.dimensions());
                 let before = self.doc.doc.layers().to_vec();
                 self.execute_all(vec![Box::new(AddNode::tree("вставка картинки", layer, None, None))], None);
@@ -197,42 +209,20 @@ impl UDrawApp {
         }
     }
 
-    /// Файл → дерево узлов для вставки (картинки уже добавлены в документ).
-    fn import_file(&mut self, path: &Path) -> Result<NodeTree, ImportError> {
-        let stem = path.file_stem().map_or_else(|| tr("Картинка").to_owned(), |s| s.to_string_lossy().into_owned());
-        match import::load(path)? {
-            Imported::Raster(image) => {
-                // PNG и JPEG храним как есть, остальное — PNG
-                let raw = matches!(import::extension(path).as_deref(), Some("png" | "jpg" | "jpeg"));
-                let bytes = if raw { std::fs::read(path).ok() } else { None };
-                let id = self.add_asset(&stem, &image, bytes)?;
-                Ok(self.picture_layer(&stem, id, image.dimensions()))
+    /// Дерево узлов для вставки; картинки добавляются в документ.
+    fn prepared_tree(&mut self, prepared: Prepared) -> NodeTree {
+        match prepared {
+            Prepared::Picture { name, asset, size } => {
+                let id = self.doc.doc.add_image(asset);
+                self.picture_layer(&name, id, size)
             }
-            Imported::Layered(doc) => self.psd_tree(&stem, &doc),
-            Imported::Svg(data) => {
-                let tree = import::parse_svg(&data)?;
-                let mut layer = NodeTree::leaf(Node::layer(self.doc.doc.unique_layer_name(&stem)));
-                svg_group(tree.root(), 1.0, &mut layer.children);
-                Ok(layer)
+            Prepared::Layered { name, groups, layers } => self.psd_tree(&name, &groups, layers),
+            Prepared::Vector { name, shapes } => {
+                let mut layer = NodeTree::leaf(Node::layer(self.doc.doc.unique_layer_name(&name)));
+                layer.children = shapes;
+                layer
             }
         }
-    }
-
-    /// Картинка в документ. `encoded` — исходные байты PNG/JPEG, иначе кодируем в PNG.
-    fn add_asset(&mut self, name: &str, image: &RgbaImage, encoded: Option<Vec<u8>>) -> Result<ImageId, ImportError> {
-        let bytes = match encoded {
-            Some(b) => b,
-            None => {
-                let mut png = std::io::Cursor::new(Vec::new());
-                image
-                    .write_to(&mut png, uare_ui::image::ImageFormat::Png)
-                    .map_err(|e| ImportError::Decode(e.to_string()))?;
-                png.into_inner()
-            }
-        };
-        let asset =
-            ud_io::decode_image(name, bytes, ud_io::MAX_IMAGE_SIDE).map_err(|e| ImportError::Decode(e.to_string()))?;
-        Ok(self.doc.doc.add_image(asset))
     }
 
     /// Слой с одной картинкой, вписанной в холст по центру (как «Добавить картинку»).
@@ -246,15 +236,15 @@ impl UDrawApp {
 
     /// PSD: папка с именем файла, внутри — папки групп и слои с картинками на своих местах
     /// (левый верхний угол PSD — угол холста), снизу вверх.
-    fn psd_tree(&mut self, stem: &str, doc: &Layered) -> Result<NodeTree, ImportError> {
+    fn psd_tree(&mut self, stem: &str, groups: &[import::Group], layers: Vec<PsdLayer>) -> NodeTree {
         let mut root = NodeTree::leaf(Node::folder(self.doc.doc.unique_layer_name(stem)));
         // путь папок до каждого слоя: группы PSD создаются, когда встречается их нижний слой
-        let groups: HashMap<u32, &import::Group> = doc.groups.iter().map(|g| (g.id, g)).collect();
+        let groups: HashMap<u32, &import::Group> = groups.iter().map(|g| (g.id, g)).collect();
         let mut open = Vec::new();
-        for layer in &doc.layers {
-            let (w, h) = layer.image.dimensions();
-            let id = self.add_asset(&layer.name, &layer.image, None)?;
-            let stored = self.doc.doc.image(id).map_or((w, h), ud_model::ImageAsset::size);
+        for layer in layers {
+            let (w, h) = layer.size;
+            let stored = layer.asset.size();
+            let id = self.doc.doc.add_image(layer.asset);
             let scale = f64::from(w) / f64::from(stored.0.max(1));
             let origin = Point::new(f64::from(layer.left), f64::from(layer.top));
             let rect = Rect::from_origin_size(origin, (f64::from(w), f64::from(h)));
@@ -276,8 +266,97 @@ impl UDrawApp {
             chain.reverse();
             folder_at(&mut root, &chain, &mut open, &groups).children.push(tree);
         }
-        Ok(root)
+        root
     }
+}
+
+/// Файл, разобранный для вставки: распаковка и сжатие картинок — в фоновом потоке.
+enum Prepared {
+    /// `size` — исходный размер: хранимая картинка может быть уменьшена.
+    Picture {
+        name: String,
+        asset: ImageAsset,
+        size: (u32, u32),
+    },
+    Layered {
+        name: String,
+        groups: Vec<import::Group>,
+        layers: Vec<PsdLayer>,
+    },
+    Vector {
+        name: String,
+        shapes: Vec<NodeTree>,
+    },
+}
+
+/// Слой PSD с готовой картинкой.
+struct PsdLayer {
+    name: String,
+    asset: ImageAsset,
+    size: (u32, u32),
+    left: i32,
+    top: i32,
+    visible: bool,
+    opacity: u8,
+    group: Option<u32>,
+}
+
+fn read_files(paths: Vec<PathBuf>) -> Vec<(PathBuf, Result<Prepared, ImportError>)> {
+    paths
+        .into_iter()
+        .map(|path| {
+            let prepared = read_file(&path);
+            (path, prepared)
+        })
+        .collect()
+}
+
+fn read_file(path: &Path) -> Result<Prepared, ImportError> {
+    let name = path.file_stem().map_or_else(|| tr("Картинка").to_owned(), |s| s.to_string_lossy().into_owned());
+    match import::load(path)? {
+        Imported::Raster(image) => {
+            // PNG и JPEG храним как есть, остальное — PNG
+            let raw = matches!(import::extension(path).as_deref(), Some("png" | "jpg" | "jpeg"));
+            let bytes = if raw { std::fs::read(path).ok() } else { None };
+            Ok(Prepared::Picture { asset: picture_asset(&name, &image, bytes)?, size: image.dimensions(), name })
+        }
+        Imported::Layered(doc) => {
+            let layer = |l: import::Layer| {
+                Ok(PsdLayer {
+                    asset: picture_asset(&l.name, &l.image, None)?,
+                    size: l.image.dimensions(),
+                    name: l.name,
+                    left: l.left,
+                    top: l.top,
+                    visible: l.visible,
+                    opacity: l.opacity,
+                    group: l.group,
+                })
+            };
+            let layers = doc.layers.into_iter().map(layer).collect::<Result<_, ImportError>>()?;
+            Ok(Prepared::Layered { name, groups: doc.groups, layers })
+        }
+        Imported::Svg(data) => {
+            let mut shapes = Vec::new();
+            svg_group(import::parse_svg(&data)?.root(), 1.0, &mut shapes);
+            Ok(Prepared::Vector { name, shapes })
+        }
+    }
+}
+
+/// Картинка документа. `encoded` — исходные байты PNG/JPEG, иначе кодируем в PNG.
+fn picture_asset(name: &str, image: &RgbaImage, encoded: Option<Vec<u8>>) -> Result<ImageAsset, ImportError> {
+    let bytes = match encoded {
+        Some(b) => b,
+        None => {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image
+                .write_to(&mut png, uare_ui::image::ImageFormat::Png)
+                .map_err(|e| ImportError::Decode(e.to_string()))?;
+            png.into_inner()
+        }
+    };
+    ud_io::decode_image(name, bytes, ud_io::MAX_IMAGE_SIDE).map_err(|e| ImportError::Decode(e.to_string()))
 }
 
 /// Папка для цепочки групп PSD `chain` внутри `root`. Слои группы в PSD идут подряд,

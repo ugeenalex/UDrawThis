@@ -34,7 +34,7 @@ pub fn show(app: &mut UDrawApp, ui: &mut egui::Ui) {
             app.after_change();
             app.info(format!("Новый файл {width} × {height}"));
         }
-        StartAction::Open(path) => app.open_path(&path),
+        StartAction::Open(path) => app.open_files(vec![path]),
         StartAction::Browse => app.open_dialog(),
         StartAction::ClearRecent => app.clear_recent(),
         StartAction::Close => app.start = None,

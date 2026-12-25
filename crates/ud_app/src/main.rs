@@ -22,6 +22,7 @@ mod i18n;
 mod icons;
 mod images;
 mod import;
+mod jobs;
 mod layers_panel;
 mod library;
 mod panels;

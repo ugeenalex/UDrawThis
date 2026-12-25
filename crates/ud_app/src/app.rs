@@ -66,6 +66,8 @@ pub struct UDrawApp {
     pub(crate) brushes_panel: BrushesPanel,
     /// Кисти, общие для всех документов.
     pub(crate) library: BrushLibrary,
+    /// Системные диалоги и работа с файлами в фоне.
+    pub(crate) jobs: crate::jobs::Jobs,
     /// Наборы Photoshop, которые читаются в фоне.
     pub(crate) abr_import: Option<crate::import::AbrImport>,
     pub(crate) color: ColorUi,
@@ -130,6 +132,7 @@ impl UDrawApp {
             layers_panel: LayersPanel::default(),
             brushes_panel: BrushesPanel::default(),
             library: BrushLibrary::open(&cc.egui_ctx),
+            jobs: crate::jobs::Jobs::new(&cc.egui_ctx),
             abr_import: None,
             color: ColorUi::default(),
             about: AboutWindow::new(&cc.egui_ctx),
@@ -450,7 +453,7 @@ impl UDrawApp {
         // Пока открыт вопрос о несохранённых изменениях, вкладки и файлы не трогаем:
         // ответ относится к вкладке, о которой спросили. Окну экспорта клавиши тоже не мешают:
         // «V» или Delete под ним сменили бы инструмент или удалили рисунок.
-        if self.pending.is_some() || self.export_dialog.open || self.recovery.asking() {
+        if self.pending.is_some() || self.export_dialog.open || self.recovery.asking() || self.jobs.busy() {
             return;
         }
         let typing = ctx.egui_wants_keyboard_input();
@@ -462,7 +465,7 @@ impl UDrawApp {
                 self.open_dialog();
             }
             if on(&sc::QUIT) {
-                self.request_quit(ctx);
+                self.request_quit();
             }
             return;
         }
@@ -484,7 +487,7 @@ impl UDrawApp {
             self.open_dialog();
         }
         if on(&sc::QUIT) {
-            self.request_quit(ctx);
+            self.request_quit();
         }
         if on(&sc::CLOSE_TAB) {
             self.request_close_tab(self.tabs.active());
@@ -671,10 +674,14 @@ impl UDrawApp {
     }
 
     fn handle_close_request(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.first_dirty_tab().is_some() {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
+            return;
+        }
+        // экспорт не бросаем на полуслове, а «Сохранить как…» ещё не записал рисунок
+        if self.jobs.busy() || self.first_dirty_tab().is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.pending.is_none() {
-                self.request_quit(ctx);
+            if self.pending.is_none() && !self.jobs.busy() {
+                self.request_quit();
             }
         }
     }
@@ -870,6 +877,7 @@ impl eframe::App for UDrawApp {
         self.autosave(&ctx);
         self.tick_library(&ctx);
         self.tick_abr(&ctx);
+        self.tick_jobs(&ctx, frame);
 
         let bar = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(16, 3));
         egui::Panel::top("menu").frame(bar(palette.bg)).show(ui, |ui| panels::menu_bar(self, ui));
@@ -887,6 +895,7 @@ impl eframe::App for UDrawApp {
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| crate::start::show(self, ui));
             self.about.ui(&ctx, self.canvas.backend().label());
             self.show_pending_dialog(&ctx);
+            self.jobs_overlay(&ctx);
             return;
         }
 
@@ -1000,6 +1009,7 @@ impl eframe::App for UDrawApp {
         }
         crate::export_dialog::window(self, &ctx);
         self.show_pending_dialog(&ctx);
+        self.jobs_overlay(&ctx);
         self.seal_ui_edit(&ctx);
     }
 }

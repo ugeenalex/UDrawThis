@@ -23,42 +23,40 @@ fn image_dialog() -> rfd::FileDialog {
 }
 
 impl UDrawApp {
-    /// Диалог выбора PNG/JPEG; картинка добавляется в документ (уменьшенной до `max_side`).
-    pub(crate) fn import_image(&mut self, max_side: u32) -> Option<ImageId> {
-        let path = image_dialog().pick_file()?;
-        self.read_picture(&path, max_side).map(|asset| self.doc.doc.add_image(asset))
+    /// Диалог выбора картинки: прочитанная (уменьшенной до `max_side`) попадает в `then`.
+    pub(crate) fn pick_picture(&mut self, max_side: u32, then: impl FnOnce(&mut Self, ImageAsset) + Send + 'static) {
+        self.jobs.ask("Открываю…", image_dialog(), rfd::FileDialog::pick_file, move |path| {
+            let asset = read_picture(&path, max_side);
+            Box::new(move |app, _| match asset {
+                Ok(asset) => then(app, asset),
+                Err(err) => app.error(err),
+            })
+        });
     }
 
     /// Несколько картинок для кистей; нечитаемые пропускаются. Вторым — имя их каталога.
-    pub(crate) fn pick_pictures(&mut self, max_side: u32) -> (Vec<ImageAsset>, String) {
-        let paths = image_dialog().pick_files().unwrap_or_default();
-        let dir = paths.first().and_then(|p| p.parent()?.file_name());
-        let dir = dir.map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        (paths.iter().filter_map(|p| self.read_picture(p, max_side)).collect(), dir)
-    }
-
-    fn read_picture(&mut self, path: &std::path::Path, max_side: u32) -> Option<ImageAsset> {
-        let name = path.file_stem().map_or_else(|| tr("Картинка").to_owned(), |s| s.to_string_lossy().into_owned());
-        // PNG и JPEG — как есть, остальные растровые форматы (общий импорт) — через PNG
-        let asset = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| {
-            let bytes = match uare_ui::import::extension(path).as_deref() {
-                Some("png" | "jpg" | "jpeg") => bytes,
-                _ => {
-                    let img = uare_ui::import::decode_raster(&bytes).map_err(|e| tr(e.message()).to_owned())?;
-                    let mut png = std::io::Cursor::new(Vec::new());
-                    img.write_to(&mut png, uare_ui::image::ImageFormat::Png).map_err(|e| e.to_string())?;
-                    png.into_inner()
+    pub(crate) fn pick_pictures(
+        &mut self,
+        max_side: u32,
+        then: impl FnOnce(&mut Self, Vec<ImageAsset>, String) + Send + 'static,
+    ) {
+        self.jobs.ask("Открываю…", image_dialog(), rfd::FileDialog::pick_files, move |paths| {
+            let dir = paths.first().and_then(|p| p.parent()?.file_name());
+            let dir = dir.map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let (mut assets, mut error) = (Vec::new(), None);
+            for path in &paths {
+                match read_picture(path, max_side) {
+                    Ok(asset) => assets.push(asset),
+                    Err(err) => error = Some(err),
                 }
-            };
-            ud_io::decode_image(&name, bytes, max_side).map_err(|e| e.to_string())
-        });
-        match asset {
-            Ok(asset) => Some(asset),
-            Err(err) => {
-                self.error(tf("Не удалось открыть картинку {}: {}", &[&path.display(), &err]));
-                None
             }
-        }
+            Box::new(move |app, _| {
+                then(app, assets, dir);
+                if let Some(err) = error {
+                    app.error(err);
+                }
+            })
+        });
     }
 
     /// «Добавить картинку» (в активный слой) или «Добавить референс» (новый
@@ -70,10 +68,15 @@ impl UDrawApp {
             self.error(tr("Выберите слой, в который вставить картинку"));
             return;
         }
-        let Some(image) = self.import_image(ud_io::MAX_IMAGE_SIDE) else { return };
+        self.pick_picture(ud_io::MAX_IMAGE_SIDE, move |app, asset| app.insert_picture(asset, target));
+    }
+
+    /// Картинка в слой `target` или, без него, новым референсом.
+    fn insert_picture(&mut self, asset: ImageAsset, target: Option<NodeId>) {
+        let (name, size) = (asset.name.clone(), asset.size());
+        let image = self.doc.doc.add_image(asset);
         let doc = &self.doc.doc;
-        let Some(asset) = doc.image(image) else { return };
-        let shape = picture_node(image, asset.name.clone(), asset.size(), doc.canvas.width, doc.canvas.height);
+        let shape = picture_node(image, name, size, doc.canvas.width, doc.canvas.height);
         let group = ud_tools::next_group();
         let layer = match target {
             Some(layer) => layer,
@@ -97,6 +100,26 @@ impl UDrawApp {
         self.tools.set_kind(ToolKind::Select);
         self.select(added);
     }
+}
+
+/// Картинка из файла (уменьшенной до `max_side`) или готовый текст ошибки.
+fn read_picture(path: &std::path::Path, max_side: u32) -> Result<ImageAsset, String> {
+    let name = path.file_stem().map_or_else(|| tr("Картинка").to_owned(), |s| s.to_string_lossy().into_owned());
+    // PNG и JPEG — как есть, остальные растровые форматы (общий импорт) — через PNG
+    let read = || {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let bytes = match uare_ui::import::extension(path).as_deref() {
+            Some("png" | "jpg" | "jpeg") => bytes,
+            _ => {
+                let img = uare_ui::import::decode_raster(&bytes).map_err(|e| tr(e.message()).to_owned())?;
+                let mut png = std::io::Cursor::new(Vec::new());
+                img.write_to(&mut png, uare_ui::image::ImageFormat::Png).map_err(|e| e.to_string())?;
+                png.into_inner()
+            }
+        };
+        ud_io::decode_image(&name, bytes, max_side).map_err(|e| e.to_string())
+    };
+    read().map_err(|err| tf("Не удалось открыть картинку {}: {}", &[&path.display(), &err]))
 }
 
 /// Прямоугольник с картинкой, вписанный в холст `width × height` по центру (без увеличения).
@@ -131,6 +154,24 @@ fn restyle(app: &UDrawApp, mut edit: impl FnMut(&Geometry, &mut Style)) -> Vec<B
             (new != *style).then(|| Box::new(SetStyle::new(id, new)) as Box<dyn Command>)
         })
         .collect()
+}
+
+/// Заливает выделенные фигуры картинкой; у залитых текстурой остаются цвет и его настройки.
+fn fill_with_picture(app: &mut UDrawApp, asset: ImageAsset) {
+    let size = asset.size();
+    let image = app.doc.doc.add_image(asset);
+    let [r, g, b, a] = app.settings.fill_color;
+    let commands = restyle(app, |geometry, style| {
+        let fitted = fitted_texture(image, size, geometry);
+        style.fill = Some(Paint::Texture(match style.fill.as_ref() {
+            Some(Paint::Texture(t)) => Texture { transform: fitted.transform, image, ..*t },
+            fill => {
+                let color = fill.and_then(Paint::preview_color).unwrap_or(ud_model::Rgba::new(r, g, b, a));
+                Texture { color, ..fitted }
+            }
+        }));
+    });
+    app.execute_all(commands, None);
 }
 
 /// Текстура по габаритам фигуры: картинка один раз накрывает её по большей стороне.
@@ -214,21 +255,8 @@ pub fn texture_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         widgets::prop_row(ui, label, |ui| ui.add(uare_ui::number::Slider::new(value, 0.0..=1.0).percent()));
     });
 
-    if pick && let Some(image) = app.import_image(TEXTURE_MAX_SIDE) {
-        let size = app.doc.doc.image(image).map_or((1, 1), ImageAsset::size);
-        let [r, g, b, a] = app.settings.fill_color;
-        let commands = restyle(app, |geometry, style| {
-            let fitted = fitted_texture(image, size, geometry);
-            style.fill = Some(Paint::Texture(match style.fill.as_ref() {
-                // замена картинки оставляет цвет и его настройки
-                Some(Paint::Texture(t)) => Texture { transform: fitted.transform, image, ..*t },
-                fill => {
-                    let color = fill.and_then(Paint::preview_color).unwrap_or(ud_model::Rgba::new(r, g, b, a));
-                    Texture { color, ..fitted }
-                }
-            }));
-        });
-        app.execute_all(commands, None);
+    if pick {
+        app.pick_picture(TEXTURE_MAX_SIDE, fill_with_picture);
         return;
     }
     if remove {

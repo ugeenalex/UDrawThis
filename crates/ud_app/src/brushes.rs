@@ -299,7 +299,9 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         }
         Some(Action::New(NewBrush::Abr)) => {
             let dialog = rfd::FileDialog::new().add_filter(tr("Кисти Photoshop"), &["abr"]);
-            app.import_abr(dialog.pick_files().unwrap_or_default());
+            app.jobs.ask("Открываю…", dialog, rfd::FileDialog::pick_files, |paths| {
+                Box::new(move |app, _| app.import_abr(paths))
+            });
         }
         Some(Action::New(new)) => {
             // новая кисть ложится рядом с текущей
@@ -307,14 +309,21 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 Some(Current::Library(id)) => app.library.doc().folder_of_brush(id).map(Place::Folder),
                 _ => None,
             };
-            let (defs, dir) = new_brushes(app, new);
+            if new == NewBrush::Image {
+                app.pick_pictures(crate::images::STAMP_MAX_SIDE, move |app, assets, dir| {
+                    let defs = stamp_brushes(app, assets);
+                    let place = if defs.len() > 1 { folder.or(Some(Place::New(dir))) } else { folder };
+                    add_brushes(app, defs, place);
+                });
+                return;
+            }
+            let defs = new_brushes(app, new);
             // рисунок, из которого сделана кисть, ею не обводится: выделение снимается,
             // и в списке видна новая кисть, а не обводка рисунка
             if new == NewBrush::Selection && !defs.is_empty() {
                 app.select(Vec::new());
             }
-            let place = if defs.len() > 1 { folder.or(Some(Place::New(dir))) } else { folder };
-            add_brushes(app, defs, place);
+            add_brushes(app, defs, folder);
         }
         Some(Action::Toggle(i)) => {
             let open = app.library.doc().brush_folders().get(i).is_some_and(|f| f.open);
@@ -812,31 +821,30 @@ fn new_button(ui: &mut egui::Ui, width: f32, has_selection: bool) -> Option<NewB
     new
 }
 
-/// Новые кисти и каталог, из которого взяты картинки.
-fn new_brushes(app: &mut UDrawApp, new: NewBrush) -> (Vec<BrushDef>, String) {
-    let (assets, dir) = match new {
-        NewBrush::Profile => {
-            return (vec![BrushDef::new(tr("Сужение"), BrushKind::default_profile())], String::new());
-        }
-        NewBrush::Calligraphic => {
-            return (vec![BrushDef::new(tr("Каллиграфия"), BrushKind::default_calligraphic())], String::new());
-        }
-        NewBrush::Image => app.pick_pictures(crate::images::STAMP_MAX_SIDE),
+/// Новая кисть, которой не нужны файлы.
+fn new_brushes(app: &mut UDrawApp, new: NewBrush) -> Vec<BrushDef> {
+    match new {
+        NewBrush::Profile => vec![BrushDef::new(tr("Сужение"), BrushKind::default_profile())],
+        NewBrush::Calligraphic => vec![BrushDef::new(tr("Каллиграфия"), BrushKind::default_calligraphic())],
         NewBrush::Selection => match selection_picture(app) {
-            Ok(asset) => (vec![asset], String::new()),
+            Ok(asset) => stamp_brushes(app, vec![asset]),
             Err(err) => {
                 app.error(tf("Не удалось сделать кисть: {}", &[&err]));
-                return Default::default();
+                Vec::new()
             }
         },
-        // наборы Photoshop читаются в фоне
-        NewBrush::Abr => return Default::default(),
-    };
+        // картинки и наборы Photoshop сначала выбирают в диалоге
+        NewBrush::Image | NewBrush::Abr => Vec::new(),
+    }
+}
+
+/// Текстурные кисти из картинок; сами картинки ложатся в библиотеку.
+fn stamp_brushes(app: &mut UDrawApp, assets: Vec<ImageAsset>) -> Vec<BrushDef> {
     let brush = |asset: ImageAsset| {
         let (name, size) = (asset.name.clone(), asset.size());
         BrushDef::new(name, BrushKind::default_stamp(app.library.add_image(asset), size))
     };
-    (assets.into_iter().map(brush).collect(), dir)
+    assets.into_iter().map(brush).collect()
 }
 
 /// Выделенный рисунок картинкой: векторы — в размере, которого хватит крупному мазку.

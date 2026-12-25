@@ -51,7 +51,7 @@ pub fn menu_bar(app: &mut UDrawApp, ui: &mut egui::Ui) {
             });
             ui.separator();
             if menu_item(ui, "Выход", &sc::QUIT.label()) {
-                app.request_quit(&ui.ctx().clone());
+                app.request_quit();
             }
         });
         ui.add_enabled_ui(work, |ui| {
@@ -140,7 +140,7 @@ fn recent_menu(app: &mut UDrawApp, ui: &mut egui::Ui) {
         });
     });
     if let Some(path) = open {
-        app.open_path(&path);
+        app.open_files(vec![path]);
     } else if clear {
         app.clear_recent();
     }

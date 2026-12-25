@@ -5,8 +5,20 @@ use crate::app::UDrawApp;
 use crate::doc_state::DocState;
 use crate::i18n::{tf, tr};
 use eframe::egui;
+use rfd::FileDialog;
 use std::path::{Path, PathBuf};
-use ud_export::{Exporter, UkeyExporter};
+use ud_model::Document;
+
+/// Прочитанный рисунок или текст ошибки.
+pub(crate) type Loaded = Result<Document, String>;
+
+fn read_doc(path: &Path) -> Loaded {
+    ud_io::load(path).map_err(|e| e.to_string())
+}
+
+pub(crate) fn read_docs(paths: Vec<PathBuf>) -> Vec<(PathBuf, Loaded)> {
+    paths.into_iter().map(|p| (read_doc(&p), p)).map(|(doc, path)| (path, doc)).collect()
+}
 
 /// Действие, которое ждёт решения о несохранённых изменениях активной вкладки.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,23 +29,43 @@ pub enum PendingAction {
     Quit,
 }
 
-fn udt_dialog() -> rfd::FileDialog {
-    rfd::FileDialog::new().add_filter(tr("Рисунок UDrawThis"), &[ud_io::EXTENSION])
+fn udt_dialog() -> FileDialog {
+    FileDialog::new().add_filter(tr("Рисунок UDrawThis"), &[ud_io::EXTENSION])
 }
 
 impl UDrawApp {
     /// «Открыть…»: можно выбрать несколько файлов, каждый — в своей вкладке.
     pub(crate) fn open_dialog(&mut self) {
-        if let Some(paths) = udt_dialog().pick_files() {
-            for path in paths {
-                self.open_path(&path);
-            }
+        self.jobs.ask("Открываю…", udt_dialog(), FileDialog::pick_files, |paths| {
+            let files = read_docs(paths);
+            Box::new(move |app, _| app.open_read(files))
+        });
+    }
+
+    /// Открывает файлы, прочитав их в фоне: в большом рисунке картинки распаковываются секунды.
+    pub(crate) fn open_files(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.jobs.run("Открываю…", move || {
+            let files = read_docs(paths);
+            Box::new(move |app, _| app.open_read(files))
+        });
+    }
+
+    pub(crate) fn open_read(&mut self, files: Vec<(PathBuf, Loaded)>) {
+        for (path, loaded) in files {
+            self.open_loaded(&path, || loaded);
         }
     }
 
     /// Открывает файл во вкладке: уже открытый — переключением на его вкладку,
     /// заглушка под стартовым экраном заменяется.
     pub(crate) fn open_path(&mut self, path: &Path) {
+        self.open_loaded(path, || read_doc(path));
+    }
+
+    fn open_loaded(&mut self, path: &Path, load: impl FnOnce() -> Loaded) {
         if uare_ui::import::extension(path).as_deref() == Some("abr") {
             self.import_abr(vec![path.to_owned()]);
             return;
@@ -44,7 +76,7 @@ impl UDrawApp {
             self.switch_tab(i);
             return;
         }
-        match ud_io::load(&path) {
+        match load() {
             Ok(doc) => {
                 let opened = DocState::opened(doc, path.clone());
                 self.add_doc(opened);
@@ -79,7 +111,7 @@ impl UDrawApp {
     }
 
     /// Выход: спрашивает о каждой вкладке с несохранёнными изменениями.
-    pub(crate) fn request_quit(&mut self, ctx: &egui::Context) {
+    pub(crate) fn request_quit(&mut self) {
         self.finish_tool();
         match self.first_dirty_tab() {
             Some(i) => {
@@ -88,23 +120,44 @@ impl UDrawApp {
             }
             None => {
                 self.allow_close = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.jobs.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
     }
 
-    /// Сохраняет; возвращает `true`, если документ записан.
-    pub(crate) fn save(&mut self) -> bool {
+    pub(crate) fn save(&mut self) {
+        self.save_then(None);
+    }
+
+    pub(crate) fn save_as(&mut self) {
+        self.save_as_then(None);
+    }
+
+    /// Сохраняет и, если документ записан, продолжает отложенное действие.
+    fn save_then(&mut self, next: Option<PendingAction>) {
         match self.doc.path.clone() {
-            Some(path) => self.save_to(&path),
-            None => self.save_as(),
+            Some(path) => {
+                if self.save_to(&path)
+                    && let Some(action) = next
+                {
+                    self.proceed(action);
+                }
+            }
+            None => self.save_as_then(next),
         }
     }
 
-    pub(crate) fn save_as(&mut self) -> bool {
+    fn save_as_then(&mut self, next: Option<PendingAction>) {
         let name = format!("{}.{}", self.doc.display_name(), ud_io::EXTENSION);
-        let Some(path) = udt_dialog().set_file_name(name).save_file() else { return false };
-        self.save_to(&with_extension(path, ud_io::EXTENSION))
+        self.jobs.ask("Сохраняю…", udt_dialog().set_file_name(name), FileDialog::save_file, move |path| {
+            Box::new(move |app, _| {
+                if app.save_to(&with_extension(path, ud_io::EXTENSION))
+                    && let Some(action) = next
+                {
+                    app.proceed(action);
+                }
+            })
+        });
     }
 
     fn save_to(&mut self, path: &Path) -> bool {
@@ -126,26 +179,6 @@ impl UDrawApp {
             }
             Err(err) => {
                 self.error(format!("Не удалось сохранить {}: {err}", path.display()));
-                false
-            }
-        }
-    }
-
-    /// Экспорт в .ukey с выбором файла.
-    /// `.ukey` с частями рядом; `true` — записано. Путь запоминается для повторного экспорта.
-    pub(crate) fn export_ukey_to(&mut self, path: &Path) -> bool {
-        self.finish_tool();
-        match UkeyExporter::default().export(&self.doc.doc, path) {
-            Ok(report) => {
-                if self.doc.doc.export.ukey.as_deref() != Some(path) {
-                    self.doc.doc.export.ukey = Some(path.to_owned());
-                    self.doc.mark_meta_dirty();
-                }
-                self.info(format!("Экспорт в {}: {}", path.display(), report.summary()));
-                true
-            }
-            Err(err) => {
-                self.error(format!("Экспорт в .ukey не удался: {err}"));
                 false
             }
         }
@@ -175,21 +208,19 @@ impl UDrawApp {
         });
         let Some(choice) = choice else { return };
         self.pending = None;
-        let proceed = match choice {
-            Choice::Save => self.save(),
-            Choice::Discard => true,
-            Choice::Cancel => false,
-        };
-        if !proceed {
-            return;
+        match choice {
+            Choice::Save => self.save_then(Some(action)),
+            Choice::Discard => self.proceed(action),
+            Choice::Cancel => {}
         }
-        match action {
-            PendingAction::CloseTab => self.close_active_tab(),
-            PendingAction::Quit => {
-                // Решение принято — вкладка больше не мешает выходу, спрашиваем о следующей.
-                self.close_active_tab();
-                self.request_quit(ctx);
-            }
+    }
+
+    /// Решение о несохранённых изменениях активной вкладки принято.
+    fn proceed(&mut self, action: PendingAction) {
+        self.close_active_tab();
+        if action == PendingAction::Quit {
+            // эта вкладка выходу больше не мешает, спрашиваем о следующей
+            self.request_quit();
         }
     }
 }
