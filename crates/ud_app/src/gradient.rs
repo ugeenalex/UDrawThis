@@ -91,10 +91,16 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         Some(PickTarget::Stop { target: t, index }) if t == target => Some(index),
         _ => None,
     };
-    widgets::section(
+    // раскрыта и тогда, когда градиент у другой цели: заливки или обводки
+    let applied = app.selected_shapes().iter().filter_map(|&id| app.doc.doc.shape(id)).any(|(_, style)| {
+        let stroke = style.stroke.as_ref().map(|s| &s.paint);
+        [style.fill.as_ref(), stroke].into_iter().flatten().any(|p| p.gradient().is_some())
+    });
+    widgets::section_when(
         ui,
         "gradient",
         tr("Градиент"),
+        (&app.selection, applied),
         |ui| {
             uare_ui::controls::help(
                 ui,

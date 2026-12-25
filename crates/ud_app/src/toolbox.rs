@@ -6,7 +6,7 @@ use ud_tools::{
 };
 
 /// Инструменты на панели. Рука (панорама) не меняет документ и живёт в холсте.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolKind {
     Select,
     Nodes,

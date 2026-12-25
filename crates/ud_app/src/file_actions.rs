@@ -34,6 +34,10 @@ impl UDrawApp {
     /// Открывает файл во вкладке: уже открытый — переключением на его вкладку,
     /// заглушка под стартовым экраном заменяется.
     pub(crate) fn open_path(&mut self, path: &Path) {
+        if uare_ui::import::extension(path).as_deref() == Some("abr") {
+            self.import_abr(vec![path.to_owned()]);
+            return;
+        }
         let path = canonical(path).unwrap_or_else(|| path.to_owned());
         if let Some(i) = self.tab_with_path(&path) {
             self.start = None;

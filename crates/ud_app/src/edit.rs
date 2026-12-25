@@ -425,12 +425,12 @@ pub(crate) fn item(ui: &mut egui::Ui, enabled: bool, text: &str, shortcut: &str)
 
 /// Отменить/Повторить с подписью последнего действия.
 pub fn history_items(app: &mut UDrawApp, ui: &mut egui::Ui) {
-    let undo = app.doc.history.undo_label().map(|l| tf("Отменить {}", &[&tr(l)]));
+    let undo = app.undo_label().map(|l| tf("Отменить {}", &[&tr(l)]));
     let text = undo.as_deref().unwrap_or_else(|| tr("Отменить"));
     if uare_ui::menu::action(ui, undo.is_some(), text, &sc::UNDO).clicked() {
         app.undo();
     }
-    let redo = app.doc.history.redo_label().map(|l| tf("Повторить {}", &[&tr(l)]));
+    let redo = app.redo_label().map(|l| tf("Повторить {}", &[&tr(l)]));
     let text = redo.as_deref().unwrap_or_else(|| tr("Повторить"));
     if uare_ui::menu::action(ui, redo.is_some(), text, &sc::REDO).clicked() {
         app.redo();

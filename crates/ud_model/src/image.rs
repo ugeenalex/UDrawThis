@@ -105,6 +105,60 @@ impl Pixels {
         }
         Self::new(self.width, self.height, data).expect("тот же размер, что у исходника")
     }
+
+    /// Рисунок картинки светотенью на цвете `rgb`: светлое место осветляет его, тёмное —
+    /// затемняет, прозрачное считается белым. Средняя яркость картинки даёт сам цвет, контраст
+    /// растянут, поэтому `strength` 1 — до белого и чёрного у любой картинки. Непрозрачна.
+    #[must_use]
+    pub fn embossed(&self, rgb: [f32; 3], strength: f32) -> Self {
+        /// Почти ровную картинку растягивать сильнее нельзя: проступит шум сжатия.
+        const MAX_GAIN: f32 = 6.0;
+        let value = |px: &[u8; 4]| {
+            let [r, g, b, a] = px.map(u32::from);
+            // яркость Rec. 709 в целых; сумма не больше 255 · 1024
+            #[allow(clippy::cast_possible_truncation)]
+            let v = ((218 * r + 732 * g + 74 * b) >> 10) as u8;
+            // цвет премультиплицирован, белый фон добавляет 255 − α
+            #[allow(clippy::cast_possible_truncation)]
+            v.saturating_add((255 - a) as u8)
+        };
+        let pixels = self.data.as_chunks::<4>().0;
+        let mut counts = [0_u32; 256];
+        for px in pixels {
+            counts[usize::from(value(px))] += 1;
+        }
+        // Счётчики — до десятков миллионов, точности f64 хватает.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let mean = {
+            let sum: f64 = counts.iter().enumerate().map(|(v, &n)| v as f64 * f64::from(n)).sum();
+            (sum / pixels.len().max(1) as f64 / 255.0) as f32
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let level = |v: usize| v as f32 / 255.0 - mean;
+        // размах без 2 % самых крайних точек
+        let mut order: Vec<usize> = (0..256).collect();
+        order.sort_by(|&a, &b| level(b).abs().total_cmp(&level(a).abs()));
+        let mut rest = pixels.len() / 50;
+        let edge = order.into_iter().find(|&v| {
+            let n = counts[v] as usize;
+            let found = n > rest;
+            rest = rest.saturating_sub(n);
+            found
+        });
+        let gain = (1.0 / edge.map_or(1.0, |v| level(v).abs()).max(1e-3)).min(MAX_GAIN);
+        let lut: Vec<[u8; 4]> = (0..256)
+            .map(|v| {
+                let d = (level(v) * gain).clamp(-1.0, 1.0) * strength.clamp(0.0, 1.0);
+                let target = if d > 0.0 { 1.0 } else { 0.0 };
+                // Значения уже в 0..=255.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let [r, g, b] = rgb.map(|c| ((c + (target - c) * d.abs()).clamp(0.0, 1.0) * 255.0).round() as u8);
+                [r, g, b, 255]
+            })
+            .collect();
+        let data = pixels.iter().flat_map(|px| lut[usize::from(value(px))]).collect();
+        Self::new(self.width, self.height, data).expect("тот же размер, что у исходника")
+    }
 }
 
 /// Картинка документа. Пиксели и файл не попадают в RON: `ud_io` пишет файл
@@ -145,6 +199,20 @@ mod tests {
         let b = Pixels::new(1, 1, vec![255, 255, 255, 255]).unwrap();
         assert_ne!(a.key(), b.key());
         assert_eq!(a.clone().key(), a.key());
+    }
+
+    #[test]
+    fn emboss_keeps_the_colour_on_average_and_stretches_contrast() {
+        // слабая рябь вокруг серого
+        let data = [120, 136].into_iter().flat_map(|v| [v, v, v, 255]).collect();
+        let px = Pixels::new(2, 1, data).unwrap();
+        assert_eq!(px.embossed([1.0, 0.5, 0.0], 0.0).data(), &[255, 128, 0, 255, 255, 128, 0, 255]);
+        let strong = px.embossed([0.5, 0.5, 0.5], 1.0);
+        let (dark, light) = (strong.data()[0], strong.data()[4]);
+        assert!(dark < 110 && light > 145 && (i32::from(dark) + i32::from(light) - 255).abs() < 4, "{dark} {light}");
+        // чёрный отпечаток на прозрачном: краска темнее, пустое место светлее
+        let print = Pixels::new(2, 1, vec![0, 0, 0, 255, 0, 0, 0, 0]).unwrap().embossed([0.0, 0.0, 1.0], 1.0);
+        assert_eq!(print.data(), &[0, 0, 0, 255, 255, 255, 255, 255]);
     }
 
     #[test]

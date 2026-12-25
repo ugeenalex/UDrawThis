@@ -1,7 +1,7 @@
 use crate::i18n::tr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use ud_model::{BrushDef, Canvas, Document, History};
+use ud_model::{Canvas, Document, History};
 
 /// Открытый документ вместе с историей и путём файла.
 #[derive(Debug)]
@@ -31,7 +31,8 @@ fn next_untitled() -> u32 {
 impl Default for DocState {
     fn default() -> Self {
         Self {
-            doc: Document::default(),
+            // кисти — в библиотеке, рисунок хранит только использованные
+            doc: Document::with_defaults(Canvas::default(), "Слой 1", Vec::new()),
             history: History::default(),
             path: None,
             meta_dirty: false,
@@ -42,11 +43,10 @@ impl Default for DocState {
 }
 
 impl DocState {
-    /// Новый документ с заданным холстом (стартовый экран): имена слоя и кистей на языке интерфейса.
+    /// Новый документ с заданным холстом (стартовый экран): имя слоя на языке интерфейса.
     #[must_use]
     pub fn new_sized(canvas: Canvas) -> Self {
-        let brushes = BrushDef::defaults_named(tr("Сужение"), tr("Каллиграфия"));
-        let doc = Document::with_defaults(canvas, &format!("{} 1", tr("Слой")), brushes);
+        let doc = Document::with_defaults(canvas, &format!("{} 1", tr("Слой")), Vec::new());
         Self { doc, untitled: next_untitled(), ..Self::default() }
     }
 

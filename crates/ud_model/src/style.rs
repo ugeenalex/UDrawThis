@@ -287,13 +287,36 @@ pub struct Texture {
     pub transform: Affine,
     /// Непрозрачность 0..=1.
     pub opacity: f32,
+    /// Рисунок картинки ложится светотенью на цвет `color`, а свои цвета не показывает.
+    #[serde(default)]
+    pub tinted: bool,
+    #[serde(default = "Texture::default_color")]
+    pub color: Rgba,
+    /// Насколько рисунок виден на цвете, 0..=1.
+    #[serde(default = "Texture::default_strength")]
+    pub strength: f32,
 }
 
 impl Texture {
+    const fn default_color() -> Rgba {
+        Rgba::new(0.6, 0.6, 0.6, 1.0)
+    }
+
+    const fn default_strength() -> f32 {
+        0.5
+    }
+
     /// Текстура с левым верхним углом картинки в `origin` и масштабом `scale`.
     #[must_use]
     pub fn at(image: ImageId, origin: Point, scale: f64) -> Self {
-        Self { image, transform: Affine::translate(origin.to_vec2()) * Affine::scale(scale), opacity: 1.0 }
+        Self {
+            image,
+            transform: Affine::translate(origin.to_vec2()) * Affine::scale(scale),
+            opacity: 1.0,
+            tinted: false,
+            color: Self::default_color(),
+            strength: Self::default_strength(),
+        }
     }
 
     /// Средний масштаб (корень из площади преобразования).

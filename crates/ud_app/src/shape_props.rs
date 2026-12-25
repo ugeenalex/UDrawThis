@@ -40,12 +40,16 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 ),
             );
         };
-        widgets::section(ui, "shape", tr("Фигура"), help, |ui| selected(app, ui, id, &prim));
+        // скругление, стороны и лучи — то, что в фигуре настроено; у простого прямоугольника нечего
+        let applied =
+            matches!(prim, Primitive::Polygon { .. }) || (0..prim.corner_count()).any(|i| prim.corner_radius(i) > 0.0);
+        widgets::section_when(ui, "shape", tr("Фигура"), (id, applied), help, |ui| selected(app, ui, id, &prim));
     } else if matches!(kind, ToolKind::Rectangle | ToolKind::Triangle) {
         let help = |ui: &mut egui::Ui| {
             uare_ui::controls::help(ui, tr("Параметры новых фигур. «Сжатие» больше нуля — звезда."));
         };
-        widgets::section(ui, "shape", tr("Фигура"), help, |ui| defaults(app, ui, kind));
+        // выбранный инструмент и есть то, что сейчас настраивают
+        widgets::section_when(ui, "shape", tr("Фигура"), (kind, true), help, |ui| defaults(app, ui, kind));
     }
 }
 

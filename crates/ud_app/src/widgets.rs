@@ -83,6 +83,18 @@ pub fn section(
     uare_ui::controls::card(ui, id, title, buttons, body);
 }
 
+/// Раздел, раскрытый, только пока его свойство `applied` есть у выделенного `scope`.
+pub fn section_when(
+    ui: &mut egui::Ui,
+    id: &str,
+    title: &str,
+    (scope, applied): (impl std::hash::Hash + std::fmt::Debug, bool),
+    buttons: impl FnOnce(&mut egui::Ui),
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    uare_ui::controls::card_when(ui, id, title, (scope, applied), buttons, body);
+}
+
 /// Строка свойства (`uare_ui::widgets::row`): подпись в колонке 104, справа содержимое.
 pub fn prop_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     uare_ui::widgets::row(ui, label, add)

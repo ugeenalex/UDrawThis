@@ -350,6 +350,7 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                 );
             }
             crate::gradient::section(app, ui);
+            crate::images::texture_section(app, ui);
             crate::pathfinder::section(app, ui);
             // маска и эффекты выбранного слоя — последними карточками
             crate::effects_ui::mask_section(app, ui);
@@ -375,7 +376,8 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
             );
             color::paint_swatch(ui.painter(), rect, edit.color(target), 4.0);
             let p = theme::palette(ui.ctx());
-            // Текстурную заливку видно по значку: цвет под ним — тот, что вернётся при выборе цвета.
+            // Текстурную заливку видно по значку: цвет под ним — её цвет, а у картинки в своих
+            // цветах — тот, что вернётся при выборе.
             if target == ColorTarget::Fill && crate::images::first_texture(app).is_some() {
                 let mark = egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0));
                 ui.painter().rect_filled(mark.expand(2.0), 3.0, p.panel);

@@ -36,6 +36,8 @@ pub const REFERENCE: ImageSource<'static> = include_image!("../../../assets/icon
 pub const GRADIENT: ImageSource<'static> = include_image!("../../../assets/icons/gradient.svg");
 pub const TEXTURE: ImageSource<'static> = include_image!("../../../assets/icons/texture.svg");
 pub const PALETTE: ImageSource<'static> = include_image!("../../../assets/icons/palette.svg");
+/// Книги на полке: взять кисть из рисунка в библиотеку.
+pub const LIBRARY: ImageSource<'static> = include_image!("../../../assets/icons/books.svg");
 pub const BRUSH: ImageSource<'static> = include_image!("../../../assets/icons/brush.svg");
 pub const UNION: ImageSource<'static> = include_image!("../../../assets/icons/layers-union.svg");
 pub const SUBTRACT: ImageSource<'static> = include_image!("../../../assets/icons/layers-subtract.svg");

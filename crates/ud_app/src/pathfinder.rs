@@ -155,10 +155,12 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         return;
     }
     let mut chosen = None;
-    widgets::section(
+    // операция ничего не оставляет на объекте: раскрывают вручную
+    widgets::section_when(
         ui,
         "pathfinder",
         tr("Обработка контуров"),
+        (&app.selection, false),
         |ui| {
             uare_ui::controls::help(ui, tr("Результат берёт оформление верхней фигуры, при вычитании — нижней"));
         },

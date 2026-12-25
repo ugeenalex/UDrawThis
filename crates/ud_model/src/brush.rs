@@ -119,9 +119,27 @@ pub struct BrushFolder {
 pub struct BrushDef {
     pub name: String,
     pub kind: BrushKind,
+    /// Одинаков у кисти библиотеки и её копий в документах: ключ [`BrushId`] у каждого
+    /// документа свой. 0 — кисть из файла, сделанного до библиотеки.
+    #[serde(default)]
+    pub uid: u64,
 }
 
 impl BrushDef {
+    #[must_use]
+    pub fn new(name: impl Into<String>, kind: BrushKind) -> Self {
+        Self { name: name.into(), kind, uid: 0 }
+    }
+
+    /// Та же кисть, но с картинкой `image` (документа, куда её переносят).
+    #[must_use]
+    pub fn with_image(mut self, image: ImageId) -> Self {
+        if let BrushKind::Stamp { image: slot, .. } = &mut self.kind {
+            *slot = image;
+        }
+        self
+    }
+
     /// Кисти нового документа.
     #[must_use]
     pub fn defaults() -> Vec<Self> {
@@ -132,8 +150,8 @@ impl BrushDef {
     #[must_use]
     pub fn defaults_named(profile: &str, calligraphic: &str) -> Vec<Self> {
         vec![
-            Self { name: profile.into(), kind: BrushKind::default_profile() },
-            Self { name: calligraphic.into(), kind: BrushKind::default_calligraphic() },
+            Self::new(profile, BrushKind::default_profile()),
+            Self::new(calligraphic, BrushKind::default_calligraphic()),
         ]
     }
 }

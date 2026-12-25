@@ -3,7 +3,7 @@
 
 use crate::app::UDrawApp;
 use ud_model::command::SetStyle;
-use ud_model::{Command, Paint, Rgba, StrokeAlign, StrokeStyle, Style};
+use ud_model::{Command, Paint, Rgba, StrokeAlign, StrokeStyle, Style, Texture};
 
 /// Какой цвет правят квадраты цвета и образцы: заливку или обводку.
 pub use ud_model::PaintTarget as ColorTarget;
@@ -23,9 +23,10 @@ fn rgba([r, g, b, a]: [f32; 4]) -> Paint {
     Paint::Solid(Rgba::new(r, g, b, a))
 }
 
-/// Цвет сплошной краски; у текстуры цвета нет.
+/// Цвет сплошной краски или текстуры на цвете; у картинки в своих цветах его нет.
 fn components(paint: &Paint) -> Option<[f32; 4]> {
-    paint.solid().map(|c| [c.r, c.g, c.b, c.a])
+    let tint = paint.texture().filter(|t| t.tinted).map(|t| t.color);
+    paint.solid().or(tint).map(|c| [c.r, c.g, c.b, c.a])
 }
 
 impl Appearance {
@@ -79,10 +80,16 @@ impl Appearance {
     }
 
     /// Переносит на стиль только поля, изменённые относительно `before`.
-    /// Выбранный цвет заменяет и текстуру: как в Illustrator, образец перекрашивает заливку.
+    /// Выбранный цвет красит текстуру на цвете, а картинку в своих цветах заменяет.
     fn apply_diff(&self, before: &Self, style: &mut Style, template: &StrokeStyle) {
         if self.fill != before.fill || self.fill_color != before.fill_color {
-            style.fill = self.fill.then(|| rgba(self.fill_color));
+            style.fill = self.fill.then(|| match style.fill.as_ref().and_then(Paint::texture).filter(|t| t.tinted) {
+                Some(t) => {
+                    let [r, g, b, a] = self.fill_color;
+                    Paint::Texture(Texture { color: Rgba::new(r, g, b, a), ..t })
+                }
+                None => rgba(self.fill_color),
+            });
         }
         if self.stroke != before.stroke {
             let base = style.stroke.take().unwrap_or_else(|| template.clone());

@@ -2,6 +2,8 @@
 //! `assets/` — исходными файлами картинок (`assets/<ключ>.<png|jpg>`).
 //! Версия схемы хранится в заголовке; файл более новой версии не открывается.
 
+pub mod abr;
+
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fs::{self, File};
@@ -69,6 +71,26 @@ pub fn decode_image(name: &str, bytes: Vec<u8>, max_side: u32) -> Result<ImageAs
     Ok(ImageAsset::new(name, ext, source, premultiplied(&decoded.into_rgba8())))
 }
 
+/// Картинка документа из маски краски (отпечаток кисти): чёрная, непрозрачна там, где 255.
+pub fn mask_image(name: &str, width: u32, height: u32, mask: &[u8], max_side: u32) -> Result<ImageAsset, IoError> {
+    let mask = image::GrayImage::from_fn(width, height, |x, y| {
+        let i = y as usize * width as usize + x as usize;
+        image::Luma([mask.get(i).copied().unwrap_or(0)])
+    });
+    // уменьшается маска, а не готовая картинка: сжимать PNG из миллионов точек незачем
+    let mask = if width.max(height) > max_side {
+        image::DynamicImage::from(mask).resize(max_side, max_side, image::imageops::FilterType::Triangle).into_luma8()
+    } else {
+        mask
+    };
+    let img = image::RgbaImage::from_fn(mask.width(), mask.height(), |x, y| {
+        image::Rgba([0, 0, 0, mask.get_pixel(x, y).0[0]])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png)?;
+    decode_image(name, png.into_inner(), max_side)
+}
+
 /// RGBA8 с премультиплицированной альфой: так пиксели читают оба рендера без копий.
 fn premultiplied(rgba: &image::RgbaImage) -> Pixels {
     let mut data = rgba.as_raw().clone();
@@ -98,20 +120,28 @@ struct FileIn {
 }
 
 /// Сохраняет атомарно: пишет во временный файл рядом и переименовывает.
+/// Картинки и кисти, от которых отказались (отменённая вставка, удалённая фигура), в файл не идут.
 pub fn save(doc: &Document, path: &Path) -> Result<(), IoError> {
-    // Картинки, от которых отказались (отменённая вставка, удалённая фигура), в файл не идут.
-    let doc = doc.without_unused_images();
+    write(&doc.without_unused(), path)
+}
+
+/// Сохраняет библиотеку кистей: все кисти, хотя фигур с ними в ней нет.
+pub fn save_library(doc: &Document, path: &Path) -> Result<(), IoError> {
+    write(&doc.without_unused_images(), path)
+}
+
+fn write(doc: &Document, path: &Path) -> Result<(), IoError> {
     let body = ron::ser::to_string_pretty(
         &FileOut {
             format_version: FORMAT_VERSION,
             generator: Cow::Borrowed(concat!("UDrawThis ", env!("CARGO_PKG_VERSION"))),
-            document: &doc,
+            document: doc,
         },
         ron::ser::PrettyConfig::default(),
     )?;
 
     let tmp = tmp_path(path);
-    let result = write_zip(&tmp, &body, &doc).and_then(|()| fs::rename(&tmp, path).map_err(IoError::from));
+    let result = write_zip(&tmp, &body, doc).and_then(|()| fs::rename(&tmp, path).map_err(IoError::from));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }

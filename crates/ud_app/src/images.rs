@@ -9,11 +9,14 @@ use crate::toolbox::ToolKind;
 use crate::widgets;
 use eframe::egui;
 use ud_model::command::{AddNode, SetStyle};
-use ud_model::kurbo::{Rect, Shape};
-use ud_model::{Command, Geometry, ImageId, Node, NodeId, Paint, Primitive, Style, Texture};
+use ud_model::kurbo::{Point, Rect, Shape};
+use ud_model::{Command, Geometry, ImageAsset, ImageId, Node, NodeId, Paint, Primitive, Style, Texture};
 
 /// Большая сторона штампа текстурной кисти: штампов на мазке сотни, крупнее не нужно.
 pub const STAMP_MAX_SIDE: u32 = 512;
+
+/// Большая сторона текстуры заливки: рисунок на цвете пересчитывается при каждой правке.
+const TEXTURE_MAX_SIDE: u32 = 2048;
 
 fn image_dialog() -> rfd::FileDialog {
     rfd::FileDialog::new().add_filter(tr("Картинки"), uare_ui::import::RASTER)
@@ -23,18 +26,18 @@ impl UDrawApp {
     /// Диалог выбора PNG/JPEG; картинка добавляется в документ (уменьшенной до `max_side`).
     pub(crate) fn import_image(&mut self, max_side: u32) -> Option<ImageId> {
         let path = image_dialog().pick_file()?;
-        self.load_image(&path, max_side)
+        self.read_picture(&path, max_side).map(|asset| self.doc.doc.add_image(asset))
     }
 
-    /// То же для нескольких файлов сразу; нечитаемые пропускаются. Вторым — имя их каталога.
-    pub(crate) fn import_images(&mut self, max_side: u32) -> (Vec<ImageId>, String) {
+    /// Несколько картинок для кистей; нечитаемые пропускаются. Вторым — имя их каталога.
+    pub(crate) fn pick_pictures(&mut self, max_side: u32) -> (Vec<ImageAsset>, String) {
         let paths = image_dialog().pick_files().unwrap_or_default();
         let dir = paths.first().and_then(|p| p.parent()?.file_name());
         let dir = dir.map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        (paths.iter().filter_map(|p| self.load_image(p, max_side)).collect(), dir)
+        (paths.iter().filter_map(|p| self.read_picture(p, max_side)).collect(), dir)
     }
 
-    fn load_image(&mut self, path: &std::path::Path, max_side: u32) -> Option<ImageId> {
+    fn read_picture(&mut self, path: &std::path::Path, max_side: u32) -> Option<ImageAsset> {
         let name = path.file_stem().map_or_else(|| tr("Картинка").to_owned(), |s| s.to_string_lossy().into_owned());
         // PNG и JPEG — как есть, остальные растровые форматы (общий импорт) — через PNG
         let asset = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| {
@@ -50,7 +53,7 @@ impl UDrawApp {
             ud_io::decode_image(&name, bytes, max_side).map_err(|e| e.to_string())
         });
         match asset {
-            Ok(asset) => Some(self.doc.doc.add_image(asset)),
+            Ok(asset) => Some(asset),
             Err(err) => {
                 self.error(tf("Не удалось открыть картинку {}: {}", &[&path.display(), &err]));
                 None
@@ -137,7 +140,7 @@ fn fitted_texture(image: ImageId, (w, h): (u32, u32), geometry: &Geometry) -> Te
     Texture::at(image, bounds.origin(), if scale > 1e-6 { scale } else { 1.0 })
 }
 
-/// Секция «Текстура» в «Свойствах»: заливка картинкой и её масштаб, поворот, непрозрачность.
+/// Карточка «Текстура»: заливка картинкой в своих цветах или рисунком на выбранном цвете.
 pub fn texture_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     if !app.selection.iter().any(|&id| app.doc.doc.is_editable(id)) {
         return;
@@ -145,93 +148,111 @@ pub fn texture_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let current = first_texture(app);
     let mut pick = false;
     let mut remove = false;
-    // Масштаб (доля), поворот (°) и непрозрачность после правки в полях.
-    let mut edited: Option<(f64, f64, f32)> = None;
-    widgets::section(
-        ui,
-        "texture",
-        tr("Текстура"),
-        |_| {},
-        |ui| {
-            let Some(texture) = current else {
-                // как у градиента: кнопка по ширине полей вместо подсказки
-                widgets::prop_row(ui, "", |ui| {
-                    let button = egui::Button::image_and_text(
-                        uare_ui::icons::image(icons::TEXTURE, ui),
-                        tr("Залить картинкой…"),
-                    );
-                    let size = egui::Vec2::new(uare_ui::widgets::grid_span(ui), theme::FIELD_HEIGHT);
-                    if ui.add_sized(size, button).clicked() {
-                        pick = true;
-                    }
-                });
-                return;
-            };
-            let name = app.doc.doc.image(texture.image).map_or("", |a| a.name.as_str()).to_owned();
-            widgets::prop_row(ui, tr("Картинка"), |ui| {
-                // имя по ширине полей (обрезается многоточием), «заменить» — у края поля, корзина — в конце строки
-                let gap = ui.spacing().item_spacing.x;
-                let w = (uare_ui::widgets::grid_span(ui) - theme::ICON_BUTTON - gap).max(20.0);
-                let text = theme::palette(ui.ctx()).text;
-                let shown = uare_ui::widgets::label_truncated(ui, &name, w, text).rect.width();
-                ui.add_space((w - shown - gap).max(0.0));
-                if widgets::icon_button(ui, uare_ui::icons::REPLACE, true, tr("Заменить картинку…")).clicked()
-                {
-                    pick = true;
-                }
-                ui.add_space((uare_ui::number::SLOT + 4.0 - theme::ICON_BUTTON).max(0.0) + gap);
-                if widgets::icon_button(ui, icons::TRASH, true, tr("Убрать текстуру")).clicked() {
-                    remove = true;
-                }
+    let mut edited = current;
+    let help = |ui: &mut egui::Ui| {
+        uare_ui::controls::help(
+            ui,
+            tr(
+                "Картинка повторяется по всей заливке. «Цвет» включён — от неё остаётся рисунок светотенью на выбранном цвете, «Насыщенность» — насколько он виден; выключен — свои цвета картинки.",
+            ),
+        );
+    };
+    let scope = (&app.selection, current.is_some());
+    widgets::section_when(ui, "texture", tr("Текстура"), scope, help, |ui| {
+        let Some(texture) = &mut edited else {
+            // как у градиента: кнопка по ширине полей вместо подсказки
+            widgets::prop_row(ui, "", |ui| {
+                let button =
+                    egui::Button::image_and_text(uare_ui::icons::image(icons::TEXTURE, ui), tr("Залить картинкой…"));
+                let size = egui::Vec2::new(uare_ui::widgets::grid_span(ui), theme::FIELD_HEIGHT);
+                pick |= ui.add_sized(size, button).clicked();
             });
-            let mut scale = texture.scale() * 100.0;
-            let mut rotation = texture.rotation_deg();
-            let mut opacity = texture.opacity * 100.0;
-            let changed = [
-                widgets::prop_row(ui, tr("Масштаб"), |ui| {
-                    let col = uare_ui::widgets::field_w(ui);
-                    ui.add(widgets::value_field(&mut scale, 1.0..=10_000.0).suffix(" %").max_decimals(1).column(col))
-                        .changed()
-                }),
-                widgets::prop_row(ui, tr("Поворот"), |ui| {
-                    let col = uare_ui::widgets::field_w(ui);
-                    ui.add(widgets::value_field(&mut rotation, -180.0..=180.0).suffix(" °").max_decimals(1).column(col))
-                        .changed()
-                }),
-                widgets::prop_row(ui, tr("Непрозрачность"), |ui| {
-                    ui.add(uare_ui::number::Slider::new(&mut opacity, 0.0..=100.0).suffix(" %").fixed_decimals(0))
-                        .changed()
-                }),
-            ];
-            if changed.contains(&true) {
-                edited = Some((scale / 100.0, rotation, opacity / 100.0));
+            return;
+        };
+        let name = app.doc.doc.image(texture.image).map_or("", |a| a.name.as_str());
+        widgets::prop_row(ui, tr("Картинка"), |ui| {
+            // имя по ширине полей (обрезается многоточием), «заменить» и корзина — до края колонки
+            let gap = ui.spacing().item_spacing.x;
+            let span = uare_ui::widgets::grid_span(ui) + uare_ui::number::SLOT;
+            let w = (span - (theme::ICON_BUTTON + gap) * 2.0).max(20.0);
+            let text = theme::palette(ui.ctx()).text;
+            let shown = uare_ui::widgets::label_truncated(ui, name, w, text).rect.width();
+            ui.add_space((w - shown).max(0.0));
+            pick |= widgets::icon_button(ui, uare_ui::icons::REPLACE, true, tr("Заменить картинку…")).clicked();
+            remove |= widgets::icon_button(ui, icons::TRASH, true, tr("Убрать текстуру")).clicked();
+        });
+        widgets::prop_row(ui, tr("Цвет"), |ui| {
+            let c = texture.color;
+            let mut rgba = [c.r, c.g, c.b, c.a];
+            // выбор цвета сам включает его
+            if uare_ui::color::edit(ui, &mut rgba, false, true).changed() {
+                texture.color = ud_model::Rgba::new(rgba[0], rgba[1], rgba[2], rgba[3]);
+                texture.tinted = true;
             }
-        },
-    );
+            ui.add_space(uare_ui::number::SLOT + 4.0);
+            ui.add(uare_ui::controls::Switch::new(&mut texture.tinted, ""));
+        });
+        widgets::prop_row(ui, tr("Масштаб"), |ui| {
+            let mut scale = texture.scale() * 100.0;
+            let slider = uare_ui::number::Slider::new(&mut scale, 1.0..=1000.0).logarithmic(true).suffix(" %");
+            if ui.add(slider.max_decimals(1).clamping(egui::SliderClamping::Edits)).changed() {
+                *texture = texture.with_scale_rotation(scale / 100.0, texture.rotation_deg(), Point::ZERO);
+            }
+        });
+        widgets::prop_row(ui, tr("Поворот"), |ui| {
+            let mut angle = texture.rotation_deg();
+            let slider = uare_ui::number::Slider::new(&mut angle, -180.0..=180.0).suffix(" °");
+            if ui.add(slider.max_decimals(1)).changed() {
+                *texture = texture.with_scale_rotation(texture.scale(), angle, Point::ZERO);
+            }
+        });
+        let (label, value) = if texture.tinted {
+            (tr("Насыщенность"), &mut texture.strength)
+        } else {
+            (tr("Непрозрачность"), &mut texture.opacity)
+        };
+        widgets::prop_row(ui, label, |ui| ui.add(uare_ui::number::Slider::new(value, 0.0..=1.0).percent()));
+    });
 
-    if pick && let Some(image) = app.import_image(ud_io::MAX_IMAGE_SIDE) {
-        let size = app.doc.doc.image(image).map_or((1, 1), ud_model::ImageAsset::size);
+    if pick && let Some(image) = app.import_image(TEXTURE_MAX_SIDE) {
+        let size = app.doc.doc.image(image).map_or((1, 1), ImageAsset::size);
+        let [r, g, b, a] = app.settings.fill_color;
         let commands = restyle(app, |geometry, style| {
-            style.fill = Some(Paint::Texture(fitted_texture(image, size, geometry)));
+            let fitted = fitted_texture(image, size, geometry);
+            style.fill = Some(Paint::Texture(match style.fill.as_ref() {
+                // замена картинки оставляет цвет и его настройки
+                Some(Paint::Texture(t)) => Texture { transform: fitted.transform, image, ..*t },
+                fill => {
+                    let color = fill.and_then(Paint::preview_color).unwrap_or(ud_model::Rgba::new(r, g, b, a));
+                    Texture { color, ..fitted }
+                }
+            }));
         });
         app.execute_all(commands, None);
+        return;
     }
     if remove {
         let color = app.settings.fill_color;
         let commands = restyle(app, |_, style| {
-            if style.fill.as_ref().is_some_and(|p| p.texture().is_some()) {
-                style.fill = Some(Paint::Solid(ud_model::Rgba::new(color[0], color[1], color[2], color[3])));
+            if let Some(t) = style.fill.as_ref().and_then(Paint::texture) {
+                let plain = ud_model::Rgba::new(color[0], color[1], color[2], color[3]);
+                style.fill = Some(Paint::Solid(if t.tinted { t.color } else { plain }));
             }
         });
         app.execute_all(commands, None);
+        return;
     }
-    if let Some((scale, rotation, opacity)) = edited {
+    if let (Some(new), Some(old)) = (edited, current)
+        && new != old
+    {
         // Масштаб и поворот — вокруг центра каждой фигуры, сдвиг текстуры у каждой свой.
+        let turned = (new.scale() - old.scale()).abs() > 1e-9 || (new.rotation_deg() - old.rotation_deg()).abs() > 1e-9;
         let commands = restyle(app, |geometry, style| {
             if let Some(Paint::Texture(t)) = style.fill.clone() {
                 let pivot = geometry.to_bezpath().bounding_box().center();
-                let t = t.with_scale_rotation(scale, rotation, pivot);
-                style.fill = Some(Paint::Texture(Texture { opacity, ..t }));
+                let placed = if turned { t.with_scale_rotation(new.scale(), new.rotation_deg(), pivot) } else { t };
+                let (transform, image) = (placed.transform, t.image);
+                style.fill = Some(Paint::Texture(Texture { transform, image, ..new }));
             }
         });
         app.execute_ui_edit(commands);

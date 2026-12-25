@@ -5,20 +5,120 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use crate::app::UDrawApp;
 use crate::i18n::{tf, tr};
+use crate::library::fresh;
 use eframe::egui;
 use uare_ui::image::RgbaImage;
 use uare_ui::import::{self, ImportError, Imported, Layered};
 use ud_model::command::AddNode;
 use ud_model::kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use ud_model::{
-    BezierPath, FillRule, Geometry, Gradient, GradientKind, GradientStop, ImageId, LineCap, LineJoin, Node, NodeTree,
-    Paint, Primitive, Rgba, StrokeStyle, Style, Texture,
+    BezierPath, BrushDef, BrushKind, FillRule, Geometry, Gradient, GradientKind, GradientStop, ImageAsset, ImageId,
+    LineCap, LineJoin, Node, NodeTree, Paint, Primitive, Rgba, StrokeStyle, Style, Texture, TextureFlow,
 };
 
+/// Кисть набора Photoshop, готовая для библиотеки: картинка, интервал, поворот по линии, папка.
+#[derive(Debug)]
+pub struct AbrTip {
+    asset: ImageAsset,
+    spacing: f32,
+    rotate: bool,
+    folder: String,
+}
+
+/// Итог чтения наборов: кисти, сколько пропущено и ошибки файлов.
+pub type AbrResult = (Vec<AbrTip>, usize, Vec<String>);
+/// Чтение наборов в фоне: в большом — сотни отпечатков.
+pub type AbrImport = Receiver<AbrResult>;
+
+fn read_abr(paths: &[PathBuf]) -> AbrResult {
+    let (mut tips, mut skipped, mut errors) = (Vec::new(), 0, Vec::new());
+    for path in paths {
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let read = std::fs::read(path).map_err(|e| e.to_string());
+        let abr = match read.and_then(|b| ud_io::abr::read(&b, &stem).map_err(|e| tr(e.message()).to_owned())) {
+            Ok(abr) => abr,
+            Err(err) => {
+                errors.push(format!("{stem}: {err}"));
+                continue;
+            }
+        };
+        skipped += abr.skipped;
+        for b in abr.brushes {
+            match ud_io::mask_image(&b.name, b.width, b.height, &b.mask, crate::images::STAMP_MAX_SIDE) {
+                Ok(asset) => tips.push(AbrTip {
+                    asset,
+                    spacing: b.spacing.clamp(0.05, 4.0),
+                    rotate: b.follows_path,
+                    folder: b.folder.unwrap_or_else(|| stem.clone()),
+                }),
+                Err(_) => skipped += 1,
+            }
+        }
+    }
+    (tips, skipped, errors)
+}
+
 impl UDrawApp {
+    /// Наборы кистей Photoshop — в библиотеку, папками по именам наборов.
+    pub(crate) fn import_abr(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() || self.abr_import.is_some() {
+            return;
+        }
+        let (send, receive) = channel();
+        self.abr_import = Some(receive);
+        self.info(tr("Читаю кисти…"));
+        std::thread::spawn(move || {
+            let _ = send.send(read_abr(&paths));
+        });
+    }
+
+    /// Каждый кадр: прочитанные наборы ложатся в библиотеку одним шагом.
+    pub(crate) fn tick_abr(&mut self, ctx: &egui::Context) {
+        let Some(import) = &self.abr_import else { return };
+        let (tips, skipped, errors) = match import.try_recv() {
+            Ok(done) if !self.library.is_loading() => done,
+            Err(TryRecvError::Disconnected) => {
+                self.abr_import = None;
+                return;
+            }
+            _ => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+        };
+        self.abr_import = None;
+        let count = tips.len();
+        let defs = tips
+            .into_iter()
+            .map(|tip| {
+                let name = tip.asset.name.clone();
+                let image = self.library.add_image(tip.asset);
+                let kind = BrushKind::Stamp {
+                    image,
+                    flow: TextureFlow::Stamps,
+                    spacing: tip.spacing,
+                    rotate: tip.rotate,
+                    tint: true,
+                };
+                (fresh(BrushDef::new(name, kind)), Some(tip.folder))
+            })
+            .collect::<Vec<_>>();
+        if !defs.is_empty() {
+            crate::brushes::insert(self, defs, "кисти Photoshop", ud_tools::next_group());
+        }
+        match errors.first() {
+            Some(err) => self.error(tf("Не удалось прочитать кисти {}", &[err])),
+            None if skipped > 0 => {
+                self.info(tf("Добавлено кистей: {}, без отпечатка пропущено: {}", &[&count, &skipped]));
+            }
+            None => self.info(tf("Добавлено кистей: {}", &[&count])),
+        }
+    }
+
     /// «Файл → Импорт…»: диалог с картинками, PSD и SVG (несколько файлов).
     pub(crate) fn pick_import(&mut self) {
         let Some(paths) = rfd::FileDialog::new().add_filter(tr("Картинки, PSD, SVG"), import::EXTENSIONS).pick_files()
@@ -33,6 +133,11 @@ impl UDrawApp {
     pub(crate) fn handle_drop(&mut self, ctx: &egui::Context) {
         import::drop_overlay(ctx, tr("Отпустите, чтобы импортировать"));
         let (docs, files) = dropped(ctx);
+        let abr = ctx.input(|i| {
+            let paths = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf());
+            paths.filter(|p| import::extension(p).as_deref() == Some("abr")).collect::<Vec<_>>()
+        });
+        self.import_abr(abr);
         // открыт вопрос о несохранённом: он про текущую вкладку, менять её нельзя
         if self.pending.is_some() {
             return;

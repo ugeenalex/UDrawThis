@@ -1,10 +1,11 @@
-//! Секция «Кисти» в панели «Свойства», как палитра кистей в Illustrator:
-//! список с миниатюрами мазка; клик по кисти применяет её к выделенным фигурам
-//! и делает кистью новых обводок. Ниже — параметры выбранной кисти.
+//! Секция «Кисти», как палитра кистей в Illustrator: список библиотеки (`library`) с
+//! миниатюрами мазка; клик по кисти применяет её к выделенным фигурам и делает кистью новых
+//! обводок. Под ним — кисти, которые есть только в рисунке, ниже — параметры выбранной.
 
 use crate::app::UDrawApp;
 use crate::i18n::{tf, tr};
 use crate::icons;
+use crate::library::fresh;
 use crate::theme::{self, Palette};
 use crate::widgets;
 use eframe::egui::{self, Color32, TextureHandle, TextureOptions, Vec2};
@@ -13,16 +14,23 @@ use std::collections::HashMap;
 use ud_export::ImageOptions;
 use ud_model::command::{AddBrush, RemoveBrush, SetBrush, SetBrushFolders, SetStyle};
 use ud_model::{
-    BrushDef, BrushFolder, BrushId, BrushKind, Command, Document, ImageAsset, Paint, Rgba, StrokeStyle, Style,
-    TextureFlow,
+    BrushDef, BrushFolder, BrushId, BrushKind, Command, Document, GroupKey, ImageAsset, Paint, Rgba, StrokeStyle,
+    Style, TextureFlow,
 };
 use ud_render_cpu::render_to_pixmap;
 use ud_scene::push_shape;
 
 /// Миниатюра в строке списка и большое превью, в точках интерфейса.
-const THUMB: Vec2 = Vec2::new(96.0, 24.0);
-const PREVIEW: Vec2 = Vec2::new(240.0, 72.0);
-const THUMB_WIDTH: f64 = 7.0;
+const THUMB: Vec2 = Vec2::new(116.0, 42.0);
+const PREVIEW: Vec2 = Vec2::new(288.0, 120.0);
+/// Толщина мазка в них: крупная, чтобы была видна текстура, а не только форма.
+const THUMB_WIDTH: f64 = 20.0;
+const PREVIEW_WIDTH: f64 = 60.0;
+/// У кистей без текстуры важна форма: мазок тоньше.
+const PLAIN: f64 = 0.45;
+const ROW_HEIGHT: f32 = 48.0;
+/// Сколько миниатюр рисовать за кадр: большой набор появляется постепенно, не вешая окно.
+const THUMBS_PER_FRAME: usize = 6;
 /// Отступ кистей внутри папки.
 const FOLDER_INDENT: f32 = 16.0;
 const MENU_WIDTH: f32 = 200.0;
@@ -41,7 +49,9 @@ struct PreviewKey {
 /// записи, поэтому перерисовка не копит текстуры.
 #[derive(Default)]
 pub struct BrushesPanel {
-    thumbs: HashMap<Option<BrushId>, (PreviewKey, TextureHandle)>,
+    thumbs: HashMap<Current, (PreviewKey, TextureHandle)>,
+    /// Сколько миниатюр ещё можно нарисовать в этом кадре.
+    budget: usize,
     preview: Option<(PreviewKey, TextureHandle)>,
     /// Отмеченные щелчками кисти: их вместе раскладывают по папкам и удаляют.
     picked: Vec<BrushId>,
@@ -66,6 +76,16 @@ enum Row {
     Basic,
     Folder(usize),
     Brush(BrushId, Option<usize>),
+}
+
+/// Кисть обводки: чья она.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Current {
+    Basic,
+    /// Ключ в библиотеке.
+    Library(BrushId),
+    /// Ключ в рисунке: в библиотеке такой нет.
+    File(BrushId),
 }
 
 /// Строки по порядку: простая обводка, папки с содержимым раскрытых, кисти вне папок.
@@ -115,17 +135,18 @@ impl std::fmt::Debug for BrushesPanel {
     }
 }
 
-/// Кисть выделения (если у всех выделенных фигур одна) или кисть новых обводок.
-fn current_brush(app: &UDrawApp) -> Option<BrushId> {
+/// Кисть выделения (`None`, если она у фигур разная) или кисть новых обводок.
+fn current_brush(app: &UDrawApp) -> Option<Current> {
     let doc = &app.doc.doc;
     let shapes = app.selected_shapes();
     let mut brushes =
         shapes.iter().filter_map(|&id| doc.shape(id)).map(|(_, s)| s.stroke.as_ref().and_then(|s| s.brush));
-    match brushes.next() {
-        Some(first) if brushes.all(|b| b == first) => first,
-        Some(_) => None,
-        None => app.settings.brush.filter(|&id| doc.brush(id).is_some()),
-    }
+    let id = match brushes.next() {
+        Some(first) => brushes.all(|b| b == first).then_some(first)?,
+        None => app.settings.brush,
+    };
+    let found = id.and_then(|id| Some((id, doc.brush(id)?)));
+    Some(found.map_or(Current::Basic, |(id, b)| app.library.by_uid(b.uid).map_or(Current::File(id), Current::Library)))
 }
 
 /// Что создать кнопкой «Новая кисть».
@@ -133,8 +154,10 @@ fn current_brush(app: &UDrawApp) -> Option<BrushId> {
 enum NewBrush {
     Profile,
     Calligraphic,
-    /// Текстурная из файла.
+    /// Текстурные из файлов.
     Image,
+    /// Наборы Photoshop.
+    Abr,
     /// Текстурная из выделенного рисунка.
     Selection,
 }
@@ -142,7 +165,9 @@ enum NewBrush {
 /// Что выбрали в списке кистей.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
-    Choose(Option<BrushId>),
+    Choose(Current),
+    /// Кисти рисунка — в библиотеку; папки — вместе с ними.
+    Keep(Vec<BrushId>),
     Duplicate(Vec<BrushId>),
     Delete(Vec<BrushId>),
     New(NewBrush),
@@ -161,17 +186,19 @@ enum Action {
 pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let mut action: Option<Action> = None;
     let current = current_brush(app);
-    let doc = &app.doc.doc;
+    let in_file = if app.library.is_loading() { Vec::new() } else { app.file_brushes() };
+    let doc = app.library.doc();
+    let drawing = &app.doc.doc;
     let p = theme::palette(ui.ctx());
-    let width = app.settings.stroke_width;
     let has_selection = !app.selection.is_empty();
     let panel = &mut app.brushes_panel;
+    panel.budget = THUMBS_PER_FRAME;
     let mut edited: Option<(BrushId, BrushDef)> = None;
     let help = |ui: &mut egui::Ui| {
         uare_ui::controls::help(
             ui,
             tr(
-                "Щелчок по кисти применяет её к выделенному и к новым обводкам. Правая кнопка — дублировать, удалить или убрать в папку; в папку кисть можно и перетащить. Ctrl+щелчок и Shift+щелчок отмечают несколько кистей. Ширина мазка — «Толщина» обводки. Текстура: «Мазок» гнётся вдоль пути, концы картинки остаются на его концах; «Узор» повторяет картинку целиком; «Растянуть» — одна картинка на весь путь; «Штампы» — прямые оттиски с интервалом. «Цвет» — красить картинку цветом обводки: её прозрачность служит маской.",
+                "Список общий для всех файлов. Щелчок по кисти применяет её к выделенному и к новым обводкам. Правая кнопка — дублировать, удалить или убрать в папку; в папку кисть можно и перетащить. Ctrl+щелчок и Shift+щелчок отмечают несколько кистей. Ширина мазка — «Толщина» обводки. Текстура: «Мазок» гнётся вдоль пути, концы картинки остаются на его концах; «Узор» повторяет картинку целиком; «Растянуть» — одна картинка на весь путь; «Штампы» — прямые оттиски с интервалом. «Цвет» — красить картинку цветом обводки: её прозрачность служит маской. Из наборов Photoshop берутся отпечатки, интервал и папки; разброс, дрожание и двойные кисти не переносятся.",
             ),
         );
     };
@@ -183,9 +210,13 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
         for &row in &rows {
             let rect = match row {
                 Row::Folder(i) => folder_row(ui, panel, doc, i, &mut action),
-                Row::Basic => brush_row(ui, panel, doc, None, (current.is_none(), has_selection), &rows, &mut action),
+                Row::Basic => {
+                    let state = (current == Some(Current::Basic), has_selection);
+                    brush_row(ui, panel, doc, None, state, &rows, &mut action)
+                }
                 Row::Brush(id, folder) => {
-                    let selected = current == Some(id) || (panel.picked.len() > 1 && panel.picked.contains(&id));
+                    let selected =
+                        current == Some(Current::Library(id)) || (panel.picked.len() > 1 && panel.picked.contains(&id));
                     let state = (selected, has_selection);
                     brush_row(ui, panel, doc, Some((id, folder)), state, &rows, &mut action)
                 }
@@ -225,46 +256,61 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
             }
         });
 
-        if let Some(id) = current
-            && let Some(def) = doc.brush(id)
-        {
+        if !in_file.is_empty() {
+            file_rows(ui, panel, drawing, &in_file, (current, has_selection), &mut action);
+        }
+
+        let shown = match current {
+            Some(Current::Library(id)) => doc.brush(id).map(|def| (doc, def)),
+            Some(Current::File(id)) => drawing.brush(id).map(|def| (drawing, def)),
+            Some(Current::Basic) | None => None,
+        };
+        if let Some((source, def)) = shown {
             ui.add_space(8.0);
             let mut edit = def.clone();
             egui::Frame::new().fill(p.faint).corner_radius(6).inner_margin(8).show(ui, |ui| {
-                brush_editor(ui, doc, &mut edit);
-                let texture = panel.big_preview(ui.ctx(), doc, &edit.kind, width, p);
+                // поля — по ширине рамки, а не панели
+                ui.set_width(ui.available_width());
+                uare_ui::widgets::fit_fields(ui);
+                let texture = panel.big_preview(ui.ctx(), source, &edit.kind, p);
                 ui.vertical_centered(|ui| ui.add(egui::Image::new((texture.id(), PREVIEW))));
+                // кисть рисунка правят после переноса в библиотеку
+                ui.add_enabled_ui(matches!(current, Some(Current::Library(_))), |ui| {
+                    brush_editor(ui, source, &mut edit)
+                });
             });
-            if edit != *def {
+            if let Some(Current::Library(id)) = current
+                && edit != *def
+            {
                 edited = Some((id, edit));
             }
         }
     });
 
     if let Some((id, def)) = edited {
-        app.execute_ui_edit(vec![Box::new(SetBrush::new(id, def))]);
+        app.edit_library_live(Box::new(SetBrush::new(id, def)));
     }
     match action {
-        Some(Action::Choose(brush)) => {
-            app.settings.brush = brush;
-            let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
-            let commands = apply_brush(app, brush, template);
-            if !commands.is_empty() {
-                app.execute_all(commands, None);
-            }
-        }
-        Some(Action::Delete(ids)) => app.execute_all(removals(&ids), None),
+        Some(Action::Choose(brush)) => choose(app, brush),
+        Some(Action::Keep(ids)) => keep(app, &ids),
+        Some(Action::Delete(ids)) => app.edit_library(removals(&ids), None),
         Some(Action::Duplicate(ids)) => {
-            let doc = &app.doc.doc;
+            let doc = app.library.doc();
             let folder = ids.first().and_then(|&id| doc.folder_of_brush(id));
             let copies = ids.iter().filter_map(|&id| doc.brush(id));
-            let copies =
-                copies.map(|b| BrushDef { name: tf("{} копия", &[&b.name]), kind: b.kind.clone() }).collect::<Vec<_>>();
+            let copies = copies.map(|b| BrushDef::new(tf("{} копия", &[&b.name]), b.kind.clone())).collect();
             add_brushes(app, copies, folder.map(Place::Folder));
+        }
+        Some(Action::New(NewBrush::Abr)) => {
+            let dialog = rfd::FileDialog::new().add_filter(tr("Кисти Photoshop"), &["abr"]);
+            app.import_abr(dialog.pick_files().unwrap_or_default());
         }
         Some(Action::New(new)) => {
             // новая кисть ложится рядом с текущей
-            let folder = current.and_then(|id| app.doc.doc.folder_of_brush(id)).map(Place::Folder);
+            let folder = match current {
+                Some(Current::Library(id)) => app.library.doc().folder_of_brush(id).map(Place::Folder),
+                _ => None,
+            };
             let (defs, dir) = new_brushes(app, new);
             // рисунок, из которого сделана кисть, ею не обводится: выделение снимается,
             // и в списке видна новая кисть, а не обводка рисунка
@@ -275,36 +321,36 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
             add_brushes(app, defs, place);
         }
         Some(Action::Toggle(i)) => {
-            let open = app.doc.doc.brush_folders().get(i).is_some_and(|f| f.open);
-            app.doc.doc.set_brush_folder_open(i, !open);
+            let open = app.library.doc().brush_folders().get(i).is_some_and(|f| f.open);
+            app.library.set_folder_open(i, !open);
         }
         Some(Action::Move(ids, to)) => {
-            let folders = moved(app.doc.doc.brush_folders(), &ids, to);
+            let folders = moved(app.library.doc().brush_folders(), &ids, to);
             set_folders(app, "кисти по папкам", folders);
         }
         Some(Action::NewFolder(ids)) => {
-            let folders = with_new_folder(app.doc.doc.brush_folders(), tr("Папка"), &ids);
+            let folders = with_new_folder(app.library.doc().brush_folders(), tr("Папка"), &ids);
             let folder = folders.len() - 1;
             app.brushes_panel.renaming = Some(Rename { folder, text: folders[folder].name.clone(), focused: false });
             set_folders(app, "новая папка кистей", folders);
         }
         Some(Action::RenameFolder(i, name)) => {
-            let mut folders = app.doc.doc.brush_folders().to_vec();
+            let mut folders = app.library.doc().brush_folders().to_vec();
             folders[i].name = name;
             set_folders(app, "имя папки кистей", folders);
         }
         Some(Action::Ungroup(i)) => {
-            let mut folders = app.doc.doc.brush_folders().to_vec();
+            let mut folders = app.library.doc().brush_folders().to_vec();
             folders.remove(i);
             set_folders(app, "удаление папки кистей", folders);
         }
         Some(Action::DeleteFolder(i)) => {
-            let mut folders = app.doc.doc.brush_folders().to_vec();
-            let ids: Vec<BrushId> =
-                folders.remove(i).brushes.into_iter().filter(|&b| app.doc.doc.brush(b).is_some()).collect();
+            let doc = app.library.doc();
+            let mut folders = doc.brush_folders().to_vec();
+            let ids: Vec<BrushId> = folders.remove(i).brushes.into_iter().filter(|&b| doc.brush(b).is_some()).collect();
             let mut commands = removals(&ids);
             commands.push(Box::new(SetBrushFolders::new("удаление папки кистей", folders)));
-            app.execute_all(commands, None);
+            app.edit_library(commands, None);
         }
         None => {}
     }
@@ -315,8 +361,116 @@ fn removals(ids: &[BrushId]) -> Vec<Box<dyn Command>> {
 }
 
 fn set_folders(app: &mut UDrawApp, label: &'static str, folders: Vec<BrushFolder>) {
-    if folders != app.doc.doc.brush_folders() {
-        app.execute_all(vec![Box::new(SetBrushFolders::new(label, folders))], None);
+    if folders != app.library.doc().brush_folders() {
+        app.edit_library(vec![Box::new(SetBrushFolders::new(label, folders))], None);
+    }
+}
+
+/// Делает кисть кистью новых обводок и выделенных фигур.
+fn choose(app: &mut UDrawApp, brush: Current) {
+    let id = match brush {
+        Current::Basic => None,
+        Current::Library(id) => app.brush_in_doc(id),
+        Current::File(id) => Some(id),
+    };
+    app.settings.brush = id;
+    app.library.chosen = match brush {
+        Current::Library(id) => app.library.doc().brush(id).map(|b| b.uid),
+        Current::Basic | Current::File(_) => None,
+    };
+    let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
+    let commands = apply_brush(app, id, template);
+    if !commands.is_empty() {
+        app.execute_all(commands, None);
+    }
+}
+
+/// Переносит кисти рисунка в библиотеку, раскладывая их по тем же папкам.
+fn keep(app: &mut UDrawApp, ids: &[BrushId]) {
+    let folder = |id: BrushId| {
+        let doc = &app.doc.doc;
+        doc.folder_of_brush(id).map(|i| doc.brush_folders()[i].name.clone())
+    };
+    let folders: Vec<Option<String>> = ids.iter().map(|&id| folder(id)).collect();
+    let defs = ids.iter().zip(folders).filter_map(|(&id, folder)| Some((app.brush_for_library(id)?, folder))).collect();
+    insert(app, defs, "кисти в библиотеку", ud_tools::next_group());
+    app.brushes_panel.picked.clear();
+}
+
+/// Добавляет готовые кисти (с ключами) в библиотеку, каждую — в папку с её именем.
+/// Возвращает их ключи в библиотеке.
+pub(crate) fn insert(
+    app: &mut UDrawApp,
+    defs: Vec<(BrushDef, Option<String>)>,
+    label: &'static str,
+    group: GroupKey,
+) -> Vec<BrushId> {
+    let last = app.library.doc().brushes().map(|(id, _)| id).max();
+    let (defs, names): (Vec<BrushDef>, Vec<Option<String>>) = defs.into_iter().unzip();
+    let commands = defs.into_iter().map(|d| Box::new(AddBrush::new(d)) as Box<dyn Command>).collect();
+    app.edit_library(commands, Some(group));
+    // Новые ключи больше прежних.
+    let added: Vec<BrushId> = app.library.doc().brushes().map(|(id, _)| id).filter(|&id| Some(id) > last).collect();
+    let mut folders = app.library.doc().brush_folders().to_vec();
+    for (id, name) in added.iter().zip(names) {
+        let Some(name) = name else { continue };
+        folders = match folders.iter().position(|f| f.name == name) {
+            Some(i) => moved(&folders, &[*id], Some(i)),
+            None => with_new_folder(&folders, &name, &[*id]),
+        };
+    }
+    if folders != app.library.doc().brush_folders() {
+        app.edit_library(vec![Box::new(SetBrushFolders::new(label, folders))], Some(group));
+    }
+    app.library.seal();
+    added
+}
+
+/// Кисти, которые есть только в этом рисунке: их можно взять в библиотеку.
+fn file_rows(
+    ui: &mut egui::Ui,
+    panel: &mut BrushesPanel,
+    drawing: &Document,
+    ids: &[BrushId],
+    (current, has_selection): (Option<Current>, bool),
+    action: &mut Option<Action>,
+) {
+    let p = theme::palette(ui.ctx());
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(tr("В файле")).font(uare_ui::theme::section_title()).color(p.text_weak));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(5.0);
+            if widgets::icon_button(ui, icons::LIBRARY, true, tr("Добавить все в библиотеку")).clicked()
+            {
+                *action = Some(Action::Keep(ids.to_vec()));
+            }
+        });
+    });
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for &id in ids {
+        let Some(def) = drawing.brush(id) else { continue };
+        let look = Look {
+            key: Current::File(id),
+            name: &def.name,
+            kind: Some(&def.kind),
+            indent: 0.0,
+            selected: current == Some(Current::File(id)),
+            has_selection,
+        };
+        let (rect, response) = paint_brush(ui, panel, drawing, look);
+        let hovered = ui.rect_contains_pointer(rect);
+        if response.clicked() {
+            *action = Some(Action::Choose(Current::File(id)));
+        }
+        if hovered || look.selected {
+            let bin = bin_rect(rect);
+            let button = ui.interact(bin, response.id.with("keep"), egui::Sense::click());
+            widgets::paint_icon_button(ui, bin, icons::LIBRARY, true, true, &button);
+            if button.on_hover_text(tr("Добавить в библиотеку")).clicked() {
+                *action = Some(Action::Keep(vec![id]));
+            }
+        }
     }
 }
 
@@ -418,37 +572,26 @@ fn brush_row(
     rows: &[Row],
     action: &mut Option<Action>,
 ) -> egui::Rect {
-    let p = theme::palette(ui.ctx());
     let id = brush.map(|(id, _)| id);
     let def = id.and_then(|id| doc.brush(id));
     let (name, kind) = def.map_or((tr("Простая обводка"), None), |b| (b.name.as_str(), Some(&b.kind)));
-    let size = Vec2::new(ui.available_width(), theme::LIST_ROW_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    let look = Look {
+        key: id.map_or(Current::Basic, Current::Library),
+        name,
+        kind,
+        indent: if brush.is_some_and(|(_, folder)| folder.is_some()) { FOLDER_INDENT } else { 0.0 },
+        selected,
+        has_selection,
+    };
+    let (rect, response) = paint_brush(ui, panel, doc, look);
     // `hovered` строки гаснет над её же корзиной
     let hovered = ui.rect_contains_pointer(rect);
-    widgets::paint_row(ui, rect, hovered, selected);
-    let indent = if brush.is_some_and(|(_, folder)| folder.is_some()) { FOLDER_INDENT } else { 0.0 };
-    let thumb = panel.thumb(ui.ctx(), doc, id, kind, p);
-    let thumb_rect = egui::Rect::from_min_size(rect.left_center() + Vec2::new(12.0 + indent, -THUMB.y / 2.0), THUMB);
-    egui::Image::new((thumb.id(), THUMB)).paint_at(ui, thumb_rect);
     let bin = bin_rect(rect);
-    let text = egui::Rect::from_min_max(
-        egui::pos2(thumb_rect.right() + 10.0, rect.top()),
-        egui::pos2(bin.left() - 4.0, rect.bottom()),
-    );
-    let font = egui::FontId::proportional(theme::TEXT_SIZE);
-    uare_ui::widgets::truncated(ui, &response, text, name, font, p.text);
-    let tip = if has_selection {
-        tr("Применить к выделенному")
-    } else {
-        tr("Кисть новых обводок")
-    };
-    let response = response.on_hover_text(kind.map_or_else(|| tip.to_owned(), |k| format!("{}. {tip}", tr(k.label()))));
     let mods = ui.input(|i| i.modifiers);
     let Some(id) = id else {
         if response.clicked() {
             panel.picked.clear();
-            *action = Some(Action::Choose(None));
+            *action = Some(Action::Choose(Current::Basic));
         }
         return rect;
     };
@@ -457,7 +600,7 @@ fn brush_row(
             panel.pick(id, mods.shift, rows);
         } else {
             panel.pick_only(id);
-            *action = Some(Action::Choose(Some(id)));
+            *action = Some(Action::Choose(Current::Library(id)));
         }
     }
     // перетаскивание и меню неотмеченной кисти берут только её
@@ -469,7 +612,7 @@ fn brush_row(
     if hovered || selected {
         let button = ui.interact(bin, response.id.with("delete"), egui::Sense::click());
         widgets::paint_icon_button(ui, bin, icons::TRASH, true, true, &button);
-        if button.on_hover_text(tr("Удалить кисть (фигуры с ней получат простую обводку)")).clicked()
+        if button.on_hover_text(tr("Удалить кисть (фигуры с ней не изменятся)")).clicked()
         {
             *action = Some(Action::Delete(chosen()));
         }
@@ -503,6 +646,51 @@ fn brush_row(
     rect
 }
 
+/// Вид строки кисти.
+#[derive(Clone, Copy, Debug)]
+struct Look<'a> {
+    key: Current,
+    name: &'a str,
+    kind: Option<&'a BrushKind>,
+    indent: f32,
+    selected: bool,
+    has_selection: bool,
+}
+
+/// Фон, мазок и имя кисти; место справа — под кнопку строки.
+fn paint_brush(
+    ui: &mut egui::Ui,
+    panel: &mut BrushesPanel,
+    doc: &Document,
+    look: Look<'_>,
+) -> (egui::Rect, egui::Response) {
+    let p = theme::palette(ui.ctx());
+    let size = Vec2::new(ui.available_width(), ROW_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    if !ui.is_rect_visible(rect) {
+        return (rect, response);
+    }
+    widgets::paint_row(ui, rect, ui.rect_contains_pointer(rect), look.selected);
+    let at = rect.left_center() + Vec2::new(8.0 + look.indent, -THUMB.y / 2.0);
+    let thumb_rect = egui::Rect::from_min_size(at, THUMB);
+    if let Some(thumb) = panel.thumb(ui.ctx(), doc, look.key, look.kind, p) {
+        egui::Image::new((thumb.id(), THUMB)).paint_at(ui, thumb_rect);
+    }
+    let text = egui::Rect::from_min_max(
+        egui::pos2(thumb_rect.right() + 10.0, rect.top()),
+        egui::pos2(bin_rect(rect).left() - 4.0, rect.bottom()),
+    );
+    let font = egui::FontId::proportional(theme::TEXT_SIZE);
+    uare_ui::widgets::truncated(ui, &response, text, look.name, font, p.text);
+    let tip = if look.has_selection {
+        tr("Применить к выделенному")
+    } else {
+        tr("Кисть новых обводок")
+    };
+    let tip = look.kind.map_or_else(|| tip.to_owned(), |k| format!("{}. {tip}", tr(k.label())));
+    (rect, response.on_hover_text(tip))
+}
+
 /// Кнопка «Новая кисть»; вид кисти — в её меню.
 fn new_button(ui: &mut egui::Ui, width: f32, has_selection: bool) -> Option<NewBrush> {
     let mut new = None;
@@ -521,6 +709,9 @@ fn new_button(ui: &mut egui::Ui, width: f32, has_selection: bool) -> Option<NewB
         if crate::edit::item(ui, true, "Из картинок…", "") {
             new = Some(NewBrush::Image);
         }
+        if crate::edit::item(ui, true, "Из Photoshop (.abr)…", "") {
+            new = Some(NewBrush::Abr);
+        }
         if crate::edit::item(ui, has_selection, "Из выделенного", "") {
             new = Some(NewBrush::Selection);
         }
@@ -530,31 +721,29 @@ fn new_button(ui: &mut egui::Ui, width: f32, has_selection: bool) -> Option<NewB
 
 /// Новые кисти и каталог, из которого взяты картинки.
 fn new_brushes(app: &mut UDrawApp, new: NewBrush) -> (Vec<BrushDef>, String) {
-    let (images, dir) = match new {
+    let (assets, dir) = match new {
         NewBrush::Profile => {
-            let def = BrushDef { name: tr("Сужение").to_owned(), kind: BrushKind::default_profile() };
-            return (vec![def], String::new());
+            return (vec![BrushDef::new(tr("Сужение"), BrushKind::default_profile())], String::new());
         }
         NewBrush::Calligraphic => {
-            let def =
-                BrushDef { name: tr("Каллиграфия").to_owned(), kind: BrushKind::default_calligraphic() };
-            return (vec![def], String::new());
+            return (vec![BrushDef::new(tr("Каллиграфия"), BrushKind::default_calligraphic())], String::new());
         }
-        NewBrush::Image => app.import_images(crate::images::STAMP_MAX_SIDE),
+        NewBrush::Image => app.pick_pictures(crate::images::STAMP_MAX_SIDE),
         NewBrush::Selection => match selection_picture(app) {
-            Ok(asset) => (vec![app.doc.doc.add_image(asset)], String::new()),
+            Ok(asset) => (vec![asset], String::new()),
             Err(err) => {
                 app.error(tf("Не удалось сделать кисть: {}", &[&err]));
                 return Default::default();
             }
         },
+        // наборы Photoshop читаются в фоне
+        NewBrush::Abr => return Default::default(),
     };
-    let doc = &app.doc.doc;
-    let brush = |id| {
-        let asset = doc.image(id)?;
-        Some(BrushDef { name: asset.name.clone(), kind: BrushKind::default_stamp(id, asset.size()) })
+    let brush = |asset: ImageAsset| {
+        let (name, size) = (asset.name.clone(), asset.size());
+        BrushDef::new(name, BrushKind::default_stamp(app.library.add_image(asset), size))
     };
-    (images.into_iter().filter_map(brush).collect(), dir)
+    (assets.into_iter().map(brush).collect(), dir)
 }
 
 /// Выделенный рисунок картинкой: векторы — в размере, которого хватит крупному мазку.
@@ -579,37 +768,19 @@ enum Place {
     New(String),
 }
 
-/// Добавляет кисти, последнюю делает кистью новых обводок и выделенных фигур — одним шагом истории.
+/// Добавляет кисти в библиотеку; последнюю делает кистью новых обводок и выделенных фигур.
 fn add_brushes(app: &mut UDrawApp, defs: Vec<BrushDef>, place: Option<Place>) {
-    if defs.is_empty() {
-        return;
-    }
-    let group = ud_tools::next_group();
-    let last = app.doc.doc.brushes().map(|(id, _)| id).max();
-    app.execute_all(defs.into_iter().map(|d| Box::new(AddBrush::new(d)) as Box<dyn Command>).collect(), Some(group));
-    // Новые ключи больше прежних.
-    let added: Vec<BrushId> = app.doc.doc.brushes().map(|(id, _)| id).filter(|&id| Some(id) > last).collect();
-    let folders = app.doc.doc.brush_folders();
-    let folders = match place {
-        Some(Place::Folder(i)) => Some(moved(folders, &added, Some(i))),
-        Some(Place::New(name)) => {
-            Some(with_new_folder(folders, if name.is_empty() { tr("Папка") } else { &name }, &added))
-        }
+    let folder = match place {
+        Some(Place::Folder(i)) => app.library.doc().brush_folders().get(i).map(|f| f.name.clone()),
+        Some(Place::New(name)) => Some(if name.is_empty() { tr("Папка").to_owned() } else { name }),
         None => None,
     };
-    let mut commands: Vec<Box<dyn Command>> = Vec::new();
-    if let Some(folders) = folders {
-        commands.push(Box::new(SetBrushFolders::new("новая кисть", folders)));
+    let defs = defs.into_iter().map(|d| (fresh(d), folder.clone())).collect();
+    let added = insert(app, defs, "новая кисть", ud_tools::next_group());
+    if let Some(&last) = added.last() {
+        app.brushes_panel.pick_only(last);
+        choose(app, Current::Library(last));
     }
-    app.settings.brush = added.last().copied();
-    app.brushes_panel.picked = app.settings.brush.into_iter().collect();
-    app.brushes_panel.anchor = app.settings.brush;
-    let template = app.settings.style(&app.doc.doc).stroke.unwrap_or_default();
-    commands.extend(apply_brush(app, app.settings.brush, template));
-    if !commands.is_empty() {
-        app.execute_all(commands, Some(group));
-    }
-    app.doc.history.seal();
 }
 
 /// Команды, задающие кисть выделенным фигурам; фигура без обводки её получает.
@@ -675,13 +846,19 @@ fn brush_editor(ui: &mut egui::Ui, doc: &Document, def: &mut BrushDef) {
     }
 }
 
-/// S-образный мазок, вписанный в `size`.
-fn sample_stroke(size: Vec2) -> BezPath {
+const fn sample_width(kind: Option<&BrushKind>, full: f64) -> f64 {
+    if matches!(kind, Some(BrushKind::Stamp { .. })) { full } else { full * PLAIN }
+}
+
+/// Короткий мазок с лёгким изгибом толщиной `width`, вписанный в `size`.
+fn sample_stroke(size: Vec2, width: f64) -> BezPath {
     let (w, h) = (f64::from(size.x), f64::from(size.y));
+    let (left, right) = (width * 0.6, w - width * 0.6);
+    // изгиб — насколько хватает высоты
+    let bend = (h - width).max(0.0) * 0.4;
     let mut path = BezPath::new();
-    path.move_to((w * 0.06, h * 0.68));
-    path.curve_to((w * 0.3, h * -0.1), (w * 0.5, h * 1.1), (w * 0.72, h * 0.4));
-    path.quad_to((w * 0.84, h * 0.12), (w * 0.94, h * 0.32));
+    path.move_to((left, h * 0.5 + bend));
+    path.curve_to((w * 0.35, h * 0.5 - bend * 2.0), (w * 0.65, h * 0.5 + bend * 2.0), (right, h * 0.5 - bend));
     path
 }
 
@@ -708,41 +885,44 @@ impl BrushesPanel {
         self.anchor = Some(id);
     }
 
+    /// Миниатюра кисти; `None` — до неё не дошла очередь, появится в следующих кадрах.
     fn thumb(
         &mut self,
         ctx: &egui::Context,
         doc: &Document,
-        id: Option<BrushId>,
+        id: Current,
         kind: Option<&BrushKind>,
         p: &Palette,
-    ) -> &TextureHandle {
-        // Миниатюра показывает форму кисти, поэтому ширина постоянная.
+    ) -> Option<&TextureHandle> {
         let key = PreviewKey {
             kind: kind.cloned(),
-            width: THUMB_WIDTH,
+            width: sample_width(kind, THUMB_WIDTH),
             color: p.text,
             size: THUMB,
             ppp: ctx.pixels_per_point(),
         };
-        let entry = self.thumbs.entry(id);
-        let slot = entry.or_insert_with(|| (key.clone(), render(ctx, doc, &key)));
-        if slot.0 != key {
-            *slot = (key.clone(), render(ctx, doc, &key));
+        if self.thumbs.get(&id).is_none_or(|(k, _)| *k != key) {
+            if self.budget == 0 {
+                ctx.request_repaint();
+                return self.thumbs.get(&id).map(|(_, t)| t);
+            }
+            self.budget -= 1;
+            let texture = render(ctx, doc, &key);
+            self.thumbs.insert(id, (key, texture));
         }
-        &slot.1
+        self.thumbs.get(&id).map(|(_, t)| t)
     }
 
-    fn big_preview(
-        &mut self,
-        ctx: &egui::Context,
-        doc: &Document,
-        kind: &BrushKind,
-        width: f64,
-        p: &Palette,
-    ) -> &TextureHandle {
+    /// Рисунок сменился: ключи его кистей теперь значат другое.
+    pub fn forget_file(&mut self) {
+        self.thumbs.retain(|id, _| !matches!(id, Current::File(_)));
+        self.preview = None;
+    }
+
+    fn big_preview(&mut self, ctx: &egui::Context, doc: &Document, kind: &BrushKind, p: &Palette) -> &TextureHandle {
         let key = PreviewKey {
             kind: Some(kind.clone()),
-            width: width.min(f64::from(PREVIEW.y) * 0.4),
+            width: sample_width(Some(kind), PREVIEW_WIDTH),
             color: p.text,
             size: PREVIEW,
             ppp: ctx.pixels_per_point(),
@@ -767,7 +947,7 @@ fn render(ctx: &egui::Context, doc: &Document, key: &PreviewKey) -> TextureHandl
         ..Style::default()
     };
     let mut ops = Vec::new();
-    push_shape(&sample_stroke(key.size), &style, key.kind.as_ref(), 1.0, doc, &mut ops);
+    push_shape(&sample_stroke(key.size, key.width), &style, key.kind.as_ref(), 1.0, doc, &mut ops);
     // Размеры превью — сотни пикселей, приведение безопасно.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let size = [(key.size.x * key.ppp).round() as u32, (key.size.y * key.ppp).round() as u32];

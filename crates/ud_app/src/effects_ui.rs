@@ -93,10 +93,11 @@ pub fn mask_section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let Some(node) = app.doc.doc.node(layer).filter(|n| n.can_mask()) else { return };
     let was = node.is_mask();
     let mut on = was;
-    widgets::section(
+    widgets::section_when(
         ui,
         "layer",
         tr("Слой"),
+        (layer, was),
         |ui| {
             uare_ui::controls::help(
                 ui,
@@ -121,10 +122,12 @@ pub fn section(app: &mut UDrawApp, ui: &mut egui::Ui) {
     let Some(effects) = app.doc.doc.node(layer).map(|n| n.effects().to_vec()) else { return };
     let mut edited = effects.clone();
     let mut pick_shadow = false;
-    widgets::section(
+    let applied = effects.iter().any(|e| e.enabled);
+    widgets::section_when(
         ui,
         "effects",
         tr("Эффекты"),
+        (layer, applied),
         |ui| {
             uare_ui::controls::help(
                 ui,

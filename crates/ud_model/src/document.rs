@@ -300,6 +300,34 @@ impl Document {
         self.brushes.get_mut(&id).ok_or(DocumentError::MissingBrush(id))
     }
 
+    /// Добавляет кисть вне истории. Кисти документа — запас, как и картинки: на них ссылаются
+    /// фигуры, а лишние не сохраняются; список, который правит пользователь, — в библиотеке.
+    pub fn add_brush(&mut self, brush: BrushDef) -> BrushId {
+        self.insert_brush(brush)
+    }
+
+    /// Обновляет кисть документа вслед за библиотекой (вне истории: отменяет её библиотека).
+    pub fn sync_brush(&mut self, id: BrushId, brush: BrushDef) {
+        if let Some(slot) = self.brushes.get_mut(&id)
+            && *slot != brush
+        {
+            *slot = brush;
+            self.touch();
+        }
+    }
+
+    /// Кисти, которыми обведены фигуры.
+    #[must_use]
+    pub fn used_brushes(&self) -> BTreeSet<BrushId> {
+        self.nodes
+            .values()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Shape { style, .. } => style.brush(),
+                NodeKind::Layer { .. } | NodeKind::Group { .. } => None,
+            })
+            .collect()
+    }
+
     /// Добавляет картинку. Это хранилище, а не правка рисунка, поэтому оно вне
     /// истории: картинку используют следующие команды, а лишние не сохраняются.
     pub fn add_image(&mut self, asset: ImageAsset) -> ImageId {
@@ -335,7 +363,18 @@ impl Document {
         shapes.flatten().chain(self.brushes.values().filter_map(|b| b.kind.image())).collect()
     }
 
-    /// Копия без картинок, на которые никто не ссылается (для сохранения).
+    /// Копия без кистей и картинок, на которые никто не ссылается (для сохранения). Кисти
+    /// старых файлов (`uid` 0) остаются: в библиотеке их может не быть.
+    #[must_use]
+    pub fn without_unused(&self) -> Self {
+        let mut doc = self.clone();
+        let used = doc.used_brushes();
+        doc.brushes.retain(|id, b| b.uid == 0 || used.contains(id));
+        doc.brush_folders.retain(|f| f.brushes.iter().any(|b| doc.brushes.contains_key(b)));
+        doc.without_unused_images()
+    }
+
+    /// Копия без картинок, на которые никто не ссылается.
     #[must_use]
     pub fn without_unused_images(&self) -> Self {
         let used = self.used_images();
@@ -829,6 +868,22 @@ mod tests {
         let reference = doc.insert_node(Node::reference("Референс"), None, None).unwrap();
         assert_eq!(doc.drawing_layers(), vec![layer, reference]);
         assert_eq!(doc.export_layers(), vec![layer]);
+    }
+
+    #[test]
+    fn unused_library_brushes_are_dropped_on_save_copy() {
+        let mut doc = Document::default();
+        let legacy = doc.brushes().next().unwrap().0;
+        let copy = doc.add_brush(BrushDef { uid: 7, ..BrushDef::new("к", crate::BrushKind::default_profile()) });
+        let saved = doc.without_unused();
+        assert!(saved.brush(legacy).is_some() && saved.brush(copy).is_none());
+        let style = crate::Style {
+            stroke: Some(crate::StrokeStyle { brush: Some(copy), ..crate::StrokeStyle::default() }),
+            ..crate::Style::default()
+        };
+        let rect = crate::Geometry::Primitive(crate::Primitive::rect(kurbo::Rect::new(0.0, 0.0, 1.0, 1.0)));
+        doc.insert_node(Node::shape("s", rect, style), Some(doc.layers()[0]), None).unwrap();
+        assert!(doc.without_unused().brush(copy).is_some());
     }
 
     #[test]

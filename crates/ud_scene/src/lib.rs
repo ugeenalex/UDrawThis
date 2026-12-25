@@ -399,9 +399,9 @@ fn op_paint(paint: &Paint, opacity: f32, images: &impl ImageSource) -> Option<Op
                 .collect(),
         }),
         Paint::Texture(t) => images.pixels(t.image).map(|pixels| OpPaint::Image {
-            pixels: pixels.clone(),
+            pixels: if t.tinted { embossed(pixels, t.color, t.strength) } else { pixels.clone() },
             transform: t.transform,
-            opacity: (t.opacity * opacity).clamp(0.0, 1.0),
+            opacity: (t.opacity * opacity * if t.tinted { t.color.a } else { 1.0 }).clamp(0.0, 1.0),
             repeat: true,
             smooth: true,
         }),
@@ -479,6 +479,35 @@ fn tinted(pixels: &Pixels, color: Rgba) -> Pixels {
         cache.remove(0);
     }
     cache.push((pixels.key(), rgba, out.clone()));
+    out
+}
+
+/// Текстуры на цвете: картинка пересчитывается при смене цвета или силы, а не на каждую
+/// перестройку сцены.
+#[derive(Debug, PartialEq, Eq)]
+struct EmbossKey {
+    texture: u64,
+    color: [u8; 4],
+    strength: u32,
+}
+
+static EMBOSSED: Mutex<Vec<(EmbossKey, Pixels)>> = Mutex::new(Vec::new());
+const EMBOSS_BYTES: usize = 128 << 20;
+
+fn embossed(pixels: &Pixels, color: Rgba, strength: f32) -> Pixels {
+    let bytes = |p: &Pixels| p.width() as usize * p.height() as usize * 4;
+    let key = EmbossKey { texture: pixels.key(), color: color.to_rgba8(), strength: strength.to_bits() };
+    let mut cache = EMBOSSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = match cache.iter().position(|(k, _)| *k == key) {
+        Some(i) => cache.remove(i),
+        None => (key, pixels.embossed([color.r, color.g, color.b], strength)),
+    };
+    let out = entry.1.clone();
+    cache.push(entry);
+    let mut total: usize = cache.iter().map(|(_, p)| bytes(p)).sum();
+    while total > EMBOSS_BYTES && cache.len() > 1 {
+        total -= bytes(&cache.remove(0).1);
+    }
     out
 }
 
@@ -560,8 +589,7 @@ mod tests {
         let px = Pixels::new(2, 2, vec![255; 16]).unwrap();
         let image = doc.add_image(ImageAsset::new("t", "png", std::sync::Arc::from(&b""[..]), px));
         let mut history = History::default();
-        let mut add =
-            AddBrush::new(BrushDef { name: "Штамп".into(), kind: BrushKind::default_stamp(image, (2, 2)) });
+        let mut add = AddBrush::new(BrushDef::new("Штамп", BrushKind::default_stamp(image, (2, 2))));
         add.apply(&mut doc).unwrap();
         let brush = add.created().unwrap();
         let geom = Geometry::Bezier(BezierPath {

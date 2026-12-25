@@ -9,6 +9,7 @@ use crate::file_actions::PendingAction;
 use crate::i18n::{self, tr};
 use crate::icons;
 use crate::layers_panel::{self, LayersPanel};
+use crate::library::BrushLibrary;
 use crate::panels;
 use crate::settings::ToolSettings;
 use crate::tabs::Tabs;
@@ -63,6 +64,10 @@ pub struct UDrawApp {
     pub(crate) focus: Focus,
     pub(crate) layers_panel: LayersPanel,
     pub(crate) brushes_panel: BrushesPanel,
+    /// Кисти, общие для всех документов.
+    pub(crate) library: BrushLibrary,
+    /// Наборы Photoshop, которые читаются в фоне.
+    pub(crate) abr_import: Option<crate::import::AbrImport>,
     pub(crate) color: ColorUi,
     pub(crate) about: AboutWindow,
     /// Окно «Экспорт PNG»: рабочая область, слои, выделенное.
@@ -124,6 +129,8 @@ impl UDrawApp {
             focus: Focus::Canvas,
             layers_panel: LayersPanel::default(),
             brushes_panel: BrushesPanel::default(),
+            library: BrushLibrary::open(&cc.egui_ctx),
+            abr_import: None,
             color: ColorUi::default(),
             about: AboutWindow::new(&cc.egui_ctx),
             export_dialog: crate::export_dialog::ExportDialog::default(),
@@ -190,6 +197,10 @@ impl UDrawApp {
 
     /// Команды одним шагом истории; одинаковый `group` подряд — один шаг на весь жест.
     pub(crate) fn execute_all(&mut self, commands: Vec<Box<dyn Command>>, group: Option<GroupKey>) {
+        // пустая правка (панели шлют её каждый кадр) очередь отмены не меняет
+        if !commands.is_empty() {
+            self.library.yield_turn();
+        }
         if let Err(err) = self.doc.history.execute_all(&mut self.doc.doc, commands, group) {
             self.error(format!("Не удалось выполнить действие: {err}"));
         }
@@ -198,8 +209,13 @@ impl UDrawApp {
 
     /// Правка из панели: пока тянут ползунок или открыт выбор цвета — один шаг истории.
     pub(crate) fn execute_ui_edit(&mut self, commands: Vec<Box<dyn Command>>) {
-        let group = *self.ui_group.get_or_insert_with(ud_tools::next_group);
+        let group = self.live_group();
         self.execute_all(commands, Some(group));
+    }
+
+    /// Группа жеста правки из панели.
+    pub(crate) fn live_group(&mut self) -> GroupKey {
+        *self.ui_group.get_or_insert_with(ud_tools::next_group)
     }
 
     /// Закрывает жест правки из панели, когда кнопка отпущена и ничего не в фокусе.
@@ -214,6 +230,7 @@ impl UDrawApp {
     pub(crate) fn seal_ui_group(&mut self) {
         if self.ui_group.take().is_some() {
             self.doc.history.seal();
+            self.library.seal();
         }
     }
 
@@ -402,6 +419,9 @@ impl UDrawApp {
             tool.cancel();
             return;
         }
+        if self.step_library(true) {
+            return;
+        }
         match self.doc.history.undo(&mut self.doc.doc) {
             Ok(true) => {}
             Ok(false) => self.info("Нечего отменять"),
@@ -411,6 +431,9 @@ impl UDrawApp {
     }
 
     pub(crate) fn redo(&mut self) {
+        if self.step_library(false) {
+            return;
+        }
         match self.doc.history.redo(&mut self.doc.doc) {
             Ok(true) => {}
             Ok(false) => self.info("Нечего повторять"),
@@ -829,6 +852,7 @@ impl eframe::App for UDrawApp {
         if self.first_dirty_tab().is_none() {
             self.recovery.finish();
         }
+        self.library.finish();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -844,6 +868,8 @@ impl eframe::App for UDrawApp {
         self.update_title(&ctx);
         self.recovery_window(&ctx);
         self.autosave(&ctx);
+        self.tick_library(&ctx);
+        self.tick_abr(&ctx);
 
         let bar = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(16, 3));
         egui::Panel::top("menu").frame(bar(palette.bg)).show(ui, |ui| panels::menu_bar(self, ui));
@@ -924,15 +950,13 @@ impl eframe::App for UDrawApp {
                 panels::properties(self, ui);
             },
         );
-        // разделы у полосы слева от «Свойств»: образцы, кисти, выравнивание, текстура, привязка, проект
-        let editable = self.selection.iter().any(|&id| self.doc.doc.is_editable(id));
+        // разделы у полосы слева от «Свойств»: образцы, кисти, выравнивание, привязка, проект
         let items = [
             fl::DockItem { icon: icons::PALETTE, title: tr("Образцы"), enabled: true },
             fl::DockItem { icon: icons::BRUSH, title: tr("Кисти"), enabled: true },
             fl::DockItem {
                 icon: uare_ui::icons::ALIGN, title: tr("Выравнивание"), enabled: panels::can_align(self)
             },
-            fl::DockItem { icon: uare_ui::icons::TEXTURE, title: tr("Текстура"), enabled: editable },
             fl::DockItem { icon: uare_ui::icons::MAGNET, title: tr("Привязка"), enabled: true },
             fl::DockItem {
                 icon: uare_ui::icons::ADJUSTMENTS, title: tr("Настройки проекта"), enabled: true
@@ -944,8 +968,7 @@ impl eframe::App for UDrawApp {
                 0 => crate::color::swatches_section(self, ui),
                 1 => crate::brushes::section(self, ui),
                 2 => panels::align_section(self, ui),
-                3 => crate::images::texture_section(self, ui),
-                4 => panels::snap_section(self, ui),
+                3 => panels::snap_section(self, ui),
                 _ => panels::project_section(self, ui),
             });
         }

@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.26.0" date="2026-12-25">
+      <description>
+        <p>Brushes are now a library shared by all files, with larger previews and import of Photoshop brush sets (.abr). Texture fill in the properties panel: tint, scale, rotation and strength. Property cards open only when they apply to the selection.</p>
+      </description>
+    </release>
     <release version="0.25.1" date="2026-12-24">
       <description>
         <p>Stroke position (outside, center, inside) works with texture brushes.</p>

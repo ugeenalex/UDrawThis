@@ -23,6 +23,7 @@ mod icons;
 mod images;
 mod import;
 mod layers_panel;
+mod library;
 mod panels;
 mod pathfinder;
 mod picker;
