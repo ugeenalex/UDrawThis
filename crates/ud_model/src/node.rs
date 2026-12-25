@@ -126,6 +126,12 @@ impl Node {
         self
     }
 
+    #[must_use]
+    pub const fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
     pub(crate) const fn set_pose(&mut self, pose: Pose) {
         self.angle = Some(pose.angle);
         self.skew = pose.skew;

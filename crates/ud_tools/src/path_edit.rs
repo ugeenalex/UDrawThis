@@ -215,9 +215,9 @@ pub fn split_commands(doc: &Document, id: NodeId, i: usize) -> Result<Vec<Box<dy
     Ok(match split(&geometry.to_editable(), i)? {
         Split::Opened(g) => vec![Box::new(SetGeometry::new(id, g))],
         Split::Parts(head, tail) => {
-            let name = doc.node(id).map_or_else(String::new, |n| n.name.clone());
+            let (name, opacity) = doc.node(id).map_or_else(|| (String::new(), 1.0), |n| (n.name.clone(), n.opacity));
             let (parent, index) = doc.position_of(id).ok_or(PathEditError::NoNode)?;
-            let part = Node::shape(name, tail, style.clone());
+            let part = Node::shape(name, tail, style.clone()).with_opacity(opacity);
             vec![
                 Box::new(SetGeometry::new(id, head)),
                 Box::new(AddNode::new("разрезание", part, parent, Some(index + 1))),

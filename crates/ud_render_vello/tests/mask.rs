@@ -83,3 +83,28 @@ fn mask_matches_cpu() {
         assert!(g.iter().zip(c).all(|(a, b)| a.abs_diff(b) <= 3), "{x},{y}: GPU {g:?}, CPU {c:?}");
     }
 }
+
+/// Буфер прозрачной фигуры ограничен её рамкой: края и цвет — как в экспорте.
+#[test]
+fn faded_shape_matches_cpu() {
+    let red = DrawOp::solid(
+        Rect::new(60.0, 60.0, 180.0, 180.0).to_path(0.1),
+        FillRule::NonZero,
+        Rgba::new(1.0, 0.0, 0.0, 1.0),
+    );
+    let black = DrawOp::solid(Rect::new(40.0, 40.0, 100.0, 200.0).to_path(0.1), FillRule::NonZero, Rgba::BLACK);
+    let under = DrawOp::solid(Rect::new(0.0, 0.0, 256.0, 256.0).to_path(0.1), FillRule::NonZero, Rgba::WHITE);
+    let layer = DrawOp::PushLayer { blend: BlendMode::Normal, opacity: 0.5, effects: Vec::new() };
+    let ops = [under, layer, red, black, DrawOp::PopLayer];
+    let Some(gpu) = gpu(&ops) else {
+        eprintln!("GPU нет");
+        return;
+    };
+    let cpu = ud_render_cpu::render_to_pixmap(&ops, SIDE, SIDE, Affine::IDENTITY).unwrap();
+    for (x, y) in [(40, 40), (41, 199), (80, 80), (99, 120), (120, 120), (179, 179), (39, 80), (181, 100), (5, 5)] {
+        let i = ((y * SIDE + x) * 4) as usize;
+        let c = cpu.pixel(x, y).unwrap().demultiply();
+        let (g, c) = (&gpu[i..i + 4], [c.red(), c.green(), c.blue(), c.alpha()]);
+        assert!(g.iter().zip(c).all(|(a, b)| a.abs_diff(b) <= 3), "{x},{y}: GPU {g:?}, CPU {c:?}");
+    }
+}

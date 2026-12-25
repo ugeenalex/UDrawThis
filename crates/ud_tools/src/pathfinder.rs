@@ -62,7 +62,7 @@ pub fn pathfinder(doc: &Document, selection: &[NodeId], op: BoolOp) -> Result<Ve
         style.fill_rule = FillRule::EvenOdd;
         Geometry::Compound(contours)
     };
-    let name = doc.node(source).map_or_else(String::new, |n| n.name.clone());
+    let (name, opacity) = doc.node(source).map_or_else(|| (String::new(), 1.0), |n| (n.name.clone(), n.opacity));
     // одинаково повёрнутые фигуры и дают повёрнутый результат
     let pose_of = |id: NodeId| doc.node(id).map_or_else(Default::default, Node::pose);
     let pose = pose_of(source);
@@ -70,7 +70,7 @@ pub fn pathfinder(doc: &Document, selection: &[NodeId], op: BoolOp) -> Result<Ve
     let (parent, index) = doc.position_of(source).ok_or(PathfinderError::NeedTwoShapes)?;
     let mut commands: Vec<Box<dyn Command>> = vec![Box::new(AddNode::new(
         label(op),
-        Node::shape(name, geometry, style).with_pose(pose),
+        Node::shape(name, geometry, style).with_pose(pose).with_opacity(opacity),
         parent,
         Some(index + 1),
     ))];

@@ -52,6 +52,8 @@ pub struct NodeClip {
 #[derive(Clone, Debug)]
 pub struct StyleClip {
     style: Style,
+    /// Общая непрозрачность объекта.
+    opacity: f32,
     bounds: Rect,
     deps: Deps,
 }
@@ -140,7 +142,7 @@ impl UDrawApp {
             .collect()
     }
 
-    /// «Скопировать свойства»: заливка и обводка первой выделенной фигуры.
+    /// «Скопировать свойства»: заливка, обводка и непрозрачность первой выделенной фигуры.
     pub(crate) fn copy_style(&mut self) {
         let doc = &self.doc.doc;
         let Some((geometry, style)) =
@@ -149,8 +151,9 @@ impl UDrawApp {
             return;
         };
         let deps = Deps::collect(doc, self.doc.uid(), [style]);
+        let opacity = crate::appearance::opacity(self).unwrap_or(1.0);
         self.style_clipboard =
-            Some(StyleClip { style: style.clone(), bounds: geometry.to_bezpath().bounding_box(), deps });
+            Some(StyleClip { style: style.clone(), opacity, bounds: geometry.to_bezpath().bounding_box(), deps });
         self.info("Свойства скопированы");
     }
 
@@ -162,7 +165,7 @@ impl UDrawApp {
         let map = self.import_deps(&clip.deps, group);
         let style = map.map_or_else(|| clip.style.clone(), |m| m.style(clip.style.clone()));
         let doc = &self.doc.doc;
-        let commands: Vec<Box<dyn Command>> = self
+        let mut commands: Vec<Box<dyn Command>> = self
             .selected_shapes()
             .into_iter()
             .filter(|&id| doc.is_editable(id))
@@ -174,6 +177,10 @@ impl UDrawApp {
                 (new != *current).then(|| Box::new(SetStyle::new(id, new)) as Box<dyn Command>)
             })
             .collect();
+        let changed =
+            |id: &ud_model::NodeId| doc.is_editable(*id) && doc.node(*id).is_some_and(|n| n.opacity != clip.opacity);
+        let faded = self.selection.iter().copied().filter(changed);
+        commands.extend(faded.filter_map(|id| crate::appearance::opacity_command(doc, id, clip.opacity)));
         self.execute_all(commands, Some(group));
         self.doc.history.seal();
     }

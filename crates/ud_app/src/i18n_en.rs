@@ -103,7 +103,10 @@ const PAIRS: &[(&str, &str)] = &[
     ("Центр", "Center"),
     ("Внутри", "Inside"),
     ("Заливка", "Fill"),
-    ("Без выделения — оформление новых фигур", "Nothing selected: appearance of new shapes"),
+    (
+        "Без выделения — оформление новых фигур. «Непрозрачность» действует на объект целиком: заливка не просвечивает под обводкой, группа прозрачна как одна картинка",
+        "Nothing selected: appearance of new shapes. Opacity applies to the whole object: the fill does not show through the stroke, and a group fades as a single picture",
+    ),
     ("Размер", "Size"),
     ("Фон", "Background"),
     ("Применить", "Apply"),

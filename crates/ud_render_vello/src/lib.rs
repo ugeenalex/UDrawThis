@@ -4,7 +4,7 @@
 //! Перенесено из ветки этапа 1 с vello и адаптировано к общему `DrawOp`,
 //! поэтому холст на GPU и экспорт PNG через tiny-skia строятся одним сборщиком.
 
-use kurbo::{Affine, Rect};
+use kurbo::{Affine, Rect, Shape};
 use peniko::{
     BlendMode as PenikoBlend, Blob, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush,
     ImageData, ImageFormat, ImageQuality, Mix,
@@ -103,11 +103,12 @@ impl RenderBackend for VelloBackend {
 fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) -> Vec<ImageData> {
     let mut depth = 0usize;
     let mut images: Vec<ImageData> = Vec::new();
-    for op in ops {
+    for (i, op) in ops.iter().enumerate() {
         match op {
             // Слой изолируется по видимой области в пикселях цели.
             DrawOp::PushLayer { blend, opacity, .. } => {
-                scene.push_layer(Fill::NonZero, map_blend(*blend), *opacity, Affine::IDENTITY, &screen);
+                let area = layer_area(&ops[i + 1..], transform, screen);
+                scene.push_layer(Fill::NonZero, map_blend(*blend), *opacity, Affine::IDENTITY, &area);
                 depth += 1;
             }
             DrawOp::PushMask => {
@@ -155,6 +156,24 @@ fn encode(scene: &mut Scene, ops: &[DrawOp], transform: Affine, screen: Rect) ->
         scene.pop_layer();
     }
     images
+}
+
+/// Область слоя, открытого перед `ops`: прозрачной фигуре буфер во весь экран не нужен.
+/// Для вложенных слоёв и масок — весь экран.
+fn layer_area(ops: &[DrawOp], transform: Affine, screen: Rect) -> Rect {
+    let mut area: Option<Rect> = None;
+    for op in ops {
+        match op {
+            DrawOp::Fill { path, .. } => {
+                let bounds = transform.transform_rect_bbox(path.bounding_box());
+                area = Some(area.map_or(bounds, |a| a.union(bounds)));
+            }
+            DrawOp::PopLayer => break,
+            DrawOp::PushLayer { .. } | DrawOp::PushMask => return screen,
+        }
+    }
+    // пиксель запаса — на сглаживание краёв
+    area.map_or(screen, |a| a.inflate(1.0, 1.0).intersect(screen))
 }
 
 /// Данные картинки для vello. Ключ блоба берётся из пикселей модели: он не меняется

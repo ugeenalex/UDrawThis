@@ -344,7 +344,7 @@ pub fn properties(app: &mut UDrawApp, ui: &mut egui::Ui) {
                     "appearance",
                     &title,
                     |ui| {
-                        uare_ui::controls::help(ui, tr("Без выделения — оформление новых фигур"));
+                        uare_ui::controls::help(ui, tr("Без выделения — оформление новых фигур. «Непрозрачность» действует на объект целиком: заливка не просвечивает под обводкой, группа прозрачна как одна картинка"));
                     },
                     |ui| appearance(app, ui),
                 );
@@ -413,6 +413,12 @@ fn appearance(app: &mut UDrawApp, ui: &mut egui::Ui) {
         });
     });
     appearance::apply(app, &before, &edit, EditKind::Gesture);
+    if let Some(mut opacity) = appearance::opacity(app) {
+        let slider = uare_ui::number::Slider::new(&mut opacity, 0.0..=1.0).percent();
+        if widgets::prop_row(ui, tr("Непрозрачность"), |ui| ui.add(slider)).changed() {
+            appearance::set_opacity(app, opacity);
+        }
+    }
 }
 
 /// Положение, размер и поворот выделения.

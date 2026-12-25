@@ -2,8 +2,8 @@
 //! Одна точка правки для панели «Свойства», квадратов цвета и образцов.
 
 use crate::app::UDrawApp;
-use ud_model::command::SetStyle;
-use ud_model::{Command, Paint, Rgba, StrokeAlign, StrokeStyle, Style, Texture};
+use ud_model::command::{SetNodeProps, SetStyle};
+use ud_model::{Command, Document, NodeId, NodeProps, Paint, Rgba, StrokeAlign, StrokeStyle, Style, Texture};
 
 /// Какой цвет правят квадраты цвета и образцы: заливку или обводку.
 pub use ud_model::PaintTarget as ColorTarget;
@@ -135,6 +135,29 @@ pub fn current(app: &UDrawApp) -> Appearance {
         .first()
         .and_then(|&id| app.doc.doc.shape(id))
         .map_or(defaults, |(_, style)| Appearance::of(style, &defaults))
+}
+
+/// Общая непрозрачность выделения — первого объекта; группа берётся целиком.
+/// `None` — править нечего.
+#[must_use]
+pub fn opacity(app: &UDrawApp) -> Option<f32> {
+    let doc = &app.doc.doc;
+    app.selection.iter().find(|&&id| doc.is_editable(id)).and_then(|&id| doc.node(id)).map(|n| n.opacity)
+}
+
+/// Задаёт общую непрозрачность выделенным объектам; жест — один шаг истории.
+pub fn set_opacity(app: &mut UDrawApp, opacity: f32) {
+    let doc = &app.doc.doc;
+    let editable = app.selection.iter().filter(|&&id| doc.is_editable(id));
+    let commands: Vec<_> = editable.filter_map(|&id| opacity_command(doc, id, opacity)).collect();
+    if !commands.is_empty() {
+        app.execute_ui_edit(commands);
+    }
+}
+
+pub fn opacity_command(doc: &Document, id: NodeId, opacity: f32) -> Option<Box<dyn Command>> {
+    let props = NodeProps { opacity, ..doc.node(id)?.props() };
+    Some(Box::new(SetNodeProps::new(id, props)))
 }
 
 /// Есть ли у обводки стороны: хоть один выделенный контур замкнут.

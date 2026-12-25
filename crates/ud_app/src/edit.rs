@@ -267,6 +267,14 @@ impl UDrawApp {
                     Box::new(ReparentNode::new("разгруппировку", id, parent, index + i)) as Box<dyn Command>
                 })
                 .collect();
+            // прозрачность группы переходит к её объектам
+            let opacity = doc.node(group).map_or(1.0, |n| n.opacity);
+            if opacity < 1.0 {
+                commands.extend(children.iter().filter_map(|&id| {
+                    let own = doc.node(id)?.opacity;
+                    crate::appearance::opacity_command(doc, id, own * opacity)
+                }));
+            }
             commands.push(Box::new(RemoveNode::new(group)));
             self.execute_all(commands, Some(key));
             selection.extend(children);

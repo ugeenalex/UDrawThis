@@ -100,8 +100,8 @@ pub trait RenderBackend {
 pub struct SceneOptions {
     pub background: bool,
     pub hidden_layers: bool,
-    /// Применять ли прозрачность и режим наложения самого слоя
-    /// (эффекты из [`ud_model::Effect`] применяются всегда).
+    /// Применять ли прозрачность и режим наложения слоёв; у фигур и групп они часть рисунка
+    /// и действуют всегда (эффекты из [`ud_model::Effect`] применяются всегда).
     pub layer_effects: bool,
     /// Группа, в которую вошли двойным щелчком: всё вне её рисуется бледнее.
     pub focus: Option<NodeId>,
@@ -196,7 +196,8 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
     if (!node.visible && !opts.hidden_layers) || (node.is_reference() && !opts.references) {
         return;
     }
-    let (opacity, blend) = if opts.layer_effects { (node.opacity, node.blend) } else { (1.0, BlendMode::Normal) };
+    let (opacity, blend) =
+        if opts.layer_effects || node.is_object() { (node.opacity, node.blend) } else { (1.0, BlendMode::Normal) };
     match &node.kind {
         NodeKind::Layer { .. } | NodeKind::Group { .. } => {
             let mask = node.is_mask();
@@ -226,9 +227,23 @@ fn build_node(doc: &Document, id: NodeId, opts: SceneOptions, ops: &mut Vec<Draw
             // Удалённая кисть не ломает фигуру: рисуется простая обводка.
             let brush = style.stroke.as_ref().and_then(|s| s.brush).and_then(|id| doc.brush(id)).map(|b| &b.kind);
             let dimmed = opts.focus.is_some_and(|focus| !doc.is_inside(id, focus));
-            let opacity = if dimmed { opacity * UNFOCUSED_OPACITY } else { opacity };
+            let dim = if dimmed { UNFOCUSED_OPACITY } else { 1.0 };
             let pressure = pressure_of(geometry);
-            push_shape_with_pressure(&path, style, brush, pressure.as_ref(), opacity, doc, ops);
+            let push = |alpha: f32, ops: &mut Vec<DrawOp>| {
+                push_shape_with_pressure(&path, style, brush, pressure.as_ref(), alpha, doc, ops);
+            };
+            let start = ops.len();
+            push(dim, ops);
+            if opacity < 1.0 {
+                if ops.len() - start > 1 {
+                    // заливка с обводкой прозрачны как целое: одна сквозь другую не просвечивает
+                    ops.insert(start, DrawOp::PushLayer { blend: BlendMode::Normal, opacity, effects: Vec::new() });
+                    ops.push(DrawOp::PopLayer);
+                } else {
+                    ops.truncate(start);
+                    push(dim * opacity, ops);
+                }
+            }
         }
     }
 }
@@ -606,6 +621,29 @@ mod tests {
         let images = ops.iter().filter(|op| matches!(op, DrawOp::Fill { paint: OpPaint::Image { .. }, .. })).count();
         // Заливка + штампы через 2.5 единицы на длине 100.
         assert_eq!(images, 1 + 41);
+    }
+
+    #[test]
+    fn shape_opacity_covers_fill_and_stroke_together() {
+        let ops_at = |fill: Option<Rgba>, layer_effects: bool| {
+            let (mut doc, id, _) = aligned_square(StrokeAlign::Center, fill, false);
+            let layer = doc.layers()[0];
+            let props = ud_model::NodeProps { opacity: 0.5, ..doc.node(id).unwrap().props() };
+            ud_model::command::SetNodeProps::new(id, props).apply(&mut doc).unwrap();
+            build_layer(&doc, layer, SceneOptions { layer_effects, ..SceneOptions::default() })
+        };
+        // и в спрайте слоя для UKeyAnimate, где прозрачность самого слоя не нужна
+        for layer_effects in [true, false] {
+            let ops = ops_at(Some(Rgba::WHITE), layer_effects);
+            assert!(matches!(ops[0], DrawOp::PushLayer { opacity: 0.5, .. }), "{ops:?}");
+            assert!(
+                ops[1..3].iter().all(|op| matches!(op, DrawOp::Fill { paint: OpPaint::Solid(c), .. } if c.a >= 1.0))
+            );
+            assert!(matches!(ops[3], DrawOp::PopLayer));
+        }
+        // одной краске отдельный буфер не нужен
+        let ops = ops_at(None, true);
+        assert!(matches!(&ops[..], [DrawOp::Fill { paint: OpPaint::Solid(c), .. }] if (c.a - 0.5).abs() < 1e-6));
     }
 
     #[test]

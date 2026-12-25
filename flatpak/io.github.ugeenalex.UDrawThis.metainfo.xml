@@ -22,6 +22,11 @@
     <mediatype>application/x-udrawthis</mediatype>
   </provides>
   <releases>
+    <release version="0.28.0" date="2026-12-26">
+      <description>
+        <p>Opacity of a whole object or group in the Appearance card: fill and stroke fade together.</p>
+      </description>
+    </release>
     <release version="0.27.2" date="2026-12-25">
       <description>
         <p>Layers inside a hidden folder show a dimmed eye icon.</p>
