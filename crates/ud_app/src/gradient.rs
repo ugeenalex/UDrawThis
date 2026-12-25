@@ -285,7 +285,7 @@ fn ramp(ui: &mut egui::Ui, gradient: &Gradient, active: &mut Option<usize>, widt
     let edit = |g: Gradient, gesture| Some(Action::Set { edit: Edit::Stops(g.stops), gesture });
     // Маркер ищется там, где кнопку нажали: к началу протяжки указатель уже ушёл с него.
     if response.drag_started()
-        && let Some(i) = ui.input(|inp| inp.pointer.press_origin()).and_then(&marker_at)
+        && let Some(i) = ui.input(|inp| inp.pointer.press_origin()).and_then(marker_at)
     {
         *active = Some(i);
         ui.data_mut(|d| d.insert_temp(id, RampDrag(i)));
